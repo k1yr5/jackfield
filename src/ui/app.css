@@ -438,6 +438,9 @@ textarea.code, input.code, .code-input { font-family: var(--font-mono); font-siz
 .timeline-output { min-width: 0; max-width: 100%; }
 pre.timeline-text { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
 .timeline-step .task-list, .task-list li { overflow-wrap: anywhere; }
+/* Final output panel: the wrapping pre (and flex children around it) must not widen the run page */
+.run-detail, .output-panel, .output-text-block { min-width: 0; max-width: 100%; }
+pre.output-text { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
