@@ -65,8 +65,9 @@ were created for this project and are distributed under the same license.
 | `docs/assets/illustrations/gramophone.png` | 1200 x 900 | Mustard tabletop gramophone with a blank front cabinet, a teal turntable carrying an ink record with a blank cream label, and a flared horn with a cream rim band on an ink collar, beside one closed signal-orange rolled cable coil |
 | `docs/assets/illustrations/accordion.png` | 1200 x 900 | Signal-orange upright piano accordion with a cream pleated bellows, a blank cream keyboard strip, ink bass buttons and strap nubs, beside one closed muted-blue rolled cable coil |
 | `docs/assets/illustrations/wheelbarrow.png` | 1200 x 900 | Mustard garden wheelbarrow in side view with a flat teal wheel, an empty tray, signal-orange loop handles and ink legs with foot pads, beside one closed muted-blue rolled cable coil |
+| `docs/assets/illustrations/hand-drill.png` | 1200 x 900 | Teal hand-cranked eggbeater drill with a mustard side gear wheel, ink crank arm and grip, ink chuck collar and upright bit, a short ink side grip, beside one closed signal-orange rolled cable coil |
 
-60 assets in total: `hero.png`, `social-preview.png` and 58 illustrations under `docs/assets/illustrations/`.
+61 assets in total: `hero.png`, `social-preview.png` and 59 illustrations under `docs/assets/illustrations/`.
 Sizes above are the pixel dimensions of the PNG files on disk; the newer entries use a lowercase `x` between the numbers.
 
 Art direction palette: putty `#EFEAE1`, ink `#1C1B18`, signal orange `#E4572E`, teal `#1E7F78`,
