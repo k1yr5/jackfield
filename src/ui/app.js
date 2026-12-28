@@ -603,9 +603,10 @@
     return apiGet("/api/state").then(
       function (data) {
         if (seq !== loadSeq) return data;
+        var first = !state.loaded;
         applyState(data);
         renderChrome();
-        onStateLoaded(opts);
+        onStateLoaded(opts, first);
         return data;
       },
       function (err) {
@@ -621,7 +622,7 @@
     );
   }
 
-  function onStateLoaded(opts) {
+  function onStateLoaded(opts, firstLoad) {
     var route = currentRoute || { name: "desk" };
     if (route.name === "desk") renderDesk();
     else if (route.name === "pipelines") renderPipelines();
@@ -630,6 +631,10 @@
     else if (route.name === "api") renderApi();
     else if (route.name === "editor") {
       var wantKey = route.id === "new" ? "__new__" : route.id;
+      // An editor opened before /api/state landed rendered its step cards in live mode
+      // (no engines yet), so the engine hints and selects need one refresh now that
+      // mode and engine statuses are known.
+      if (firstLoad && editor.pipeline && editor.key === wantKey && !editor.dirty) renderSteps();
       if (editor.pipeline && editor.key === wantKey && !editor.dirty && !editor.draft && editor.id) {
         var fresh = findPipeline(editor.id);
         if (fresh) {
@@ -1614,7 +1619,7 @@
 
   function engineNoteFor(step) {
     var info = TYPE_INFO[step.type];
-    if (!info || !info.cap || state.meta.demo) return "";
+    if (!info || !info.cap || !state.loaded || state.meta.demo) return "";
     var cap = info.cap;
     var online = state.engines.filter(function (e) {
       return e && e.enabled !== false && e.status && e.status.online && capsOfKind(e.kind).indexOf(cap) >= 0 && (!step.engine || e.kind === step.engine);
