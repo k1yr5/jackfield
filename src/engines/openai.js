@@ -41,14 +41,35 @@ function apiBase(engine) {
     .replace(/\/(?:chat\/completions|models)$/i, "")
     .replace(/\/+$/, "");
   if (!base) throw new Error("The OpenAI-compatible engine has no URL configured.");
-  if (/\/v1$/i.test(base)) return base.replace(/\/v1$/i, "/v1");
-  return base + "/v1";
+  if (/\/v1$/i.test(base)) base = base.replace(/\/v1$/i, "/v1");
+  else base = base + "/v1";
+  if (!/^https?:\/\//i.test(base)) {
+    throw new Error("The OpenAI-compatible engine URL must start with http:// or https://.");
+  }
+  try {
+    if (!new URL(base).hostname) throw new Error("no host");
+  } catch {
+    throw new Error("The OpenAI-compatible engine URL is not a valid address.");
+  }
+  return base;
 }
 
+function errorDetail(raw) {
+  if (typeof raw === "string") return raw.trim();
+  if (raw && typeof raw === "object" && typeof raw.message === "string") return raw.message.trim();
+  return "";
+}
+
+// Accepts finite numbers and numeric strings. Booleans, arrays, objects and other non-numeric
+// values are rejected instead of being coerced (Number(true) is 1, Number([5]) is 5). A blank
+// string counts as "not set" and falls back to the default, like timeoutMs does.
 function optionNumber(value, fallback, name) {
   if (value === undefined || value === null) return fallback;
-  const n = Number(value);
-  if (!Number.isFinite(n)) throw new Error(`OpenAI-compatible chat option ${name} must be a number.`);
+  if (typeof value === "string" && value.trim() === "") return fallback;
+  let n = NaN;
+  if (typeof value === "number") n = value;
+  else if (typeof value === "string") n = Number(value.trim());
+  if (!Number.isFinite(n)) throw new Error(`${LABEL} chat option ${name} must be a number.`);
   return n;
 }
 
@@ -83,6 +104,8 @@ async function listModels(engine, options = {}) {
     throw new Error(`${LABEL} at ${safeUrl(base)} sent a reply in an unexpected shape (expected a JSON object listing models).`);
   }
   if (!Array.isArray(json.data)) {
+    const detail = errorDetail(json.error);
+    if (detail) throw new Error(`${LABEL} reported an error: ${snippet(detail, 200)}`);
     throw new Error(`${LABEL} at ${safeUrl(base)} did not return a model list (missing "data" array).`);
   }
   const ids = [];
@@ -135,11 +158,8 @@ async function chat(input) {
   }
   const choices = json.choices;
   if (!Array.isArray(choices) || choices.length === 0) {
-    if (json.error) {
-      const raw = json.error;
-      const detail = typeof raw === "string" ? raw : raw && typeof raw.message === "string" ? raw.message : "";
-      if (detail) throw new Error(`${LABEL} reported an error: ${snippet(detail, 200)}`);
-    }
+    const detail = errorDetail(json.error);
+    if (detail) throw new Error(`${LABEL} reported an error: ${snippet(detail, 200)}`);
     throw new Error(`${LABEL} at ${safeUrl(base)} replied without choices (missing "choices" array).`);
   }
   const first = choices[0];

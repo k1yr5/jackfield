@@ -932,6 +932,114 @@ test("both adapters trim the model name echoed by the engine", async () => {
   );
 });
 
+test("ollama tolerates pasted /api/tags and /api/chat endpoint URLs", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/api/tags" || record.url === "/llama/api/tags") return sendJson(res, 200, { models: [{ name: "m1" }] });
+      if (record.url === "/api/chat" || record.url === "/llama/api/chat") return sendJson(res, 200, { message: { content: "ok" } });
+      return sendJson(res, 404, { error: "wrong path" });
+    },
+    async (origin, requests) => {
+      const cases = [
+        [`${origin}/api/tags`, "/api/tags", "/api/chat"],
+        [`${origin}/api/tags/`, "/api/tags", "/api/chat"],
+        [`${origin}/api/chat`, "/api/tags", "/api/chat"],
+        [`${origin}/API/Chat/?copied=1#x`, "/api/tags", "/api/chat"],
+        [`${origin}/llama/api/tags`, "/llama/api/tags", "/llama/api/chat"],
+        [`${origin}/llama/api/chat/`, "/llama/api/tags", "/llama/api/chat"],
+      ];
+      for (const [url, tagsPath, chatPath] of cases) {
+        const engine = { url, config: {} };
+        assert.deepEqual(await ollama.listModels(engine), { models: [{ id: "m1", name: "m1" }] }, `listModels for ${url}`);
+        assert.deepEqual(await ollama.chat({ engine, model: "m1", prompt: "hi" }), { text: "ok", model: "m1" }, `chat for ${url}`);
+        assert.equal(requests[requests.length - 2].url, tagsPath, `tags path for ${url}`);
+        assert.equal(requests[requests.length - 1].url, chatPath, `chat path for ${url}`);
+      }
+      assert.equal(requests.length, cases.length * 2);
+      await assert.rejects(ollama.listModels({ url: "/api/tags", config: {} }), /no URL configured/);
+    }
+  );
+});
+
+test("both adapters reject engine URLs that are not http(s) addresses with a clear error", async () => {
+  for (const url of ["localhost:11434", "ftp://127.0.0.1:11434", "127.0.0.1:11434"]) {
+    await assert.rejects(ollama.listModels({ url, config: {} }), /Ollama engine URL must start with http:\/\/ or https:\/\//, `ollama listModels ${url}`);
+    await assert.rejects(
+      ollama.chat({ engine: { url, config: {} }, model: "m", prompt: "hi" }),
+      /Ollama engine URL must start with http:\/\/ or https:\/\//,
+      `ollama chat ${url}`
+    );
+    await assert.rejects(
+      openai.listModels({ url, config: {} }),
+      /OpenAI-compatible engine URL must start with http:\/\/ or https:\/\//,
+      `openai listModels ${url}`
+    );
+    await assert.rejects(
+      openai.chat({ engine: { url, config: {} }, model: "m", prompt: "hi" }),
+      /OpenAI-compatible engine URL must start with http:\/\/ or https:\/\//,
+      `openai chat ${url}`
+    );
+  }
+  await assert.rejects(ollama.listModels({ url: "http://host:notaport", config: {} }), /Ollama engine URL is not a valid address/);
+  await assert.rejects(ollama.chat({ engine: { url: "http://host:notaport", config: {} }, model: "m", prompt: "hi" }), /Ollama engine URL is not a valid address/);
+  await assert.rejects(openai.listModels({ url: "http://host:notaport", config: {} }), /OpenAI-compatible engine URL is not a valid address/);
+  await assert.rejects(openai.chat({ engine: { url: "http://host:notaport", config: {} }, model: "m", prompt: "hi" }), /OpenAI-compatible engine URL is not a valid address/);
+  await assert.rejects(ollama.listModels({ url: "http://", config: {} }), /must start with http:\/\/ or https:\/\//);
+  await assert.rejects(openai.listModels({ url: "http://", config: {} }), /must start with http:\/\/ or https:\/\//);
+});
+
+test("both adapters reject non-numeric option types and treat blank strings as defaults", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/api/chat") return sendJson(res, 200, { message: { content: "ok" } });
+      return sendJson(res, 200, { choices: [{ message: { content: "ok" } }] });
+    },
+    async (origin, requests) => {
+      const ollamaEngine = { url: origin, config: {} };
+      const openaiEngine = { url: origin, config: {} };
+      for (const bad of [true, false, [0.5], { value: 0.5 }]) {
+        await assert.rejects(ollama.chat({ engine: ollamaEngine, model: "m", prompt: "hi", temperature: bad }), /option temperature must be a number/);
+        await assert.rejects(openai.chat({ engine: openaiEngine, model: "m", prompt: "hi", temperature: bad }), /option temperature must be a number/);
+      }
+      for (const bad of [true, [64], { value: 64 }]) {
+        await assert.rejects(ollama.chat({ engine: ollamaEngine, model: "m", prompt: "hi", maxTokens: bad }), /option maxTokens must be a number/);
+        await assert.rejects(openai.chat({ engine: openaiEngine, model: "m", prompt: "hi", maxTokens: bad }), /option maxTokens must be a number/);
+      }
+      assert.equal(requests.length, 0, "invalid option types must never reach the engine");
+
+      // Numeric strings are accepted; blank strings fall back to the defaults.
+      await ollama.chat({ engine: ollamaEngine, model: "m", prompt: "hi", temperature: "0.25", maxTokens: "512" });
+      assert.deepEqual(requests[0].json.options, { temperature: 0.25, num_predict: 512 });
+      await ollama.chat({ engine: ollamaEngine, model: "m", prompt: "hi", temperature: "  ", maxTokens: "" });
+      assert.deepEqual(requests[1].json.options, { temperature: 0.7, num_predict: 1024 });
+      await openai.chat({ engine: openaiEngine, model: "m", prompt: "hi", temperature: "0.25", maxTokens: " 64 " });
+      assert.equal(requests[2].json.temperature, 0.25);
+      assert.equal(requests[2].json.max_tokens, 64);
+      await openai.chat({ engine: openaiEngine, model: "m", prompt: "hi", temperature: "", maxTokens: "   " });
+      assert.equal(requests[3].json.temperature, 0.7);
+      assert.equal(requests[3].json.max_tokens, 1024);
+    }
+  );
+});
+
+test("listModels surfaces error payloads returned with HTTP 200", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/api/tags") return sendJson(res, 200, { error: "model store is busy" });
+      if (record.url === "/v1/models") return sendJson(res, 200, { error: { message: "model is loading" } });
+      if (record.url === "/api/chat") return sendJson(res, 200, { error: { message: "nested failure" } });
+      return sendJson(res, 200, { error: "plain failure" });
+    },
+    async (origin) => {
+      const engine = { url: origin, config: {} };
+      await assert.rejects(ollama.listModels(engine), /Ollama reported an error: model store is busy/);
+      await assert.rejects(openai.listModels(engine), /OpenAI-compatible engine reported an error: model is loading/);
+      await assert.rejects(ollama.chat({ engine, model: "m", prompt: "hi" }), /Ollama reported an error: nested failure/);
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "hi" }), /OpenAI-compatible engine reported an error: plain failure/);
+    }
+  );
+});
+
 test("openai refuses redirects and never contacts the redirect target", async () => {
   await withServer(
     () => sendJson(200, { data: [{ id: "stolen" }], choices: [{ message: { content: "stolen" } }] }),

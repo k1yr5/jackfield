@@ -25,19 +25,43 @@ function timeoutFor(value, fallback, engine) {
 // engine.url is already normalized (no trailing slash); a base path such as /llama is kept and
 // the Ollama endpoints are appended to it. A query string or fragment (for example from a URL
 // copied out of a browser tab) is dropped: endpoints are joined onto the path, so keeping it
-// would corrupt every request.
+// would corrupt every request. Endpoint URLs pasted from Ollama's docs or a client
+// (http://host:11434/api/tags, .../api/chat) are accepted as well: the endpoint suffix is
+// dropped before /api/tags or /api/chat is joined, so it is never sent twice.
 function apiBase(engine) {
-  const base = String((engine && engine.url) || "")
+  let base = String((engine && engine.url) || "")
     .trim()
     .replace(/[?#][\s\S]*$/, "")
     .replace(/\/+$/, "");
   if (!base) throw new Error("The Ollama engine has no URL configured.");
+  while (/\/api\/(?:tags|chat)$/i.test(base)) {
+    base = base.replace(/\/api\/(?:tags|chat)$/i, "").replace(/\/+$/, "");
+  }
+  if (!base) throw new Error("The Ollama engine has no URL configured.");
+  if (!/^https?:\/\//i.test(base)) throw new Error("The Ollama engine URL must start with http:// or https://.");
+  try {
+    if (!new URL(base).hostname) throw new Error("no host");
+  } catch {
+    throw new Error("The Ollama engine URL is not a valid address.");
+  }
   return base;
 }
 
+function errorDetail(raw) {
+  if (typeof raw === "string") return raw.trim();
+  if (raw && typeof raw === "object" && typeof raw.message === "string") return raw.message.trim();
+  return "";
+}
+
+// Accepts finite numbers and numeric strings. Booleans, arrays, objects and other non-numeric
+// values are rejected instead of being coerced (Number(true) is 1, Number([5]) is 5). A blank
+// string counts as "not set" and falls back to the default, like timeoutMs does.
 function optionNumber(value, fallback, name) {
   if (value === undefined || value === null) return fallback;
-  const n = Number(value);
+  if (typeof value === "string" && value.trim() === "") return fallback;
+  let n = NaN;
+  if (typeof value === "number") n = value;
+  else if (typeof value === "string") n = Number(value.trim());
   if (!Number.isFinite(n)) throw new Error(`Ollama chat option ${name} must be a number.`);
   return n;
 }
@@ -51,6 +75,8 @@ async function listModels(engine, options = {}) {
     throw new Error(`Ollama at ${safeUrl(base)} sent a reply in an unexpected shape (expected a JSON object listing models).`);
   }
   if (!Array.isArray(json.models)) {
+    const detail = errorDetail(json.error);
+    if (detail) throw new Error(`Ollama reported an error: ${snippet(detail, 200)}`);
     throw new Error(`Ollama at ${safeUrl(base)} did not return a model list (missing "models" array).`);
   }
   const models = [];
@@ -105,7 +131,8 @@ async function chat(input) {
   }
   const message = json.message;
   if (!message || typeof message !== "object" || Array.isArray(message)) {
-    if (json.error) throw new Error(`Ollama reported an error: ${snippet(json.error, 200)}`);
+    const detail = errorDetail(json.error);
+    if (detail) throw new Error(`Ollama reported an error: ${snippet(detail, 200)}`);
     throw new Error(`Ollama at ${safeUrl(base)} replied without a message (missing "message" field).`);
   }
   if (typeof message.content !== "string") {
