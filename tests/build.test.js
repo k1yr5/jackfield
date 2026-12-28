@@ -598,3 +598,74 @@ describe("single-file bundle jackfield.js", { skip }, () => {
     assert.ok(!fs.existsSync(path.join(workDir, "jackfield-data")), "nothing should be written to the launch directory of other tests");
   });
 });
+
+// SPEC §4: `node src/cli.js [options]` and `node jackfield.js [options]` behave the same.
+describe("source CLI src/cli.js", { skip }, () => {
+  let workDir;
+  let bundleFile;
+
+  before(() => {
+    workDir = makeTempDir("jackfield-src-cli-");
+    bundleFile = path.join(workDir, "jackfield.js");
+    fs.copyFileSync(BUNDLE_PATH, bundleFile);
+  });
+
+  after(() => {
+    safeRm(workDir);
+  });
+
+  test("--help and --version match the single-file bundle byte for byte", { timeout: 30000 }, () => {
+    for (const args of [["--help"], ["-h"], ["--version"], ["-v"]]) {
+      const src = spawnSync(NODE, [CLI_PATH, ...args], { cwd: workDir, encoding: "utf8", timeout: 15000, env: cleanEnv() });
+      const bundle = spawnSync(NODE, [bundleFile, ...args], { cwd: workDir, encoding: "utf8", timeout: 15000, env: cleanEnv() });
+      assert.equal(src.status, 0, `src/cli.js ${args.join(" ")} exited ${src.status}: ${src.stderr}`);
+      assert.equal(src.status, bundle.status, `${args.join(" ")}: exit status should match the bundle`);
+      assert.equal(src.stdout, bundle.stdout, `${args.join(" ")}: stdout should match the bundle`);
+      assert.equal(src.stderr, "", `${args.join(" ")}: nothing should be written to stderr`);
+    }
+    assert.ok(!fs.existsSync(path.join(workDir, "jackfield-data")), "printing help or version must not create a data directory");
+  });
+
+  test("unknown flags and bad values exit 2 with the same stderr as the bundle", { timeout: 40000 }, () => {
+    for (const args of [["--bogus-flag"], ["--port", "not-a-number", "--demo"], ["--port"], ["--demo=yes"]]) {
+      const src = spawnSync(NODE, [CLI_PATH, ...args], { cwd: workDir, encoding: "utf8", timeout: 15000, env: cleanEnv() });
+      const bundle = spawnSync(NODE, [bundleFile, ...args], { cwd: workDir, encoding: "utf8", timeout: 15000, env: cleanEnv() });
+      assert.equal(src.status, 2, `src/cli.js ${args.join(" ")}: expected exit 2, got ${src.status}; stderr=${src.stderr}`);
+      assert.equal(src.stdout, "", `src/cli.js ${args.join(" ")}: nothing should be printed to stdout`);
+      assert.equal(src.stderr, bundle.stderr, `src/cli.js ${args.join(" ")}: stderr should match the bundle`);
+      assert.match(src.stderr, /--help/, "the error should point at --help");
+    }
+    assert.ok(!fs.existsSync(path.join(workDir, "jackfield-data")), "rejected invocations must not create a data directory");
+  });
+
+  test("node src/cli.js --demo --no-open --port 0 --data <tmp> serves healthz and demo state, then stops", { timeout: 30000 }, async () => {
+    const dataDir = path.join(workDir, "data-src-demo");
+    const { child, state } = launchBundle(CLI_PATH, ["--demo", "--no-open", "--port", "0", "--data", dataDir], { cwd: workDir });
+    try {
+      const { url, port } = await waitForUrl(state);
+      assert.ok(port > 0 && port < 65536, `expected an ephemeral port in the banner, got ${port}`);
+
+      const healthRes = await waitForHealth(url);
+      assert.equal(healthRes.status, 200);
+      const health = await healthRes.json();
+      assert.equal(health.ok, true);
+      assert.equal(health.name, "jackfield");
+
+      const stateRes = await fetch(`${url}/api/state`);
+      assert.equal(stateRes.status, 200);
+      const snapshot = await stateRes.json();
+      assert.equal(snapshot.meta.mode, "demo");
+      assert.equal(snapshot.meta.demo, true);
+      assert.ok(snapshot.engines.some((e) => e.kind === "demo" && e.status.online), "demo engine should be online");
+      assert.ok(snapshot.pipelines.length >= 5, "starter pipelines should be seeded");
+      assert.ok(Array.isArray(snapshot.runs));
+
+      assert.ok(fs.existsSync(path.join(dataDir, "jackfield.db")), "the SQLite database should live in --data");
+      assert.match(state.out, /jackfield/);
+      assert.match(state.out, /demo/i);
+    } finally {
+      await killChild(child);
+    }
+    assert.ok(state.exited, "server process should exit after being stopped");
+  });
+});

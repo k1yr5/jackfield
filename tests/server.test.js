@@ -3784,3 +3784,75 @@ describe("output fallback, duplicate lookups and engine kind defaults", { skip }
     }
   });
 });
+
+// SPEC §8: GET /api/runs limit defaults to 30, is capped at 100 and floored at 1.
+describe("run list limits", { skip }, () => {
+  test("GET /api/runs defaults to the 30 newest runs, clamps limit and combines it with pipelineId", { timeout: 20000 }, async () => {
+    const srv = await startServer();
+    try {
+      const store = srv.app.store;
+      assert.ok(store && typeof store.addRun === "function", "the app should expose its store");
+      const pipelines = store.listPipelines();
+      const first = pipelines[0];
+      const second = pipelines[1];
+      assert.ok(first && second, "expected at least two seeded pipelines");
+      for (const r of store.listRuns({ limit: 100 })) store.deleteRun(r.id);
+
+      const baseTime = Date.parse("2026-01-01T00:00:00.000Z");
+      const seeded = [];
+      for (let i = 0; i < 35; i++) {
+        const id = `run_${(0xa000 + i).toString(16).padStart(10, "0")}`;
+        const pipeline = i % 2 === 0 ? first : second;
+        const stamp = new Date(baseTime + i * 1000).toISOString();
+        store.addRun({
+          id,
+          pipelineId: pipeline.id,
+          pipelineName: pipeline.name,
+          status: "succeeded",
+          inputs: { n: i },
+          steps: [],
+          output: { kind: "text", text: `seeded run ${i}` },
+          createdAt: stamp,
+          startedAt: stamp,
+          endedAt: new Date(baseTime + i * 1000 + 500).toISOString(),
+          durationMs: 500,
+        });
+        seeded.push({ id, pipelineId: pipeline.id });
+      }
+      const newestFirst = seeded.map((s) => s.id).reverse();
+
+      const def = await get(srv.base, "/api/runs");
+      assert.equal(def.status, 200, def.text.slice(0, 200));
+      assert.equal(def.json.runs.length, 30, "the default limit is 30");
+      assert.deepEqual(def.json.runs.map((r) => r.id), newestFirst.slice(0, 30), "default list is the 30 newest runs, newest first");
+      assert.ok(!def.json.runs.some((r) => r.id === seeded[0].id), "runs older than the 30 newest are left out by default");
+
+      const empty = await get(srv.base, "/api/runs?limit=");
+      assert.equal(empty.status, 200);
+      assert.equal(empty.json.runs.length, 30, "an empty limit parameter falls back to the default of 30");
+
+      const max = await get(srv.base, "/api/runs?limit=100");
+      assert.equal(max.status, 200);
+      assert.equal(max.json.runs.length, 35, "limit=100 returns the full 35-run history");
+      assert.deepEqual(max.json.runs.map((r) => r.id), newestFirst);
+
+      const floored = await get(srv.base, "/api/runs?limit=-5");
+      assert.equal(floored.status, 200);
+      assert.equal(floored.json.runs.length, 1, "limit below 1 is clamped to 1");
+      assert.equal(floored.json.runs[0].id, newestFirst[0], "clamping keeps the newest run");
+
+      const truncated = await get(srv.base, "/api/runs?limit=2.9");
+      assert.equal(truncated.status, 200);
+      assert.deepEqual(truncated.json.runs.map((r) => r.id), newestFirst.slice(0, 2), "fractional limits are truncated");
+
+      const filtered = await get(srv.base, `/api/runs?pipelineId=${first.id}&limit=4`);
+      assert.equal(filtered.status, 200);
+      const expected = newestFirst.filter((id) => seeded.find((s) => s.id === id).pipelineId === first.id).slice(0, 4);
+      assert.equal(expected.length, 4);
+      assert.deepEqual(filtered.json.runs.map((r) => r.id), expected, "pipelineId filter applies before the limit");
+      assert.ok(filtered.json.runs.every((r) => r.pipelineId === first.id));
+    } finally {
+      await srv.close();
+    }
+  });
+});
