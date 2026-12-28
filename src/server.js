@@ -234,7 +234,7 @@ function validateStep(raw, index, seenIds) {
       break;
     case "stt":
       out.audio = optString(s, "audio", "{{prev}}", 400, where).trim() || "{{prev}}";
-      out.language = optString(s, "language", "", 16, where).trim();
+      out.language = optString(s, "language", "", 80, where).trim();
       break;
     case "tts":
       out.text = optString(s, "text", "{{prev}}", 8000, where);

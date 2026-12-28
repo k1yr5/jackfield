@@ -862,6 +862,25 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
     }
   );
 
+  // Regression (F-10, fixed): SPEC section 8 groups voice/language/model/engine at <= 80 chars.
+  await t.test(
+    "pipelines: stt language accepts up to 80 characters",
+    async () => {
+      const sttPipeline = (language) => ({
+        ...VALID_PIPELINE,
+        steps: [{ id: "hear", type: "stt", title: "Hear", audio: "{{inputs.memo}}", language }, { id: "out", type: "output", title: "Out", value: "{{prev}}" }],
+      });
+      for (const language of ["en-US", "x".repeat(17), "x".repeat(80)]) {
+        const res = await postJson(srv.port, "/api/pipelines", sttPipeline(language));
+        assert.equal(res.status, 201, `${language.length} chars: ${res.text}`);
+        assert.equal(res.json.pipeline.steps[0].language, language);
+        await request(srv.port, "DELETE", "/api/pipelines/" + res.json.pipeline.id);
+      }
+      const tooLong = await postJson(srv.port, "/api/pipelines", sttPipeline("x".repeat(81)));
+      assert.equal(tooLong.status, 400);
+    }
+  );
+
   // Regression (F-09, open): non-string ids and booleans are coerced instead of rejected:
   // {key: null} -> key "null", {id: null} -> id "null", temperature: true -> 1, and
   // required: "false" becomes required: true (truthy string). SPEC §8 lists the field types.
