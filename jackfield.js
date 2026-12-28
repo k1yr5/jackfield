@@ -60,6 +60,8 @@ __modules["artifacts.js"] = function (module, exports, require) {
 //   - row.path is only trusted when it resolves inside <dataDir>/artifacts; otherwise the
 //     canonical <dataDir>/artifacts/<id>.<ext> path is used.
 //   - orphan files or rows without files are tolerated: reads return null, removals succeed.
+//   - sanitized names are well-formed UTF-16 (unpaired surrogates become U+FFFD) and the
+//     exported IMAGE_UPLOAD_MIMES set is a read-only view.
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -73,9 +75,25 @@ const DEFAULT_NAME = "file";
 const ARTIFACT_ID_RE = /^art_[a-z0-9]{6,32}$/;
 
 // Uploads: audio/* plus these image types (SPEC §8). `image/jpg` is not image/jpeg.
-const IMAGE_UPLOAD_MIMES = Object.freeze(
-  new Set(["image/png", "image/jpeg", "image/webp", "image/svg+xml", "image/gif"])
-);
+// Exposed as a read-only Set view: Object.freeze alone would not stop `.add()` on a Set.
+const IMAGE_UPLOAD_MIME_LIST = ["image/png", "image/jpeg", "image/webp", "image/svg+xml", "image/gif"];
+
+function readOnlySet(values) {
+  const target = new Set(values);
+  const deny = () => {
+    throw new TypeError("image upload mime table is read-only");
+  };
+  const view = new Proxy(target, {
+    get(t, prop) {
+      if (prop === "add" || prop === "delete" || prop === "clear") return deny;
+      const value = Reflect.get(t, prop, t);
+      return typeof value === "function" ? value.bind(t) : value;
+    },
+  });
+  return Object.freeze(view);
+}
+
+const IMAGE_UPLOAD_MIMES = readOnlySet(IMAGE_UPLOAD_MIME_LIST);
 // Concrete audio/<subtype> only: "audio/*", "audio/", "audio/../x" are rejected.
 const AUDIO_MIME_RE = /^audio\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/;
 
@@ -180,7 +198,9 @@ function truncateCodePoints(str, max) {
 function sanitizeName(name, fallback) {
   const fb = typeof fallback === "string" && fallback.length > 0 ? fallback : DEFAULT_NAME;
   let s = typeof name === "string" ? name : name === null || name === undefined ? "" : String(name);
-  s = s.normalize("NFC");
+  // Unpaired surrogates become U+FFFD first: the result must be well-formed UTF-16 so it can
+  // be JSON-encoded, stored in SQLite and passed to encodeURIComponent without throwing.
+  s = s.toWellFormed().normalize("NFC");
   s = s.replace(CONTROL_OR_FORMAT_RE, "");
 
   // Keep only the final path segment, whatever the separator or platform.

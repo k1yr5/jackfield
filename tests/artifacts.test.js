@@ -18,6 +18,7 @@ const {
   MAX_UPLOAD_MB,
   MAX_UPLOAD_BYTES,
   MIME_EXT,
+  IMAGE_UPLOAD_MIMES,
   normalizeMime,
   extForMime,
   kindForMime,
@@ -28,6 +29,14 @@ const {
   sha256Hex,
   contentDisposition,
 } = require("../src/artifacts.js");
+
+// The real SQLite store (src/store.js) is the integration target; tolerate it being absent.
+let createStore = null;
+try {
+  ({ createStore } = require("../src/store.js"));
+} catch {
+  createStore = null;
+}
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -220,6 +229,20 @@ describe("sanitizeName", () => {
     assert.equal(sanitizeName("音频 文件.flac"), "音频 文件.flac");
   });
 
+  test("replaces unpaired surrogates so names are always well-formed", () => {
+    assert.equal(sanitizeName("memo\ud800.png"), "memo\ufffd.png");
+    assert.equal(sanitizeName("\udc00\ud800"), "\ufffd\ufffd");
+    assert.equal(sanitizeName("ok\u{1F600}.png").isWellFormed(), true);
+
+    for (const raw of ["a\ud800b.wav", "\udfff", "x\ud83d.png", "\ud83d\ude00\ud800.wav", "/dir/\ud800.svg"]) {
+      const out = sanitizeName(raw);
+      assert.equal(out.isWellFormed(), true, JSON.stringify(raw));
+      assert.equal(JSON.parse(JSON.stringify(out)), out);
+      assert.ok(Array.from(out).length <= 80);
+      assert.doesNotThrow(() => encodeURIComponent(out));
+    }
+  });
+
   test("collapses whitespace and tidies dots around the extension", () => {
     assert.equal(sanitizeName("  spaced   out  .png"), "spaced out.png");
     assert.equal(sanitizeName("file .png"), "file.png");
@@ -252,6 +275,11 @@ describe("sanitizeName", () => {
     // A long "extension" is not treated as an extension and is simply truncated.
     const weird = sanitizeName("x." + "y".repeat(100));
     assert.ok(Array.from(weird).length <= 80);
+
+    // Longer real extensions still fit: 75 + ".jpeg" = 80, 75 + ".webp" = 80.
+    assert.equal(sanitizeName("b".repeat(80) + ".jpeg"), "b".repeat(75) + ".jpeg");
+    assert.equal(sanitizeName("c".repeat(75) + ".webp"), "c".repeat(75) + ".webp");
+    assert.equal(sanitizeName("d".repeat(76) + ".webp"), "d".repeat(75) + ".webp");
   });
 
   test("output never carries separators or double dots", () => {
@@ -395,6 +423,26 @@ describe("validateUpload", () => {
     assert.equal(isAllowedUploadMime("image/jpg"), false);
     assert.equal(isAllowedUploadMime("audio/*"), false);
     assert.equal(isAllowedUploadMime("text/plain"), false);
+  });
+
+  test("IMAGE_UPLOAD_MIMES is a read-only set of the five allowed image types", () => {
+    assert.equal(Object.isFrozen(IMAGE_UPLOAD_MIMES), true);
+    assert.equal(IMAGE_UPLOAD_MIMES instanceof Set, true);
+    assert.deepEqual(
+      [...IMAGE_UPLOAD_MIMES].sort(),
+      ["image/gif", "image/jpeg", "image/png", "image/svg+xml", "image/webp"]
+    );
+    assert.equal(IMAGE_UPLOAD_MIMES.size, 5);
+    assert.equal(IMAGE_UPLOAD_MIMES.has("image/png"), true);
+    assert.equal(IMAGE_UPLOAD_MIMES.has("image/bmp"), false);
+
+    // A plain frozen Set can still be mutated with .add(); this view refuses.
+    for (const method of ["add", "delete", "clear"]) {
+      assert.throws(() => IMAGE_UPLOAD_MIMES[method]("image/bmp"), TypeError, method);
+    }
+    assert.equal(IMAGE_UPLOAD_MIMES.size, 5);
+    assert.equal(isAllowedUploadMime("image/bmp"), false);
+    assert.equal(isAllowedUploadMime("image/png"), true);
   });
 });
 
@@ -630,6 +678,18 @@ describe("saveUpload", () => {
     assert.deepEqual(listFiles(dir), []);
   });
 
+  test("stores well-formed names even when the client name has unpaired surrogates", (t) => {
+    const { artifacts, store } = setup(t);
+    const out = artifacts.saveUpload({ buffer: Buffer.from("RIFF"), mime: "audio/wav", name: "memo\ud800final.wav" });
+    assert.equal(out.name, "memo\ufffdfinal.wav");
+    assert.equal(out.name.isWellFormed(), true);
+    assert.equal(JSON.parse(JSON.stringify(store.rows.get(out.id))).name, "memo\ufffdfinal.wav");
+    const got = artifacts.read(out.id);
+    assert.equal(got.name, "memo\ufffdfinal.wav");
+    assert.doesNotThrow(() => contentDisposition(got.name));
+    assert.equal(contentDisposition(got.name), 'inline; filename="memo_final.wav"; filename*=UTF-8\'\'memo%EF%BF%BDfinal.wav');
+  });
+
   test("accepts a file exactly at the 20 MB cap", (t) => {
     const { artifacts, dir } = setup(t);
     const out = artifacts.saveUpload({ buffer: Buffer.alloc(MAX_UPLOAD_BYTES, 7), mime: "image/png", name: "max.png" });
@@ -831,6 +891,17 @@ describe("contentDisposition", () => {
     assert.match(value, /^inline; filename="[^"]+"; filename\*=UTF-8''/);
     assert.equal(contentDisposition(""), 'inline; filename="file"; filename*=UTF-8\'\'file');
   });
+
+  test("never throws on unpaired surrogates in the filename", () => {
+    let value;
+    assert.doesNotThrow(() => {
+      value = contentDisposition("memo\ud800.png");
+    });
+    assert.equal(value.isWellFormed(), true);
+    assert.equal(value, 'inline; filename="memo_.png"; filename*=UTF-8\'\'memo%EF%BF%BD.png');
+    const download = contentDisposition("bad\udfffmemo.wav", { download: true });
+    assert.equal(download, 'attachment; filename="bad_memo.wav"; filename*=UTF-8\'\'bad%EF%BF%BDmemo.wav');
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -867,4 +938,90 @@ describe("createArtifacts", () => {
     assert.equal(artifacts.filePath(null), null);
     assert.equal(artifacts.filePath({ id: "../x", mime: "image/png" }), null);
   });
+});
+
+// ---------------------------------------------------------------------------
+// real SQLite store round-trip
+
+describe("with the real SQLite store", () => {
+  test(
+    "artifacts round-trip through src/store.js",
+    { skip: typeof createStore !== "function" && "src/store.js is not present" },
+    (t) => {
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "jackfield-artifacts-real-"));
+      const store = createStore({ dbPath: path.join(dataDir, "jackfield.db") });
+      t.after(() => {
+        try {
+          store.close();
+        } catch {
+          // already closed
+        }
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      });
+      const artifacts = createArtifacts({ dataDir, store });
+
+      const wav = Buffer.from("RIFF-real-store-WAVE");
+      const audio = artifacts.saveBuffer({
+        buffer: wav,
+        mime: "audio/wav",
+        kind: "audio",
+        name: "speech.wav",
+        runId: "run_real0001",
+        stepId: "speak",
+        durationSec: 1.25,
+      });
+      assert.match(audio.id, /^art_[0-9a-f]{10}$/);
+      assert.equal(audio.sha256, sha256(wav));
+      assert.equal(audio.bytes, wav.length);
+      assert.equal(audio.durationSec, 1.25);
+      assert.equal(audio.width, null);
+      assert.equal(audio.height, null);
+      assert.equal(typeof audio.createdAt, "string");
+      assert.ok(audio.createdAt.length > 0);
+
+      const img = artifacts.saveBuffer({
+        buffer: Buffer.from("<svg/>"),
+        mime: "image/svg+xml",
+        kind: "image",
+        name: "poster.svg",
+        runId: "run_real0001",
+        stepId: "poster",
+        width: 640,
+        height: 480,
+      });
+      const upload = artifacts.saveUpload({ buffer: Buffer.from("upload bytes"), mime: "audio/mpeg", name: "../../up memo.mp3" });
+      assert.equal(upload.kind, "upload");
+      assert.equal(upload.name, "up memo.mp3");
+      assert.equal(upload.runId, null);
+      assert.equal(upload.stepId, null);
+      assert.equal(store.getArtifact(upload.id).name, "up memo.mp3");
+
+      assert.deepEqual(store.listArtifactsByRun("run_real0001").map((r) => r.id).sort(), [audio.id, img.id].sort());
+      assert.deepEqual(store.listArtifactsByRun(null), []);
+
+      const got = artifacts.read(audio.id);
+      assert.deepEqual(got.buffer, wav);
+      assert.equal(got.mime, "audio/wav");
+      assert.equal(got.name, "speech.wav");
+      assert.equal(got.path, path.join(dataDir, "artifacts", audio.id + ".wav"));
+      assert.equal(path.isAbsolute(got.path), true);
+      assert.equal(fs.existsSync(path.join(artifacts.dir, img.id + ".svg")), true);
+      assert.deepEqual(artifacts.read(img.id).buffer, Buffer.from("<svg/>"));
+
+      assert.equal(artifacts.read("art_0000000000"), null);
+      assert.equal(artifacts.read("../../etc/passwd"), null);
+
+      assert.equal(artifacts.removeByRun("run_real0001"), 2);
+      assert.equal(store.getArtifact(audio.id), null);
+      assert.equal(store.getArtifact(img.id), null);
+      assert.equal(fs.existsSync(path.join(artifacts.dir, audio.id + ".wav")), false);
+      assert.equal(fs.existsSync(path.join(artifacts.dir, img.id + ".svg")), false);
+      assert.equal(artifacts.read(upload.id).buffer.toString(), "upload bytes");
+
+      assert.equal(artifacts.remove(upload.id), true);
+      assert.equal(store.getArtifact(upload.id), null);
+      assert.equal(artifacts.remove(upload.id), false);
+      assert.equal(artifacts.read(upload.id), null);
+    }
+  );
 });
