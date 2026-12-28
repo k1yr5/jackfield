@@ -7660,6 +7660,15 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+// Timestamps are ISO-8601 text: optional ones normalize absent, null and empty values to null and
+// store anything else as text, so a numeric value can never land in a TEXT timestamp column as an
+// SQLite INTEGER (which would break text ordering and comparisons against real ISO stamps).
+function optTimestamp(value) {
+  if (value === undefined || value === null) return null;
+  const text = String(value);
+  return text === "" ? null : text;
+}
+
 function mapEngine(r) {
   if (!r) return null;
   return {
@@ -7767,6 +7776,17 @@ function createStore({ dbPath = ":memory:" } = {}) {
   // the update simply joins it.
   function writeTransaction(fn) {
     if (db.isTransaction) return fn();
+    if (typeof db.isTransaction !== "boolean") {
+      // Older Node builds lack the isTransaction getter: probe for a caller-managed transaction
+      // so nested updates still join it instead of failing on a nested BEGIN.
+      try {
+        db.exec("BEGIN IMMEDIATE");
+        db.exec("ROLLBACK");
+      } catch (err) {
+        if (/within a transaction/i.test(String(err && err.message))) return fn();
+        throw err;
+      }
+    }
     db.exec("BEGIN IMMEDIATE");
     let result;
     try {
@@ -7968,9 +7988,9 @@ function createStore({ dbPath = ":memory:" } = {}) {
         toJson(Array.isArray(run.steps) ? run.steps : []),
         run.output === undefined || run.output === null ? null : toJson(run.output),
         run.error === undefined || run.error === null ? null : String(run.error),
-        createdAt,
-        run.startedAt === undefined ? null : run.startedAt,
-        run.endedAt === undefined ? null : run.endedAt,
+        run.createdAt ? String(run.createdAt) : createdAt,
+        optTimestamp(run.startedAt),
+        optTimestamp(run.endedAt),
         optNumber(run.durationMs)
       );
       return store.getRun(id);
@@ -7986,8 +8006,8 @@ function createStore({ dbPath = ":memory:" } = {}) {
         if (patch.steps !== undefined) next.steps = Array.isArray(patch.steps) ? patch.steps : [];
         if (patch.output !== undefined) next.output = patch.output;
         if (patch.error !== undefined) next.error = patch.error === null ? null : String(patch.error);
-        if (patch.startedAt !== undefined) next.startedAt = patch.startedAt;
-        if (patch.endedAt !== undefined) next.endedAt = patch.endedAt;
+        if (patch.startedAt !== undefined) next.startedAt = optTimestamp(patch.startedAt);
+        if (patch.endedAt !== undefined) next.endedAt = optTimestamp(patch.endedAt);
         if (patch.durationMs !== undefined) next.durationMs = optNumber(patch.durationMs);
         db.prepare(
           "UPDATE runs SET pipeline_name = ?, status = ?, inputs = ?, steps = ?, output = ?, error = ?, started_at = ?, ended_at = ?, duration_ms = ? WHERE id = ?"
@@ -7998,8 +8018,8 @@ function createStore({ dbPath = ":memory:" } = {}) {
           toJson(next.steps),
           next.output === null || next.output === undefined ? null : toJson(next.output),
           next.error === null || next.error === undefined ? null : String(next.error),
-          next.startedAt === undefined ? null : next.startedAt,
-          next.endedAt === undefined ? null : next.endedAt,
+          optTimestamp(next.startedAt),
+          optTimestamp(next.endedAt),
           optNumber(next.durationMs),
           String(id)
         );
@@ -8050,7 +8070,7 @@ function createStore({ dbPath = ":memory:" } = {}) {
         optNumber(meta.width),
         optNumber(meta.height),
         optNumber(meta.durationSec),
-        createdAt
+        meta.createdAt ? String(meta.createdAt) : createdAt
       );
       return store.getArtifact(id);
     },

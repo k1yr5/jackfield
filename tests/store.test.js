@@ -1401,3 +1401,79 @@ test("multi-process: updateRun and updatePipeline wait for a writer lock and mer
   assert.equal(updated.updatedAt, "2099-01-01T00:00:00.001Z", "updatedAt moves strictly past the newest stamp in the table");
   assert.deepEqual(updated.steps, [{ id: "out", type: "output" }]);
 });
+
+// ---------------------------------------------------------------------------
+// timestamp columns
+
+test("timestamps: run and artifact timestamps are always stored as text, with empty values as null", (t) => {
+  const { store } = tempStore(t);
+
+  // Explicit ISO strings are kept verbatim.
+  const run = store.addRun({
+    pipelineId: "p",
+    status: "queued",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    startedAt: "2026-01-01T00:00:01.000Z",
+    endedAt: "2026-01-01T00:00:02.000Z",
+  });
+  assert.equal(run.createdAt, "2026-01-01T00:00:00.000Z");
+  assert.equal(run.startedAt, "2026-01-01T00:00:01.000Z");
+  assert.equal(run.endedAt, "2026-01-01T00:00:02.000Z");
+
+  // Absent, null and empty optional timestamps are null; numeric values are coerced to text
+  // instead of being bound as SQLite INTEGERs inside TEXT columns.
+  const bare = store.addRun({ pipelineId: "p", status: "queued", startedAt: null, endedAt: "" });
+  assert.equal(bare.startedAt, null);
+  assert.equal(bare.endedAt, null);
+  const numeric = store.addRun({ pipelineId: "p", status: "queued", createdAt: 1767225600000, startedAt: 42, endedAt: 0 });
+  assert.equal(numeric.createdAt, "1767225600000");
+  assert.equal(numeric.startedAt, "42");
+  assert.equal(numeric.endedAt, "0", "0 is a value, not a missing timestamp");
+  assert.equal(typeof numeric.startedAt, "string");
+  assert.equal(typeof numeric.endedAt, "string");
+  const rawRun = store._db.prepare("SELECT typeof(created_at) AS c, typeof(started_at) AS s, typeof(ended_at) AS e FROM runs WHERE id = ?").get(numeric.id);
+  assert.deepEqual({ c: rawRun.c, s: rawRun.s, e: rawRun.e }, { c: "text", s: "text", e: "text" });
+
+  // Updates follow the same rules: empty clears to null, numbers become text, omitted fields stay.
+  const updated = store.updateRun(run.id, { startedAt: 99, endedAt: "" });
+  assert.equal(updated.startedAt, "99");
+  assert.equal(updated.endedAt, null);
+  assert.equal(updated.createdAt, "2026-01-01T00:00:00.000Z");
+  const cleared = store.updateRun(run.id, { startedAt: null, endedAt: "2026-01-01T00:00:03.000Z" });
+  assert.equal(cleared.startedAt, null);
+  assert.equal(cleared.endedAt, "2026-01-01T00:00:03.000Z");
+  const kept = store.updateRun(run.id, { status: "done" });
+  assert.equal(kept.endedAt, "2026-01-01T00:00:03.000Z");
+  const rawUpdated = store._db.prepare("SELECT typeof(started_at) AS s, typeof(ended_at) AS e FROM runs WHERE id = ?").get(run.id);
+  assert.deepEqual({ s: rawUpdated.s, e: rawUpdated.e }, { s: "null", e: "text" });
+
+  // Artifacts: explicit createdAt kept, numeric createdAt coerced to text, absent defaults to an ISO stamp.
+  const art = store.addArtifact({ runId: run.id, stepId: "s", kind: "image", mime: "image/png", name: "a.png", path: "/tmp/a.png", bytes: 3, sha256: "abc", createdAt: 12345 });
+  assert.equal(art.createdAt, "12345");
+  assert.equal(typeof art.createdAt, "string");
+  const auto = store.addArtifact({ runId: run.id, stepId: "s", kind: "image", mime: "image/png", name: "b.png", path: "/tmp/b.png", bytes: 3, sha256: "abc" });
+  assertIso(auto.createdAt);
+  const rawArt = store._db.prepare("SELECT typeof(created_at) AS c FROM artifacts WHERE id = ?").get(art.id);
+  assert.equal(rawArt.c, "text");
+});
+
+test("updates: a joined caller-managed transaction commits or rolls back as a whole", (t) => {
+  const { store } = tempStore(t);
+  const engine = store.addEngine({ kind: "ollama", name: "Local" });
+
+  // When a transaction is already open on the handle, updates join it instead of starting a nested one.
+  store._db.exec("BEGIN IMMEDIATE");
+  const inside = store.updateEngine(engine.id, { name: "Renamed in txn" });
+  assert.equal(inside.name, "Renamed in txn");
+  store._db.exec("ROLLBACK");
+  assert.equal(store.getEngine(engine.id).name, "Local", "a rolled-back caller transaction also reverts the joined update");
+  assert.equal(store._db.isTransaction, false);
+
+  store._db.exec("BEGIN IMMEDIATE");
+  store.updateEngine(engine.id, { name: "Committed with txn" });
+  store._db.exec("COMMIT");
+  assert.equal(store.getEngine(engine.id).name, "Committed with txn");
+  // The handle is usable for ordinary write transactions again afterwards.
+  assert.equal(store.updateEngine(engine.id, { name: "After" }).name, "After");
+  assert.equal(store._db.isTransaction, false);
+});
