@@ -170,6 +170,17 @@ test("buildMultipart: random boundary, fields, file bytes, filename and mime", (
   assert.equal(partsD[1].filename, "ev%22il X: y.wav");
   assert.equal(partsD[1].headers["x"], undefined);
 
+  // Tabs, NULs and other control characters are flattened too.
+  const e = buildMultipart(
+    { model: "m" },
+    { buffer: fileBuffer, filename: "tab\there\x00\x7f.wav", mime: "audio/wav" }
+  );
+  const partsE = parseMultipart(e.body, boundaryOf(e.contentType));
+  assert.deepEqual(partsE.map((p) => p.name), ["model", "file"]);
+  assert.equal(partsE[1].filename, "tab here .wav");
+  const headerBlock = e.body.subarray(0, e.body.indexOf("\r\n\r\n")).toString("latin1");
+  assert.equal(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(headerBlock), false, "no raw control characters in part headers");
+
   // Missing file part is a programming error.
   assert.throws(() => buildMultipart({ model: "m" }, null), /file/i);
   assert.throws(() => buildMultipart({ model: "m" }, { filename: "a.wav" }), /buffer/i);
@@ -624,6 +635,82 @@ test("speak: base url with prefix and trailing slash", async () => {
         requests.map((r) => r.url),
         cases.map((c) => c[1])
       );
+    }
+  );
+});
+
+test("transcribe/speak/listModels tolerate pasted endpoint URLs, query strings, fragments and uppercase /V1", async () => {
+  await withServer(
+    (req, res) => {
+      if (req.method === "POST" && req.url.endsWith("/audio/transcriptions")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ text: "heard: " + req.url }));
+      } else if (req.method === "POST" && req.url.endsWith("/audio/speech")) {
+        res.writeHead(200, { "Content-Type": "audio/wav" });
+        res.end(SAMPLE_WAV);
+      } else if (req.method === "GET" && req.url.endsWith("/v1/models")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "m1" }] }));
+      } else {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "wrong path: " + req.url }));
+      }
+    },
+    async (origin, requests) => {
+      const file = { buffer: SAMPLE_WAV, filename: "clip.wav", mime: "audio/wav" };
+
+      const transcribeCases = [
+        [`${origin}/v1/audio/transcriptions`, "/v1/audio/transcriptions"],
+        [`${origin}/v1/audio/transcriptions/`, "/v1/audio/transcriptions"],
+        [`${origin}/whisper/v1/audio/transcriptions`, "/whisper/v1/audio/transcriptions"],
+        [`${origin}/whisper/audio/transcriptions?copied=1`, "/whisper/v1/audio/transcriptions"],
+        [`${origin}/V1/Audio/Transcriptions#frag`, "/v1/audio/transcriptions"],
+        [`${origin}/audio/v1/audio/transcriptions`, "/audio/v1/audio/transcriptions"],
+        [`${origin}/proxy/V1/`, "/proxy/v1/audio/transcriptions"],
+      ];
+      for (const [url, expectedPath] of transcribeCases) {
+        const out = await transcribe({ engine: { url }, model: "whisper-1", file });
+        assert.equal(out.text, "heard: " + expectedPath, "transcribe url " + url);
+        assert.equal(requests[requests.length - 1].url, expectedPath, "transcribe path for " + url);
+      }
+
+      const speakCases = [
+        [`${origin}/v1/audio/speech`, "/v1/audio/speech"],
+        [`${origin}/v1/audio/speech/`, "/v1/audio/speech"],
+        [`${origin}/tts/v1/audio/speech`, "/tts/v1/audio/speech"],
+        [`${origin}/tts/audio/speech?copied=1`, "/tts/v1/audio/speech"],
+        [`${origin}/tts/V1/audio/speech#frag`, "/tts/v1/audio/speech"],
+        [`${origin}/tts/`, "/tts/v1/audio/speech"],
+      ];
+      for (const [url, expectedPath] of speakCases) {
+        const out = await speak({ engine: { url }, model: "tts-1", text: "hi" });
+        assert.equal(out.mime, "audio/wav", "speak url " + url);
+        assert.equal(requests[requests.length - 1].url, expectedPath, "speak path for " + url);
+      }
+
+      const listCases = [
+        [`${origin}/v1/models`, "/v1/models"],
+        [`${origin}/v1/models/`, "/v1/models"],
+        [`${origin}/stt/v1/models?copied=1`, "/stt/v1/models"],
+        [`${origin}/stt/models#list`, "/stt/v1/models"],
+        [`${origin}/stt/V1/`, "/stt/v1/models"],
+      ];
+      for (const [url, expectedPath] of listCases) {
+        assert.deepEqual(await listModels({ url }, "stt"), { models: [{ id: "m1" }] }, "listModels url " + url);
+        assert.equal(requests[requests.length - 1].url, expectedPath, "listModels path for " + url);
+      }
+
+      const expectedPaths = [
+        ...transcribeCases.map((c) => c[1]),
+        ...speakCases.map((c) => c[1]),
+        ...listCases.map((c) => c[1]),
+      ];
+      assert.deepEqual(requests.map((r) => r.url), expectedPaths);
+
+      // A URL consisting only of an endpoint suffix leaves no base to talk to.
+      await assert.rejects(transcribe({ engine: { url: "/audio/transcriptions" }, model: "whisper-1", file }), /URL/i);
+      await assert.rejects(speak({ engine: { url: "/audio/speech" }, model: "tts-1", text: "hi" }), /URL/i);
+      assert.deepEqual(await listModels({ url: "/models" }, "tts"), { models: [{ id: "tts-1" }] });
     }
   );
 });

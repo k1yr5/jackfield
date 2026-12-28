@@ -26,21 +26,32 @@ function timeoutFor(value, fallback, engine) {
   return fallback;
 }
 
-// Strip characters that would break a Content-Disposition header.
+// Strip characters that would break a Content-Disposition header (quotes, line breaks,
+// tabs and other control characters).
 function headerSafe(value) {
   return String(value == null ? "" : value)
-    .replace(/[\r\n]+/g, " ")
+    .replace(/[\x00-\x1f\x7f]+/g, " ")
     .replace(/"/g, "%22")
     .trim();
 }
 
-// engine.url may or may not end in /v1; path prefixes (e.g. http://host/openai) are preserved.
+// engine.url may be the server root (http://host:8880), a path prefix (http://host:8880/tts)
+// or already end in /v1. Path prefixes are preserved; /v1 is appended only when missing.
+// People also paste the endpoint a server prints in its UI ("http://localhost:8880/v1/audio/speech",
+// "http://localhost:8178/v1/audio/transcriptions", ".../v1/models"), so a trailing audio endpoint
+// or /models suffix is dropped instead of being joined onto the base a second time. A trailing /v1
+// in any letter case is normalized to lowercase. A query string or fragment (for example from a
+// URL copied out of a browser tab) is dropped: endpoints are joined onto the path, so keeping it
+// would corrupt every request.
 function apiBase(engine) {
-  const base = String(engine && engine.url != null ? engine.url : "")
+  let base = String(engine && engine.url != null ? engine.url : "")
     .trim()
+    .replace(/[?#][\s\S]*$/, "")
     .replace(/\/+$/, "");
   if (!base) throw new Error("Engine URL is not configured.");
-  if (/\/v1$/i.test(base)) return base;
+  base = base.replace(/\/(?:audio\/(?:transcriptions|speech)|models)$/i, "").replace(/\/+$/, "");
+  if (!base) throw new Error("Engine URL is not configured.");
+  if (/\/v1$/i.test(base)) return base.replace(/\/v1$/i, "/v1");
   return base + "/v1";
 }
 
