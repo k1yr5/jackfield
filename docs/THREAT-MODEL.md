@@ -8,7 +8,8 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `68095d1`, eleventh review pass): every file in
+Review status at the time of writing (commit `77c4c18`, twelfth review pass; deltas re-checked at
+`68095d1` in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
 `comfyui.js`, `a1111.js`), `runner.js`, `template.js`, `demo.js`, the UI
@@ -36,14 +37,15 @@ BusyBox wget has no `--https-only`) and **`SR-010`** (`src/ui/app.js` landed in 
 was reviewed in the ninth pass: no HTML-string sinks, every dynamic value inserted as text, no
 token in web storage, artifact ids percent-encoded; details in §4.4).
 
-**Still open: `SR-002` only** — `src/engines/http.js` reads `res.text()` / `res.arrayBuffer()`
-and checks `maxBytes` afterwards, so a hostile or broken engine can still make the server
-buffer an unbounded reply before the cap rejects it (every adapter inherits this). The
-residual of `SR-013` (`runner.js` still stores `result.mime` unconstrained and
-`artifacts.saveBuffer` accepts any mime) is defense in depth only: no shipped adapter can
-produce a non-image or non-audio mime from an engine, and the serving allow-list turns an
-unexpected type into a download. Details and line references are in the review notes
-(`security-findings.md`).
+**No open finding.** `SR-002` was fixed in `77c4c18`: `src/engines/http.js` now reads every
+response body through `readCapped()` — a declared `Content-Length` over the cap is rejected before
+any read, a streamed body is cancelled the moment the running byte count crosses the cap
+(`fetchJson` 16 MB, `fetchBuffer` 64 MB, error bodies at most 64 KB), and the limit is counted in
+bytes, not UTF-16 code units. The only residual is the defense-in-depth note on `SR-013`
+(`runner.js` still stores `result.mime` unconstrained and `artifacts.saveBuffer` accepts any
+mime): no shipped adapter can produce a non-image or non-audio mime from an engine, and the
+serving allow-list turns an unexpected type into a download. Details and line references are in
+the review notes (`security-findings.md`).
 
 Re-checked at `cfb4c8f` (after `bf43a56`, `b9352bc`, `d82a55b`, `b867f9b`, `cfb4c8f`):
 `SR-002` is unchanged (`res.text()` at `src/engines/http.js:77`, error-body `res.text()` at
@@ -112,6 +114,21 @@ at `:49`) remains the one open finding. The deltas add no new exposure:
   " please", "a ", "in bullets ") it finishes in under 20 ms. Output is still a plain string
   stored by the runner. `ff206f7`, `5f162ff`, the CI/build changes and the remaining commits are
   tests and documentation.
+
+Re-checked at `77c4c18` (twelfth pass): **`SR-002` is fixed and verified** — `src/engines/http.js`
+adds `tooBigError` / `readCapped(res, maxBytes, tooBig)` and routes `fetchJson` (success and
+error replies), `fetchBuffer`'s error body (capped at `min(maxBytes, 64 KB)`) and `fetchBuffer`'s
+success path through it. `readCapped` rejects a declared `Content-Length` over the cap before
+reading, cancels the body stream as soon as the running byte total exceeds the cap, and keeps at
+most `maxBytes` bytes in memory; `ETOOBIG` errors carry the byte count and are rethrown before
+the timeout/closed-connection mapping, so the existing wording for timeouts and resets is
+unchanged. `redirect: "error"` and the 50 ms timeout floor still hold. `tests/http-caps.test.js`
+(6 cases: chunked oversize JSON and buffer rejected before the whole body is sent, declared
+`Content-Length` over the cap rejected without reading, multi-byte byte counting, hostile error
+body capped while the HTTP status is still reported, small replies pass) passes at HEAD, and
+`build.mjs --check` is OK. The only commits between `68095d1` and `77c4c18` are tests
+(`c3608a0`, `1a29445`) and a CI quoting/`grep -qx` fix for the read-only-rootfs assertion
+(`77c4c18`'s parent); no other runtime code changed.
 
 ## 1. What jackfield is (and is not)
 
@@ -338,9 +355,11 @@ jackfield where Ollama, ComfyUI, whisper, Kokoro or a remote endpoint lives. It 
 - The shared engine HTTP helper (`src/engines/http.js`) enforces the timeout on every request,
   rejects redirects outright (`redirect: "error"`), caps response sizes (16 MB JSON, 64 MB
   binary) and produces short `Error` messages from status codes — never raw headers or URLs
-  with credentials. Known gap (SR-002): the size caps are checked only after `res.text()` /
-  `res.arrayBuffer()` has buffered the whole body, so a hostile engine can still force
-  unbounded allocation; the fix is a streaming reader with a byte counter and abort.
+  with credentials. `SR-002` is fixed (`77c4c18`): every body is read through `readCapped()`, which
+  rejects a declared `Content-Length` over the cap before reading, counts bytes while streaming
+  and cancels the response the moment the running total crosses the cap, so a hostile or broken
+  engine cannot make the server hold more than the cap in memory (16 MB JSON, 64 MB binary,
+  error bodies at most 64 KB).
 - Every engine adapter — `ollama.js`, `openai.js`, `audio.js` (STT/TTS), `comfyui.js` and
   `a1111.js` — routes all of its HTTP calls through `http.js`; there is no other `fetch` path in
   adapters. Each inherits `redirect: "error"` (an engine `307`/`308` is never followed and the
@@ -420,12 +439,12 @@ engine names, prompts and workflow JSON are never interpreted by a shell.
 | Stored XSS via artifact (SVG, engine-declared HTML) | Sandbox CSP + `nosniff` + `same-origin` CORP on artifact responses; allow-listed `Content-Type` on serve, inline only for image/audio, everything else octet-stream download; adapters constrain generated types | In place (`src/server.js:40-62,806-824`; SR-003 fixed in `9f1e5bc`; SR-013 fixed at adapter layer, `1e29f6d`, `00c8ca8`; SR-013 residual is defense in depth) |
 | Path traversal via artifact ids / `?name=` | Id regex, path containment check, name sanitizer, `Content-Disposition` encoding | In place (`src/artifacts.js`; `src/runner.js` resolves `stt` refs only via `artifacts.read`) |
 | Malicious upload (type, size, name) | Mime allow-list, 20 MB streaming cap, empty rejection, name sanitization | In place (`src/artifacts.js`, `src/server.js`) |
-| Hostile engine: huge bodies, header abuse | Timeouts, response size caps, capped error strings | Caps applied after full buffering in `http.js` only — streaming caps pending (SR-002, HIGH); all adapters go through `http.js` |
+| Hostile engine: huge bodies, header abuse | Timeouts, streaming response size caps (16 MB JSON, 64 MB binary, 64 KB error bodies, cancelled at the cap), capped error strings | In place (`src/engines/http.js` `readCapped`, `77c4c18`); all adapters go through `http.js` |
 | Hostile engine redirects request elsewhere | `redirect: "error"` in `http.js`, used by every adapter | In place (`src/engines/http.js`; SR-011 fixed in `5e0a959`, SR-012 fixed in `51585b1`) |
 | Hostile engine picks artifact mime (`text/html`, `image/svg+xml`) | Artifact CSP `sandbox` + `nosniff` + serve-side allow-list; ComfyUI sniffs raster bytes and TTS rejects non-audio types | In place (SR-003 fixed in `9f1e5bc`; SR-013 fixed at adapter layer, `1e29f6d`, `00c8ca8`; runner still passes `result.mime` through, defense in depth only) |
 | Hostile engine returns huge chat/transcript text or model names | Runner caps text output at 100,000 chars and engine-returned model names at 80 chars, clamps image numbers, before storing/broadcasting | In place (`src/runner.js`; SR-014 fixed in `0bac8b2`) |
 | SSRF beyond configured engines | Discovery probes are fixed loopback ports only; engine URLs only set by token holder | In place (`src/engines/registry.js`) |
-| Resource exhaustion (SSE, connections, body, history, generated artifacts) | 24 SSE clients, 256 connections, 20 s/30 s timeouts, 512 KB JSON body, 300 run history cap, 4 MB per-client SSE queue guard, 64 MB `saveBuffer` cap, 100k-char step text cap | In place (`src/server.js`, `src/artifacts.js`, `src/runner.js`); unbounded engine response buffering pending SR-002 |
+| Resource exhaustion (SSE, connections, body, history, generated artifacts) | 24 SSE clients, 256 connections, 20 s/30 s timeouts, 512 KB JSON body, 300 run history cap, 4 MB per-client SSE queue guard, 64 MB `saveBuffer` cap, 100k-char step text cap | In place (`src/server.js`, `src/artifacts.js`, `src/runner.js`, `src/engines/http.js` streaming caps `77c4c18`) |
 | Brute force of token | 144-bit token, no lockout needed; local-first | By design |
 | Other local users reading data | Dedicated user, `0700` data/artifact dirs, `0600` artifact files, database and WAL/SHM sidecars, `UMask=0077` in systemd unit, container non-root | In place for directories and files created by this version (SR-007 fixed in `09cd715`, verified); pre-existing directories keep their old modes until `chmod 700` (§4.10) |
 | Token in process list / logs | Prefer `JACKFIELD_TOKEN` env or env file; unit file uses `EnvironmentFile`; container healthcheck reads the env var from Node (not argv); banner never echoes; installer uses HTTPS-only redirects where wget supports it | In place (`packaging/jackfield.service`, `src/cli.js`, `Dockerfile`, `scripts/install.sh`; SR-009 fixed in `904b4b3`; no checksum verification yet) |
