@@ -85,8 +85,10 @@ All requests go through one small `fetch` layer with these shared rules:
   limit as text output. This applies to the rendered `system` and `prompt` of an `llm` step, the
   `input` of a `tts` step, the `prompt` and `negative_prompt` of an `image` step, and the audio
   reference of an `stt` step. The cap is applied before the request is built, is cut on a
-  whole-character boundary without an ellipsis, and never fails a step. A template that repeats
-  a long value many times therefore cannot grow a request body past that limit.
+  whole-character boundary (never inside a surrogate pair) one character short of the limit and
+  ends with a single `…`, and never fails a step. A template that repeats a long value many
+  times therefore cannot grow a request body past that limit. Text step outputs are capped the
+  same way.
 - **Model lists.** Each engine's status shows the models its model-list call returned. When a
   step leaves the model empty or on `auto`, jackfield uses the engine's `config.defaultModel`,
   otherwise the first model from that list. A step can always name a model explicitly.

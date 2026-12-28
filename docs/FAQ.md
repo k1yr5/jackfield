@@ -105,8 +105,9 @@ run record to the clipboard.
 Each piece of text is capped at 100,000 characters. That covers what comes out of an `llm`,
 `stt`, `template` or `output` step (the step's output and the run's text output) and what goes
 into an engine: the rendered `system` and `prompt` of an `llm` step, the `text` spoken by a `tts`
-step, the positive and negative prompts of an `image` step. Anything longer is trimmed at that
-limit on a whole-character boundary, without an ellipsis and without failing the run. A template
+step, the positive and negative prompts of an `image` step. Anything longer is cut one
+character short of the limit on a whole-character boundary (never inside an emoji or other
+surrogate pair), ends with a single `…`, and never fails the run. A template
 that repeats a long input or step output many times cannot expand a request past that size.
 
 If answers keep hitting the limit, set a sensible `maxTokens` on the step or ask the model for a

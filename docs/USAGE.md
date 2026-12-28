@@ -522,11 +522,11 @@ Input rules:
 - Audio and image values must be ids of existing upload artifacts of that kind, otherwise `400`.
 - An unknown `pipelineId` returns `404`.
 
-Text limits ("capped" means cut at that point on a whole-character boundary, without an ellipsis and without an error):
+Text limits ("capped" means the value is at most that many characters: text that is too long is cut one character short of the limit on a whole-character boundary — never between the two halves of an emoji or other surrogate pair — and ends with a single `…`; no error is raised):
 
 - Rendered text sent to an engine is capped at 100,000 characters per field, before the request is built: `system` and `prompt` of an `llm` step, `text` (sent as `input`) of a `tts` step, `prompt` and `negative` of an `image` step, and the audio reference of an `stt` step. A template that repeats a long value many times cannot grow an engine request past that size.
-- Text produced by an `llm`, `stt`, `template` or `output` step is kept to at most 100,000 characters. This applies to the step's output and to the run's text output.
-- TTS steps keep the first 2000 characters of the spoken text in the step output for display. The engine receives the same rendered text, capped at 100,000 characters.
+- Text produced by an `llm`, `stt`, `template` or `output` step is kept to at most 100,000 characters, ending in `…` when it was cut. This applies to the step's output and to the run's text output.
+- TTS steps keep at most the first 2000 characters of the spoken text in the step output for display, cut silently: no ellipsis is added, and if the cut would land inside a surrogate pair the dangling half is dropped. The engine receives the same rendered text, capped at 100,000 characters as above.
 
 Artifact size limits:
 
@@ -576,7 +576,7 @@ A run object looks like this:
 Step outputs by type:
 
 - `template`: `{text}`. `llm` and `stt`: `{text, model}`; the model used is also stored on the step record as `step.model`.
-- `tts`: `{kind: "audio", artifactId, mime, name, text}` where `text` is the spoken text, truncated to 2000 characters for display.
+- `tts`: `{kind: "audio", artifactId, mime, name, text}` where `text` is the spoken text, kept to at most 2000 characters for display (no ellipsis; a dangling half of a surrogate pair at the cut is dropped).
 - `image`: `{kind: "image", artifactId, mime, name, width, height, seed}`.
 - `output`: either text or a media reference, as described above.
 
