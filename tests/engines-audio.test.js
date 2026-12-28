@@ -327,7 +327,7 @@ test("transcribe: errors map to clear Error messages (status, snippet <= 200, in
       mode = "bad-json";
       await assert.rejects(
         transcribe({ engine, model: "whisper-1", file }),
-        (err) => err instanceof Error && /invalid JSON/i.test(err.message)
+        (err) => err instanceof Error && /not JSON/i.test(err.message)
       );
 
       mode = "empty";
@@ -353,7 +353,11 @@ test("transcribe: empty file, missing file, missing model and unreachable engine
   );
   await assert.rejects(
     transcribe({ engine, model: "whisper-1", file: { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" }, timeoutMs: 3000 }),
-    (err) => err instanceof Error && /could not reach engine/.test(err.message) && !/whisper-1/.test(err.message)
+    (err) => err instanceof Error && /could not reach/i.test(err.message) && !/whisper-1/.test(err.message)
+  );
+  await assert.rejects(
+    transcribe({ engine: { url: "" }, model: "whisper-1", file: { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" } }),
+    /URL/i
   );
 });
 
@@ -374,9 +378,9 @@ test("transcribe: honours timeoutMs", async () => {
           file: { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" },
           timeoutMs: 80,
         }),
-        (err) => err instanceof Error && /timed out/i.test(err.message) && /80/.test(err.message)
+        (err) => err instanceof Error && /did not answer within 80 ms/.test(err.message)
       );
-      assert.ok(Date.now() - started < 550, "rejects before the slow response arrives");
+      assert.ok(Date.now() - started < 550, "rejects before the slow transcript arrives");
     }
   );
 });
@@ -560,8 +564,9 @@ test("speak: errors for non-2xx (with snippet), empty audio, blank text and unre
 
   const dead = await closedOrigin();
   await assert.rejects(speak({ engine: { url: dead }, model: "tts-1", text: "hi", timeoutMs: 3000 }), (err) => {
-    return err instanceof Error && /could not reach engine/.test(err.message);
+    return err instanceof Error && /could not reach/i.test(err.message);
   });
+  await assert.rejects(speak({ engine: { url: "" }, model: "tts-1", text: "hi" }), /URL/i);
 });
 
 test("speak: honours timeoutMs", async () => {
@@ -576,9 +581,9 @@ test("speak: honours timeoutMs", async () => {
       const started = Date.now();
       await assert.rejects(
         speak({ engine: { url: origin }, model: "tts-1", text: "slow", timeoutMs: 80 }),
-        (err) => err instanceof Error && /timed out/i.test(err.message) && /80/.test(err.message)
+        (err) => err instanceof Error && /did not answer within 80 ms/.test(err.message)
       );
-      assert.ok(Date.now() - started < 550, "rejects before the slow response arrives");
+      assert.ok(Date.now() - started < 550, "rejects before the slow speech arrives");
     }
   );
 });

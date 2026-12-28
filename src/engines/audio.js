@@ -2,13 +2,14 @@
 
 // Speech-to-text (transcribe) and text-to-speech (speak) adapters for OpenAI-compatible
 // audio servers (whisper.cpp server, faster-whisper, speaches, Kokoro, openedai-speech, ...).
-// Zero dependencies: multipart bodies are assembled by hand and requests use the built-in fetch.
+// Zero dependencies: multipart bodies are assembled by hand and HTTP goes through http.js
+// (shared timeouts, bounded error snippets, redacted URLs).
 
 const crypto = require("node:crypto");
+const { joinUrl, fetchJson, fetchBuffer } = require("./http.js");
 
 const DEFAULT_TIMEOUT_MS = 60000;
 const LIST_TIMEOUT_MS = 4000;
-const SNIPPET_MAX = 200;
 
 // ---------------------------------------------------------------------------
 // Small utilities
@@ -19,15 +20,6 @@ function cleanTimeout(value, fallback) {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 }
 
-// One-line, bounded excerpt of an engine response body for error messages.
-function snippet(value, max = SNIPPET_MAX) {
-  const text = String(value == null ? "" : value)
-    .replace(/\s+/g, " ")
-    .trim();
-  if (text.length <= max) return text;
-  return text.slice(0, Math.max(0, max - 1)) + "\u2026";
-}
-
 // Strip characters that would break a Content-Disposition header.
 function headerSafe(value) {
   return String(value == null ? "" : value)
@@ -36,24 +28,12 @@ function headerSafe(value) {
     .trim();
 }
 
-function trimUrl(url) {
-  return String(url == null ? "" : url)
-    .trim()
-    .replace(/\/+$/, "");
-}
-
-function hostOf(url) {
-  try {
-    return new URL(url).host;
-  } catch {
-    return "engine";
-  }
-}
-
 // engine.url may or may not end in /v1; path prefixes (e.g. http://host/openai) are preserved.
 function apiBase(engine) {
-  const base = trimUrl(engine && engine.url);
-  if (!base) throw new Error("engine URL is not configured");
+  const base = String(engine && engine.url != null ? engine.url : "")
+    .trim()
+    .replace(/\/+$/, "");
+  if (!base) throw new Error("Engine URL is not configured.");
   if (/\/v1$/i.test(base)) return base;
   return base + "/v1";
 }
@@ -81,45 +61,6 @@ function defaultFilename(mime) {
     default:
       return "audio.wav";
   }
-}
-
-function networkError(label, err, timeoutMs, url) {
-  const name = err && err.name;
-  if (name === "TimeoutError" || name === "AbortError" || (err && err.code === "ABORT_ERR")) {
-    return new Error(`${label} timed out after ${timeoutMs} ms`);
-  }
-  const cause = err && err.cause;
-  const detail =
-    (cause && (cause.code || cause.message)) || (err && err.message) || "connection failed";
-  return new Error(`${label}: could not reach engine at ${hostOf(url)} (${snippet(detail, 120)})`);
-}
-
-async function request(url, { method = "GET", headers, body, timeoutMs, label, binary = false } = {}) {
-  const ms = cleanTimeout(timeoutMs, DEFAULT_TIMEOUT_MS);
-  let res;
-  let data;
-  try {
-    res = await fetch(url, {
-      method,
-      headers,
-      body,
-      signal: AbortSignal.timeout(ms),
-    });
-    data = binary ? Buffer.from(await res.arrayBuffer()) : await res.text();
-  } catch (err) {
-    throw networkError(label || "request", err, ms, url);
-  }
-  return {
-    status: res.status,
-    ok: res.ok,
-    contentType: res.headers.get("content-type") || "",
-    data,
-  };
-}
-
-function httpStatusError(label, status, body) {
-  const detail = snippet(body == null ? "" : Buffer.isBuffer(body) ? body.toString("utf8") : body);
-  return new Error(`${label} failed (HTTP ${status})${detail ? ": " + detail : ""}`);
 }
 
 function normalizeMime(value, fallback) {
@@ -233,12 +174,11 @@ async function transcribe({ engine, model, file, language, timeoutMs } = {}) {
     mime,
   });
 
-  const url = `${apiBase(engine)}/audio/transcriptions`;
-  const res = await request(url, {
+  const url = joinUrl(apiBase(engine), "/audio/transcriptions");
+  const res = await fetchJson(url, {
     method: "POST",
     headers: {
       "Content-Type": multipart.contentType,
-      "Content-Length": String(multipart.body.length),
       Accept: "application/json",
     },
     body: multipart.body,
@@ -246,20 +186,13 @@ async function transcribe({ engine, model, file, language, timeoutMs } = {}) {
     label: "transcribe",
   });
 
-  if (!res.ok) throw httpStatusError("transcribe", res.status, res.data);
-
-  let parsed;
-  try {
-    parsed = JSON.parse(res.data);
-  } catch {
-    throw new Error(`transcribe: invalid JSON response from engine: ${snippet(res.data, 140) || "(empty body)"}`);
-  }
+  const parsed = res.json;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("transcribe: unexpected response from engine (expected JSON object with text)");
+    throw new Error("transcribe: the engine sent an invalid JSON reply (expected an object with text)");
   }
   const text = parsed.text;
   if (typeof text !== "string" && typeof text !== "number") {
-    throw new Error("transcribe: engine response did not include text");
+    throw new Error("transcribe: the engine reply did not include text");
   }
   return { text: String(text), model: modelName };
 }
@@ -273,27 +206,19 @@ async function speak({ engine, model, text, voice, timeoutMs } = {}) {
     throw new Error("speak: text is required");
   }
   const voiceName = typeof voice === "string" && voice.trim() ? voice.trim() : "alloy";
-  const url = `${apiBase(engine)}/audio/speech`;
-  const payload = JSON.stringify({ model: modelName, input: text, voice: voiceName });
+  const url = joinUrl(apiBase(engine), "/audio/speech");
 
-  const res = await request(url, {
+  const res = await fetchBuffer(url, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Content-Length": String(Buffer.byteLength(payload, "utf8")),
-      Accept: "audio/*, application/octet-stream;q=0.9, */*;q=0.8",
-    },
-    body: payload,
+    headers: { Accept: "audio/*, application/json;q=0.9, */*;q=0.8" },
+    json: { model: modelName, input: text, voice: voiceName },
     timeoutMs: cleanTimeout(timeoutMs, DEFAULT_TIMEOUT_MS),
     label: "speak",
-    binary: true,
   });
 
-  if (!res.ok) throw httpStatusError("speak", res.status, res.data);
-
-  const audio = res.data;
+  const audio = res.buffer;
   if (!audio || audio.length === 0) {
-    throw new Error("speak: engine returned empty audio");
+    throw new Error("speak: the engine returned empty audio");
   }
   return {
     audio,
@@ -333,22 +258,21 @@ function extractModels(parsed) {
  * engine.config.model or a sensible default for the capability. Never throws.
  */
 async function listModels(engine, capability, options = {}) {
-  const cfg = (engine && engine.config) || {};
+  const cfg = (engine && typeof engine.config === "object" && engine.config) || {};
   const cap = capability || (engine && engine.kind === "tts" ? "tts" : "stt");
   const override = typeof cfg.model === "string" && cfg.model.trim() ? cfg.model.trim() : "";
   const fallbackId = override || (cap === "tts" ? "tts-1" : "whisper-1");
   const timeoutMs = cleanTimeout(options && options.timeoutMs, LIST_TIMEOUT_MS);
 
   try {
-    const url = `${apiBase(engine)}/models`;
-    const res = await request(url, {
+    const url = joinUrl(apiBase(engine), "/models");
+    const res = await fetchJson(url, {
       method: "GET",
       headers: { Accept: "application/json" },
       timeoutMs,
       label: "listModels",
     });
-    if (!res.ok) return { models: [{ id: fallbackId }] };
-    const models = extractModels(JSON.parse(res.data));
+    const models = extractModels(res.json);
     if (!models || models.length === 0) return { models: [{ id: fallbackId }] };
     if (override && !models.some((m) => m.id === override)) models.unshift({ id: override });
     return { models };
