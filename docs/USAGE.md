@@ -221,7 +221,7 @@ Rules for engine input:
 
 - `kind` must be one of the kinds above. It cannot be changed later; add a new engine instead.
 - `name` is 1–60 characters and defaults to the kind's label.
-- `url` must start with `http://` or `https://`, at most 300 characters. Trailing slashes are stripped. For `demo` the URL is always empty. If omitted for a real kind, the kind's default URL is used. For `openai` engines, a pasted full endpoint works too: a trailing `/chat/completions` or `/models` is ignored, a trailing `/v1` in any letter case is normalized, and any `?query` or `#fragment` is dropped before `/v1/...` is appended; path prefixes such as `http://host:8080/llama` are kept. Other kinds use the URL as-is.
+- `url` must start with `http://` or `https://`, at most 300 characters. Trailing slashes are stripped. For `demo` the URL is always empty. If omitted for a real kind, the kind's default URL is used. For `openai`, `stt` and `tts` engines, a pasted full endpoint works too: a trailing `/chat/completions`, `/models`, `/audio/transcriptions` or `/audio/speech` is ignored, a trailing `/v1` in any letter case is normalized, and any `?query` or `#fragment` is dropped before `/v1/...` is appended; path prefixes such as `http://host:8080/llama` are kept. `ollama`, `comfyui` and `a1111` use the URL as-is (minus trailing slashes).
 - `config` is a JSON object, at most 70 KB when serialized. Recognised keys:
   - `defaultModel` (string, at most 80 characters): used by the runner when a step's model is empty or `auto`.
   - `workflowJson` (string, at most 60,000 characters): ComfyUI workflow in API format.

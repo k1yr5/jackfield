@@ -15,9 +15,12 @@ All requests go through one small `fetch` layer with these shared rules:
 - **No redirects.** Requests use `redirect: "error"`; a redirect response is treated as a
   failure. Register the final engine URL.
 - **Base URLs.** Trailing slashes are stripped from the engine URL and the endpoint path is
-  joined onto it. The `openai`, `stt` and `tts` adapters append `/v1` themselves when it is
-  missing, so `http://127.0.0.1:8880` and `http://127.0.0.1:8880/v1` both reach
-  `/v1/audio/speech`; path prefixes such as `http://host:8080/llama` are kept. `ollama`,
+  joined onto it. The `openai`, `stt` and `tts` adapters share one tolerant rule: they drop
+  any `?query` or `#fragment`, drop a pasted trailing `/chat/completions`, `/models`,
+  `/audio/transcriptions` or `/audio/speech`, normalize a trailing `/v1` to lowercase and
+  append `/v1` only when it is missing. So `http://127.0.0.1:8880`,
+  `http://127.0.0.1:8880/v1` and `http://127.0.0.1:8880/v1/audio/speech` all reach the same
+  speech endpoint, and path prefixes such as `http://host:8080/llama` are kept. `ollama`,
   `comfyui` and `a1111` use the URL as given (minus trailing slashes).
 - **Reply size caps.** JSON replies larger than 16 MB and binary replies larger than 64 MB are
   rejected with a short error instead of being buffered without limit.
@@ -121,14 +124,14 @@ jackfield reads `choices[0].message.content` and stores it as the step's text.
   prefix or on another host works too: a `http://host:8080/llama` URL is called as
   `http://host:8080/llama/v1/models` and `http://host:8080/llama/v1/chat/completions`.
 - **Pasted endpoint URLs are fine.** Servers often print the full endpoint in their UI or logs
-  (`http://localhost:1234/v1/chat/completions`). For this kind jackfield trims the URL, drops a
-  trailing `/chat/completions` or `/models`, removes trailing slashes and any `?query` or
-  `#fragment`, normalizes a trailing `/v1` to lowercase and appends `/v1` only when it is
-  missing. The same base is used for both the model list and chat, so root URLs, `/v1` URLs and
-  complete endpoint URLs all work. This extra tolerance (dropping a query or fragment,
-  lowercasing `/v1`, stripping a pasted endpoint) applies to `openai` only; `stt` and `tts`
-  accept a URL with or without a trailing `/v1` and otherwise use it as given, and `ollama`,
-  `comfyui` and `a1111` always use the URL you gave them (minus trailing slashes).
+  (`http://localhost:1234/v1/chat/completions`). jackfield trims the URL, drops a trailing
+  `/chat/completions` or `/models`, removes trailing slashes and any `?query` or `#fragment`,
+  normalizes a trailing `/v1` to lowercase and appends `/v1` only when it is missing. The same
+  base is used for both the model list and chat, so root URLs, `/v1` URLs and complete endpoint
+  URLs all work. This extra tolerance (dropping a query or fragment, lowercasing `/v1`,
+  stripping a pasted endpoint) applies to `openai`, `stt` and `tts`; for the audio kinds the
+  pasted suffixes `/audio/transcriptions` and `/audio/speech` are dropped the same way.
+  `ollama`, `comfyui` and `a1111` always use the URL you gave them (minus trailing slashes).
 - **Echoed names are trimmed.** Model ids read from `/v1/models` and the `model` field echoed
   back in a chat reply have surrounding whitespace removed; an empty echo falls back to the
   model name the step asked for.
