@@ -4,7 +4,7 @@
 #   useradd --system --user-group --home-dir /var/lib/jackfield --shell /usr/sbin/nologin jackfield
 #   install -d -m 0755 /opt/jackfield
 #   install -m 0755 jackfield.js /opt/jackfield/jackfield.js
-#   install -d -o jackfield -g jackfield -m 0750 /var/lib/jackfield
+#   install -d -o jackfield -g jackfield -m 0750 /var/lib/jackfield   # optional: StateDirectory creates it
 #   install -d -m 0755 /etc/systemd/system
 #   install -m 0644 packaging/jackfield.service /etc/systemd/system/jackfield.service
 #   systemctl daemon-reload
@@ -55,6 +55,10 @@ AmbientCapabilities=
 CapabilityBoundingSet=
 ProtectSystem=strict
 ProtectHome=read-only
+# systemd creates /var/lib/jackfield on first start (owned by jackfield, mode 0750) even if the
+# setup steps above were skipped; the data directory is the only writable path.
+StateDirectory=jackfield
+StateDirectoryMode=0750
 ReadWritePaths=/var/lib/jackfield
 PrivateTmp=yes
 PrivateDevices=yes

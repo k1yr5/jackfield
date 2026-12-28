@@ -43,6 +43,103 @@ jobs:
           grep -q '^USER node$' Dockerfile
           grep -q '^VOLUME /data$' Dockerfile
 
+      - name: Exercise the installer with stubbed node and downloader
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          bin="$tmp/bin"
+          mkdir -p "$bin"
+
+          cat >"$bin/node" <<'STUB'
+          #!/bin/sh
+          if [ "$1" = "-v" ]; then printf '%s\n' "${FAKE_NODE_VERSION:-v22.5.0}"; fi
+          STUB
+          cat >"$bin/curl" <<'STUB'
+          #!/bin/sh
+          out=""
+          prev=""
+          for arg in "$@"; do
+            [ "$prev" = "-o" ] && out="$arg"
+            prev="$arg"
+          done
+          [ -n "$out" ] || exit 2
+          case "${FAKE_CURL_MODE:-good}" in
+            good) printf '%s\n' '#!/usr/bin/env node' '// stub bundle' >"$out" ;;
+            empty) : >"$out" ;;
+            fail) exit 22 ;;
+          esac
+          STUB
+          chmod +x "$bin/node" "$bin/curl"
+          stub_path="$bin:$PATH"
+
+          # Explicit DEST: downloaded file is executable, in place, and no temp file remains.
+          out="$(PATH="$stub_path" DEST="$tmp/out/jackfield" sh scripts/install.sh)"
+          printf '%s\n' "$out" | grep -q 'Next steps:'
+          test -x "$tmp/out/jackfield"
+          head -n 1 "$tmp/out/jackfield" | grep -q '^#!/usr/bin/env node'
+          test -z "$(find "$tmp/out" -name '*.tmp.*' -print)"
+
+          # A directory DEST and VERSION: placed at <dir>/jackfield.js and VERSION is reported.
+          PATH="$stub_path" VERSION=v0.1.0 DEST="$tmp/dir/" sh scripts/install.sh >"$tmp/version.log"
+          test -x "$tmp/dir/jackfield.js"
+          grep -qF 'jackfield (v0.1.0)' "$tmp/version.log"
+
+          # Optional SHA256: the right digest (any case) installs; a wrong digest, bad format
+          # and failed or empty downloads are refused without touching an existing install.
+          digest="$(sha256sum "$tmp/out/jackfield" | awk '{print $1}')"
+          PATH="$stub_path" SHA256="$digest" DEST="$tmp/verified" sh scripts/install.sh >"$tmp/sha.log"
+          grep -qF 'SHA-256 verified' "$tmp/sha.log"
+          cmp "$tmp/out/jackfield" "$tmp/verified"
+          PATH="$stub_path" SHA256="$(printf '%s' "$digest" | tr 'a-f' 'A-F')" DEST="$tmp/upper" \
+            sh scripts/install.sh >/dev/null
+          cmp "$tmp/out/jackfield" "$tmp/upper"
+
+          zero_digest="$(printf '%064d' 0)"
+          cp "$tmp/out/jackfield" "$tmp/keep"
+          if PATH="$stub_path" SHA256="$zero_digest" DEST="$tmp/keep" \
+            sh scripts/install.sh >"$tmp/mismatch.log" 2>&1; then
+            echo "::error::installer accepted a wrong SHA256"
+            exit 1
+          fi
+          grep -q 'SHA-256 mismatch' "$tmp/mismatch.log"
+          cmp "$tmp/out/jackfield" "$tmp/keep"
+          if PATH="$stub_path" SHA256="not-a-digest" DEST="$tmp/bad-format" \
+            sh scripts/install.sh >/dev/null 2>&1; then
+            echo "::error::installer accepted a malformed SHA256"
+            exit 1
+          fi
+          test ! -e "$tmp/bad-format"
+          if PATH="$stub_path" FAKE_CURL_MODE=fail DEST="$tmp/keep" \
+            sh scripts/install.sh >/dev/null 2>&1; then
+            echo "::error::installer succeeded when the download failed"
+            exit 1
+          fi
+          cmp "$tmp/out/jackfield" "$tmp/keep"
+          if PATH="$stub_path" FAKE_CURL_MODE=empty DEST="$tmp/empty" \
+            sh scripts/install.sh >/dev/null 2>&1; then
+            echo "::error::installer accepted an empty download"
+            exit 1
+          fi
+          test ! -e "$tmp/empty"
+
+          # Node older than 22.5 and path-like VERSION values are refused.
+          if PATH="$stub_path" FAKE_NODE_VERSION=v22.4.9 DEST="$tmp/old" \
+            sh scripts/install.sh >"$tmp/old.log" 2>&1; then
+            echo "::error::installer accepted Node 22.4.9"
+            exit 1
+          fi
+          grep -q '22.5' "$tmp/old.log"
+          test ! -e "$tmp/old"
+          if PATH="$stub_path" VERSION=../evil DEST="$tmp/evil" \
+            sh scripts/install.sh >/dev/null 2>&1; then
+            echo "::error::installer accepted a path-like VERSION"
+            exit 1
+          fi
+          test ! -e "$tmp/evil"
+          echo "installer: install, directory DEST, SHA256 verify/reject, failed download, Node gate OK"
+
   smoke:
     name: Single-file smoke test
     runs-on: ubuntu-latest

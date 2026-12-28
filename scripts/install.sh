@@ -14,6 +14,11 @@
 #     Downloads jackfield.js from that tag or branch (default: main). VERSION may contain only
 #     letters, digits, '.', '_' and '-' (no slashes or '..').
 #
+#   SHA256=<64 hex characters> sh scripts/install.sh
+#     Verifies the downloaded file against that SHA-256 digest before installing it; a mismatch
+#     stops the install and leaves any existing file untouched. Needs sha256sum, shasum or
+#     openssl. Take the digest from a release or build you trust.
+#
 #   curl -fsSLo install.sh https://raw.githubusercontent.com/k1yr5/jackfield/main/scripts/install.sh
 #   less install.sh && sh install.sh
 #     Save the script, read it, then run it rather than piping curl straight into sh.
@@ -41,6 +46,16 @@ case "$VERSION" in
 		fail "VERSION must be a tag or branch name made of letters, digits, '.', '_' or '-' (got '$VERSION')."
 		;;
 esac
+
+# Optional SHA-256 digest of the expected jackfield.js (checked after the download).
+sha_expected=""
+if [ -n "${SHA256:-}" ]; then
+	sha_expected="$(printf '%s' "$SHA256" | tr '[:upper:]' '[:lower:]')"
+	case "$sha_expected" in
+		*[!0-9a-f]*) fail "SHA256 must be exactly 64 hexadecimal characters." ;;
+	esac
+	[ "${#sha_expected}" -eq 64 ] || fail "SHA256 must be exactly 64 hexadecimal characters."
+fi
 
 # ---------- 1. Node.js 22.5 or newer ----------
 command -v node >/dev/null 2>&1 || fail "Node.js 22.5 or newer is required, but 'node' was not found in PATH."
@@ -117,6 +132,22 @@ fi
 
 [ -s "$tmp" ] || fail "the downloaded file is empty."
 head -n 1 "$tmp" | grep -q '^#!.*node' || fail "the downloaded file does not look like jackfield.js (missing node shebang)."
+
+if [ -n "${sha_expected:-}" ]; then
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha_actual="$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')" || fail "could not compute the SHA-256 digest."
+	elif command -v shasum >/dev/null 2>&1; then
+		sha_actual="$(shasum -a 256 "$tmp" 2>/dev/null | awk '{print $1}')" || fail "could not compute the SHA-256 digest."
+	elif command -v openssl >/dev/null 2>&1; then
+		sha_actual="$(openssl dgst -sha256 "$tmp" 2>/dev/null | awk '{print $NF}')" || fail "could not compute the SHA-256 digest."
+	else
+		fail "SHA256 was set, but none of sha256sum, shasum or openssl is available to verify the download."
+	fi
+	sha_actual="$(printf '%s' "$sha_actual" | tr '[:upper:]' '[:lower:]')"
+	[ "$sha_actual" = "$sha_expected" ] || fail "SHA-256 mismatch for $url: expected $sha_expected, got ${sha_actual:-nothing}."
+	say "SHA-256 verified."
+fi
+
 chmod +x "$tmp" 2>/dev/null || fail "cannot make '$tmp' executable."
 mv -f "$tmp" "$target" || fail "cannot write '$target'."
 
