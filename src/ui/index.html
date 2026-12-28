@@ -188,7 +188,7 @@
               <div class="field-grid">
                 <div class="field">
                   <label for="editor-name">Name</label>
-                  <input id="editor-name" name="name" type="text" maxlength="80" autocomplete="off" placeholder="Morning briefing" aria-describedby="editor-name-hint">
+                  <input id="editor-name" name="name" type="text" maxlength="80" autocomplete="off" placeholder="Morning briefing" aria-required="true" aria-describedby="editor-name-hint">
                   <p class="hint" id="editor-name-hint">Up to 80 characters.</p>
                 </div>
                 <div class="field field-wide">
@@ -217,7 +217,7 @@
                   <h3 id="editor-steps-heading">Steps</h3>
                   <p class="hint">Steps run from top to bottom. Each one can use the inputs and the result of the step before it as <code>{{prev}}</code>.</p>
                 </div>
-                <button type="button" id="btn-add-step" class="btn btn-primary" aria-controls="step-palette pipeline-steps">Add step</button>
+                <button type="button" id="btn-add-step" class="btn btn-primary" aria-controls="step-palette pipeline-steps" aria-expanded="false">Add step</button>
               </header>
               <div id="step-palette" class="step-palette" role="group" aria-label="Add a step by type">
                 <button type="button" class="palette-btn" data-step-type="llm" aria-controls="pipeline-steps" aria-label="Add LLM step" title="LLM — ask a language model">
@@ -443,7 +443,7 @@
             <header class="panel-head">
               <h2 id="api-example-heading">Start a run from a terminal</h2>
             </header>
-<pre class="code-block"><code># health check
+<pre class="code-block" tabindex="0" role="region" aria-label="Example curl commands"><code># health check
 curl -s http://127.0.0.1:4340/api/healthz
 
 # start a pipeline (use an id from GET /api/pipelines;
