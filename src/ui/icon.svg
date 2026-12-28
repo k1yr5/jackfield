@@ -1,6 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="jackfield" stroke-linecap="round" stroke-linejoin="round">
   <title>jackfield</title>
-  <!-- patch cable: ink arc that leaves the orange jack up the left side and sweeps over to the teal jack, with a short cream glint near the bend -->
+  <!-- patch cable: a cream keyline under an ink arc, so the cable still reads on dark tab strips and dark tiles, then the ink arc that leaves the orange jack up the left side and sweeps over to the teal jack -->
+  <path d="M15 50 C-2 30 10 2 49 14" fill="none" stroke="#EFEAE1" stroke-width="8.4" stroke-linecap="round"/>
   <path d="M15 50 C-2 30 10 2 49 14" fill="none" stroke="#1C1B18" stroke-width="5.4" stroke-linecap="round"/>
   <path d="M15 50 C-2 30 10 2 49 14" fill="none" stroke="#EFEAE1" stroke-width="1.7" stroke-linecap="round" pathLength="100" stroke-dasharray="11 200" stroke-dashoffset="-46"/>
   <!-- plugs: signal orange seated in the low-left socket, teal in the high-right socket -->
