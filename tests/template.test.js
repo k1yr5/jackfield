@@ -75,6 +75,8 @@ test("render: whitespace around the path is trimmed", () => {
   assert.equal(render("{{   }}", ctx), "");
   assert.equal(render("{{}}", ctx), "");
   assert.equal(render("{{ steps.write . text }}", ctx), "");
+  assert.equal(render("{{inputs.a b}}", { inputs: { a: "A", b: "B" } }), "");
+  assert.equal(render("{{steps.write text}}", ctx), "");
 });
 
 test("render: numbers and booleans become text, other non-strings are blank", () => {
@@ -177,6 +179,8 @@ test("isSingleRef: true cases return the trimmed path", () => {
   assert.equal(isSingleRef("\n{{\tsteps.write.text\t}}\n"), "steps.write.text");
   assert.equal(isSingleRef("{{ steps.voice.artifact }}"), "steps.voice.artifact");
   assert.equal(isSingleRef("{{inputs.a_b}}"), "inputs.a_b");
+  assert.equal(isSingleRef("{{inputs.a. }}"), "inputs.a.");
+  assert.equal(isSingleRef("{{ .inputs.a}}"), ".inputs.a");
 });
 
 test("render: own prototype-named keys resolve, inherited keys and null-prototype contexts stay safe", () => {
@@ -206,6 +210,8 @@ test("isSingleRef: false cases return null", () => {
     "plain",
     "{{}}",
     "{{   }}",
+    "{{inputs.a b}}",
+    "{{steps.write text}}",
     "{{inputs.a}}{{inputs.b}}",
     "{{inputs.a}} {{inputs.b}}",
     "x{{inputs.a}}",
