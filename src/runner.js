@@ -95,6 +95,36 @@ function normalizeMime(mime, fallback) {
   return clean || fallback;
 }
 
+// Engine-returned mime types are folded onto the media types the server will serve
+// (SR-013): aliases map to one canonical spelling and anything else becomes the kind's default.
+const MEDIA_MIMES = {
+  audio: new Set(["audio/wav", "audio/mpeg", "audio/ogg", "audio/webm", "audio/flac", "audio/mp4", "audio/aac", "audio/opus", "audio/pcm"]),
+  image: new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"]),
+};
+const MIME_ALIASES = {
+  "audio/x-wav": "audio/wav",
+  "audio/wave": "audio/wav",
+  "audio/vnd.wave": "audio/wav",
+  "audio/mp3": "audio/mpeg",
+  "audio/x-mpeg": "audio/mpeg",
+  "audio/m4a": "audio/mp4",
+  "audio/x-m4a": "audio/mp4",
+  "audio/x-flac": "audio/flac",
+  "audio/x-aac": "audio/aac",
+  "audio/x-opus": "audio/opus",
+  "audio/x-pcm": "audio/pcm",
+  "image/jpg": "image/jpeg",
+  "image/pjpeg": "image/jpeg",
+  "image/x-png": "image/png",
+};
+
+// Canonical media mime for a generated artifact of `kind` ("audio" | "image").
+function mediaMime(kind, mime, fallback) {
+  const clean = normalizeMime(mime, "");
+  const canonical = MIME_ALIASES[clean] || clean;
+  return MEDIA_MIMES[kind].has(canonical) ? canonical : fallback;
+}
+
 function extForMime(mime) {
   const clean = normalizeMime(mime, "");
   if (MIME_EXT[clean]) return MIME_EXT[clean];
@@ -925,7 +955,7 @@ function createRunner(options = {}) {
       const result = await adapter.speak({ engine, model, text, voice: def.voice });
       if (state.cancelled) return { cancelled: true };
       if (!result || typeof result !== "object" || !result.audio) throw new Error("The engine returned no audio.");
-      const mime = normalizeMime(result.mime, "audio/wav");
+      const mime = mediaMime("audio", result.mime, "audio/wav");
       const name = `${def.id}${extForMime(mime)}`;
       const saved = await artifacts.saveBuffer({ buffer: result.audio, mime, kind: "audio", name, runId: state.run.id, stepId: def.id });
       if (state.cancelled) return { cancelled: true };
@@ -956,7 +986,7 @@ function createRunner(options = {}) {
     const result = await adapter.generate({ engine, model, prompt, negative, width, height, steps: stepsCount, seed, workflowJson });
     if (state.cancelled) return { cancelled: true };
     if (!result || typeof result !== "object" || !result.image) throw new Error("The engine returned no image.");
-    const mime = normalizeMime(result.mime, "image/png");
+    const mime = mediaMime("image", result.mime, "image/png");
     const outWidth = clampInt(result.width, DIM_RANGE, width);
     const outHeight = clampInt(result.height, DIM_RANGE, height);
     const outSeed = clampInt(result.seed, [0, SEED_MAX], seed);

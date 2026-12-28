@@ -1660,3 +1660,49 @@ test("real store, artifacts, registry and starters: every starter runs to comple
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("engine-returned mime types are folded onto canonical media types per artifact kind", async () => {
+  const audioByText = { html: "text/html", alias: "Audio/X-WAV; codecs=1", ogg: "audio/ogg", opus: "audio/opus", junk: "audio/../../evil", none: undefined };
+  const imageByPrompt = { html: "text/html; charset=utf-8", jpg: "image/jpg", webp: "image/webp", junk: "application/octet-stream", none: null };
+  const tts = makeAdapter({
+    speak: (args) => ({ audio: Buffer.from("RIFF-audio"), mime: audioByText[args.text] }),
+  });
+  const image = makeAdapter({
+    generate: (args) => ({ image: Buffer.from("<svg/>"), mime: imageByPrompt[args.prompt], width: args.width, height: args.height, seed: args.seed }),
+  });
+  const store = createFakeStore({
+    engines: [engine("eng_tts", "tts", { config: { defaultModel: "kokoro" } }), engine("eng_img", "a1111", { config: { defaultModel: "sd" } })],
+    pipelines: [
+      ...Object.keys(audioByText).map((k) => pipeline("pip_a_" + k, [{ id: "voice", type: "tts", title: "Say", text: k }])),
+      ...Object.keys(imageByPrompt).map((k) => pipeline("pip_i_" + k, [{ id: "pic", type: "image", title: "Draw", prompt: k }])),
+    ],
+  });
+  const artifacts = createFakeArtifacts();
+  const runner = createRunner({ store, artifacts, registry: createFakeRegistry({ adapters: { tts, a1111: image } }), demo: false, emit: () => {} });
+
+  const expectedAudio = { html: ["audio/wav", "voice.wav"], alias: ["audio/wav", "voice.wav"], ogg: ["audio/ogg", "voice.ogg"], opus: ["audio/opus", "voice.opus"], junk: ["audio/wav", "voice.wav"], none: ["audio/wav", "voice.wav"] };
+  for (const [k, [mime, name]] of Object.entries(expectedAudio)) {
+    const run = await waitFor(store, runner.startRun({ pipelineId: "pip_a_" + k, inputs: {} }).id);
+    assert.equal(run.status, "succeeded", `${k}: ${run.error || ""}`);
+    const saved = artifacts.saves[artifacts.saves.length - 1];
+    assert.equal(saved.kind, "audio", k);
+    assert.equal(saved.mime, mime, k);
+    assert.equal(saved.name, name, k);
+    assert.equal(run.steps[0].output.mime, mime, k);
+    assert.equal(run.steps[0].output.name, name, k);
+    assert.equal(run.output.mime, mime, k);
+  }
+
+  const expectedImage = { html: ["image/png", "pic.png"], jpg: ["image/jpeg", "pic.jpg"], webp: ["image/webp", "pic.webp"], junk: ["image/png", "pic.png"], none: ["image/png", "pic.png"] };
+  for (const [k, [mime, name]] of Object.entries(expectedImage)) {
+    const run = await waitFor(store, runner.startRun({ pipelineId: "pip_i_" + k, inputs: {} }).id);
+    assert.equal(run.status, "succeeded", `${k}: ${run.error || ""}`);
+    const saved = artifacts.saves[artifacts.saves.length - 1];
+    assert.equal(saved.kind, "image", k);
+    assert.equal(saved.mime, mime, k);
+    assert.equal(saved.name, name, k);
+    assert.equal(run.steps[0].output.mime, mime, k);
+    assert.equal(run.steps[0].output.name, name, k);
+    assert.equal(run.output.mime, mime, k);
+  }
+});
