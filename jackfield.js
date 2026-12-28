@@ -6255,7 +6255,7 @@ function createJackfield(config = {}) {
     if (pathname === "/api/engines/discover" && method === "POST") {
       const body = await readJsonBody(req, { optional: true });
       if (cfg.demo) {
-        return sendJson(res, 200, { found: [], probed: registry.DISCOVER_CANDIDATES.length, demo: true, notice: "Simulated mode: localhost discovery is off." });
+        return sendJson(res, 200, { found: [], probed: registry.DISCOVER_CANDIDATES.length, added: 0, demo: true, notice: "Simulated mode: localhost discovery is off." });
       }
       const result = await registry.discoverLocal({});
       const existing = store.listEngines();
