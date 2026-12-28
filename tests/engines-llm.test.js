@@ -1706,6 +1706,27 @@ test("ollama.chat lets an explicit think argument override engine.config.think (
   );
 });
 
+test("ollama.chat explicit think: null clears even an unusable engine.config.think", async () => {
+  await withServer(
+    (req, res) => sendJson(res, 200, { message: { content: "ok" } }),
+    async (origin, requests) => {
+      // An explicit null wins over the config before validation, so the bad config value is
+      // never reported and the request carries the documented body without a think field.
+      const engine = { url: origin, config: { think: "extreme" } };
+      assert.deepEqual(await ollama.chat({ engine, model: "m", prompt: "hi", think: null }), { text: "ok", model: "m" });
+      assert.equal(requests.length, 1);
+      assert.deepEqual(Object.keys(requests[0].json), ["model", "stream", "messages", "options"]);
+      assert.equal("think" in requests[0].json, false);
+      // Without the explicit null the same config is still reported as unusable.
+      await assert.rejects(
+        ollama.chat({ engine, model: "m", prompt: "hi" }),
+        /Ollama chat option config\.think must be true, false, "low", "medium" or "high"\./
+      );
+      assert.equal(requests.length, 1);
+    }
+  );
+});
+
 test("ollama.chat rejects unusable think values with a clear message before sending anything", async () => {
   await withServer(
     (req, res) => sendJson(res, 200, { message: { content: "ok" } }),
