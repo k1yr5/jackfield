@@ -3,6 +3,10 @@
 // qa-api regression suite: drives the real single-file bundle (`jackfield.js`) over HTTP.
 // Every test here maps to a check in research/jackfield/qa-api.md. Tests marked `skip` with a
 // TODO describe real divergences that are still open in src/ (fixing the product turns them on).
+// Shift 2026-12-28 19:50Z (fresh clone @ dc8a974, build --check OK, npm test 615 / 612 pass / 0 fail / 3 skipped
+// outside this file, qa-api.test.js 37/37): real bundle on 18160 (fresh data dir) probed with four scratch scripts
+// (~135 checks: 65 main + 54 runs/SSE/Host + 34 CLI/token + 10 restart persistence) plus raw SSE-cap header probe;
+// zero divergences, F-01..F-16 remain fixed.
 // F-13 (engine views leaked createdAt) and F-14 (demo seed config {}) are both fixed and enabled.
 // Shift 2026-12-28 (pass on 4578faa, re-probed on 7b5fec3): whole checklist live-probed (145/145
 // checks pass, F-13 and F-14 verified fixed); no open API divergences, suite is 36/36 green.
