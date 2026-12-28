@@ -1147,6 +1147,90 @@ test("listModels: explicit engine.config.model override", async () => {
   );
 });
 
+test("listModels: engine.config.defaultModel is honoured alongside config.model (runner default stays visible)", async () => {
+  let mode = "404";
+  await withServer(
+    (req, res) => {
+      if (mode === "ok") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "whisper-base" }, { id: "listed-a" }] }));
+      } else if (mode === "empty") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: [] }));
+      } else {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end("{}");
+      }
+    },
+    async (origin) => {
+      // whisper.cpp answers 404 on /v1/models: the runner would run steps with defaultModel,
+      // so the fallback list must name that model instead of whisper-1 / tts-1.
+      mode = "404";
+      assert.deepEqual(await listModels({ url: origin, config: { defaultModel: " whisper-large-v3 " } }, "stt"), {
+        models: [{ id: "whisper-large-v3" }],
+      });
+      assert.deepEqual(await listModels({ url: origin, config: { defaultModel: "kokoro" } }, "tts"), {
+        models: [{ id: "kokoro" }],
+      });
+      assert.deepEqual(await listModels({ kind: "tts", url: origin, config: { defaultModel: "kokoro" } }), {
+        models: [{ id: "kokoro" }],
+      });
+      // config.model stays the explicit override (first); defaultModel follows, deduplicated.
+      assert.deepEqual(await listModels({ url: origin, config: { model: "pinned", defaultModel: "fallback" } }, "stt"), {
+        models: [{ id: "pinned" }, { id: "fallback" }],
+      });
+      assert.deepEqual(await listModels({ url: origin, config: { model: "same", defaultModel: " same " } }, "tts"), {
+        models: [{ id: "same" }],
+      });
+      // "auto", blank and non-string values are not model ids (the runner ignores them too).
+      for (const cfg of [
+        { defaultModel: "auto" },
+        { defaultModel: "AUTO" },
+        { defaultModel: "  " },
+        { defaultModel: 42 },
+        { defaultModel: null },
+        { defaultModel: ["kokoro"] },
+      ]) {
+        assert.deepEqual(
+          await listModels({ url: origin, config: cfg }, "stt"),
+          { models: [{ id: "whisper-1" }] },
+          JSON.stringify(cfg)
+        );
+      }
+      assert.deepEqual(await listModels({ url: origin, config: { model: "auto", defaultModel: "whisper-base" } }, "stt"), {
+        models: [{ id: "whisper-base" }],
+      });
+      assert.deepEqual(await listModels({ url: origin, config: { defaultModel: "auto" } }, "tts"), {
+        models: [{ id: "tts-1" }],
+      });
+      assert.deepEqual(await listModels({ url: origin, config: { defaultModel: "" } }, "stt"), {
+        models: [{ id: "whisper-1" }],
+      });
+
+      // An empty list is treated like a missing endpoint.
+      mode = "empty";
+      assert.deepEqual(await listModels({ url: origin, config: { defaultModel: "kokoro" } }, "tts"), {
+        models: [{ id: "kokoro" }],
+      });
+
+      // On success, configured models are kept ahead of the listed ones without duplicates.
+      mode = "ok";
+      assert.deepEqual(await listModels({ url: origin, config: { defaultModel: "whisper-base" } }, "stt"), {
+        models: [{ id: "whisper-base" }, { id: "listed-a" }],
+      });
+      assert.deepEqual(await listModels({ url: origin, config: { model: "pinned", defaultModel: "whisper-base" } }, "stt"), {
+        models: [{ id: "pinned" }, { id: "whisper-base" }, { id: "listed-a" }],
+      });
+      assert.deepEqual(await listModels({ url: origin, config: { defaultModel: "listed-a" } }, "stt"), {
+        models: [{ id: "whisper-base" }, { id: "listed-a" }],
+      });
+      assert.deepEqual(await listModels({ url: origin, config: { defaultModel: "auto" } }, "stt"), {
+        models: [{ id: "whisper-base" }, { id: "listed-a" }],
+      });
+    }
+  );
+});
+
 test("listModels: honours the short timeout and rejects when the engine does not answer in time", async () => {
   await withServer(
     (req, res) => {

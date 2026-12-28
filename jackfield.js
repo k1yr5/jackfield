@@ -2787,11 +2787,27 @@ function extractModels(parsed) {
   return out;
 }
 
+// Models pinned through engine config, in priority order: config.model is the audio
+// adapter's explicit override; config.defaultModel is the engine-wide default the runner
+// resolves for steps whose model is empty or "auto". Both are offered (deduplicated), and
+// "auto" / non-strings are ignored for each key exactly like the runner does.
+function configuredIds(cfg) {
+  const ids = [];
+  for (const key of ["model", "defaultModel"]) {
+    const raw = typeof cfg[key] === "string" ? cfg[key].trim() : "";
+    if (!raw || raw.toLowerCase() === "auto") continue;
+    if (!ids.includes(raw)) ids.push(raw);
+  }
+  return ids;
+}
+
 /**
  * Best-effort model list: GET <base>/v1/models.
- * - Listed models are mapped to {id}; an explicit engine.config.model is kept first.
+ * - Listed models are mapped to {id}; models pinned in engine.config (config.model, then
+ *   config.defaultModel) are kept ahead of the listed ones, without duplicates.
  * - HTTP errors (e.g. 404 on servers without the endpoint), invalid JSON, an unexpected
- *   shape or an empty list fall back to engine.config.model or the capability default.
+ *   shape or an empty list fall back to the configured models, or the capability default
+ *   (whisper-1 for stt, tts-1 for tts) when none is configured.
  * - Connection failures and timeouts reject: an engine that does not answer is offline, so
  *   registry status checks and local discovery must not report it as available.
  * - An unusable engine.url (missing, wrong scheme, malformed) rejects before any request:
@@ -2802,8 +2818,11 @@ function extractModels(parsed) {
 async function listModels(engine, capability, options = {}) {
   const cfg = (engine && typeof engine.config === "object" && engine.config) || {};
   const cap = capability || (engine && engine.kind === "tts" ? "tts" : "stt");
-  const override = typeof cfg.model === "string" && cfg.model.trim() ? cfg.model.trim() : "";
-  const fallbackId = override || (cap === "tts" ? "tts-1" : "whisper-1");
+  const configured = configuredIds(cfg);
+  const fallbackId = configured[0] || (cap === "tts" ? "tts-1" : "whisper-1");
+  const fallback = () => ({
+    models: configured.length ? configured.map((id) => ({ id })) : [{ id: fallbackId }],
+  });
   const timeoutMs = timeoutFor(options && options.timeoutMs, LIST_TIMEOUT_MS, engine);
   const url = joinUrl(apiBase(engine), "/models");
 
@@ -2815,12 +2834,13 @@ async function listModels(engine, capability, options = {}) {
       label: "listModels",
     });
     const models = extractModels(res.json);
-    if (!models || models.length === 0) return { models: [{ id: fallbackId }] };
-    if (override && !models.some((m) => m.id === override)) models.unshift({ id: override });
+    if (!models || models.length === 0) return fallback();
+    const missing = configured.filter((id) => !models.some((m) => m.id === id));
+    if (missing.length) models.unshift(...missing.map((id) => ({ id })));
     return { models };
   } catch (err) {
     if (err && (err.code === "ECONNREFUSED" || err.code === "ETIMEOUT")) throw err;
-    return { models: [{ id: fallbackId }] };
+    return fallback();
   }
 }
 
