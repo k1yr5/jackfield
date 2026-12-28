@@ -1,5 +1,13 @@
 ﻿"use strict";
 
+"use strict";
+
+// Shift 2026-12-28 21:35Z (fresh clone @ 53963c8, build --check OK, npm test 673 tests / 670 pass / 0 fail /
+// 3 skipped outside this file): real bundle on 18160 (fresh data dir) probed with p1/p2/p3/p4 scratch scripts
+// (157 main + 69 runs/SSE/Host/cap + 35 token/CLI + 15 restart persistence = 276 pass, heartbeat at 2.7 s);
+// one probe-side miss (a racing reader dropped the `: ping` chunk; hb.mjs confirmed it); zero product divergences,
+// F-01..F-16 remain fixed, suite unchanged and green.
+
 // Shift 2026-12-28 21:16Z (fresh clone @ b791a3c rebased onto d47cbab, build --check OK, npm test 666 tests / 663 pass /
 // 0 fail / 3 skipped on b791a3c and 671 / 668 / 0 / 3 on d47cbab, all outside this file): real bundle on 18160 probed with
 // p1/p2/p3 scratch scripts plus hb (135 main + 97 runs/SSE/Host/cap + 42 token/CLI/restart = 274 pass, heartbeat at
