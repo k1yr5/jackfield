@@ -6025,7 +6025,16 @@ function createRunner(options = {}) {
     const createdAtMs = clock();
     const storedInputs = {};
     if (inputs && typeof inputs === "object" && !Array.isArray(inputs)) {
-      for (const key of Object.keys(inputs)) storedInputs[key] = toInputString(inputs[key]);
+      // defineProperty keeps an input literally named "__proto__" as an ordinary own key; a plain
+      // assignment would silently drop it as a prototype mutation.
+      for (const key of Object.keys(inputs)) {
+        Object.defineProperty(storedInputs, key, {
+          value: toInputString(inputs[key]),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
     }
     const defs = Array.isArray(pipeline.steps) ? clone(pipeline.steps) : [];
     const run = {

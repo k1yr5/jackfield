@@ -2317,6 +2317,39 @@ test("step and input ids that collide with Object.prototype stay ordinary contex
   assert.equal(Object.prototype.text, undefined);
 });
 
+test("an input named __proto__ is stored as an ordinary own string and renders like any other input", async () => {
+  const store = createFakeStore({
+    pipelines: [
+      pipeline("pip_proto_input", [
+        { id: "first", type: "template", title: "First", template: "[{{inputs.__proto__}}] [{{inputs.constructor}}] [{{inputs.toString}}]" },
+        { id: "out", type: "output", title: "Out", value: "{{prev}}" },
+      ]),
+    ],
+  });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry(),
+    demo: false,
+    emit: () => {},
+  });
+  // JSON.parse creates a real own "__proto__" key, exactly like the request body parser does.
+  const inputs = JSON.parse('{"__proto__":"kept","constructor":"Ada"}');
+  const started = runner.startRun({ pipelineId: "pip_proto_input", inputs });
+  assert.equal(Object.getPrototypeOf(started.inputs), Object.prototype);
+  assert.deepEqual(Object.keys(started.inputs), ["__proto__", "constructor"]);
+  assert.equal(Object.getOwnPropertyDescriptor(started.inputs, "__proto__").value, "kept");
+  assert.equal(({}).kept, undefined);
+
+  const run = await waitFor(store, started.id);
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.deepEqual(run.inputs, inputs);
+  assert.equal(run.steps[0].output.text, "[kept] [Ada] []");
+  assert.deepEqual(run.output, { kind: "text", text: "[kept] [Ada] []" });
+  assert.equal(Object.getPrototypeOf(run.inputs), Object.prototype);
+  assert.equal(Object.prototype.kept, undefined);
+});
+
 test("modelsFor answers with an empty list: status models from another capability are not used", async () => {
   const runWith = async (listModels) => {
     const adapter = makeAdapter({ chat: (args) => ({ text: "ok", model: args.model }) });
