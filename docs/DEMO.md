@@ -89,11 +89,15 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    (`Hello kitty stickers should be ordered`) is left alone.
 2. **Draft reply** — if the system prompt describes reply drafting ("You draft email replies",
    "You reply to customer emails", "Write a calm reply to the message", "Turn this message into a
-   polite reply", "Rewrite the customer's note as a short reply", or names a person to reply to such
-   as "Reply to Sam" or "Reply to Dana and Bo"), or the prompt itself
+   polite reply", "Rewrite the customer's note as a short reply", "You are a reply-writing
+   assistant", "Your task is reply drafting", "For every email, produce a reply", "You answer
+   customer emails with a short reply", "Compose an answer to the customer's email", "You are an
+   email assistant who crafts responses", or names a person to reply to such as "Reply to Sam" or
+   "Reply to Dana and Bo"), or the prompt itself
    asks for a reply, email or message ("Reply to Sam: …", "Write a short, calm reply to …",
    "Please draft an email to …", "Help me write a reply to …", "Reply in a friendly tone to this
-   customer email: …", "Reply briefly to this: …"), it drafts a calm three-sentence
+   customer email: …", "Reply briefly to this: …", "Turn this into a polite reply: …", "I need a
+   reply to this email: …", "Give me a reply to this: …", "Answer this email for me: …"), it drafts a calm three-sentence
    reply that quotes the first sentence of the message (closing it with punctuation if the
    source lacked it). Leading mail header lines (`Subject:`, `From:`, `To:`, `Date:` and
    similar) are skipped so the body is what gets quoted; when the prompt is only a subject
@@ -104,10 +108,12 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    Sam thanking him for the quick turnaround." opens "Hi Sam, …", a relative clause after the
    recipient is dropped the same way ("Draft a polite reply to a client who is asking for a
    refund after 40 days" opens "To a client, …", "Draft a reply to Dana who is asking for an
-   update" opens "Hi Dana, …"), and a role recipient keeps its
+   update" opens "Hi Dana, …"), "Reply to Sam's email." greets Sam rather than "Sam's email", and a
+   role recipient keeps its
    wording ("To my landlord,
    thank you for the note about the broken heater — …", "To the team, thank you for your note
-   — …"). A trailing request ("… and ask for a follow-up", ", please") is not part of the
+   — …"). A recipient that names the message itself ("this message", "the email below", "Reply
+   to this:") is never greeted ("Thank you for your note — …"). A trailing request ("… and ask for a follow-up", ", please") is not part of the
    topic, and anything after "about"/"regarding" the recipient is never listed back as loose
    keywords. Abbreviations such as "Dr.", "Ms.", "e.g." and single-letter initials do not end a
    sentence, so "Dr. Patel confirmed …" stays one gist sentence. A request can also arrive as the closing line after the
@@ -123,7 +129,9 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    the question or generic branch below.
 3. **Summary** — if the system prompt mentions summarize/summary/bullets, or the prompt asks
    for a summary ("Summarize…", "Create a summary of…", "Give me a quick summary of…",
-   "Help me summarize…", "I need a summary of…"), it answers with a `Summary` heading and
+   "Please provide a brief summary of…", "Help me summarize…", "I need a summary of…"), or asks
+   "What are the key points of these notes?" with notes on the following lines, it answers with
+   a `Summary` heading and
    exactly three short bullets taken from the first three sentences, padded with key terms or
    length notes for short inputs. A prompt that is only the instruction ("Give me a summary",
    "Can you summarize the key points of this article?", "Summarize the meeting notes please")
@@ -168,8 +176,10 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    The three structured thoughts follow the shape of the opening line: a comparison ("difference
    between X and Y", "compare X vs Y", "how do X and Y differ", "which is better") judges both
    sides against the same criteria ("judge sqlite and postgresql against the same few criteria"),
-   and a factual prompt ("Why is the sky blue?", "How does a heat pump work?", "When does the
-   workshop open?", "What's the capital of France?", "Who's Ada Lovelace?", "Explain why …",
+   and a factual prompt ("Why is the sky blue?", "How does a heat pump work?", "How much does a
+   Tesla cost?", "How many legs does a spider have?", "How far is the moon?", "How long does it
+   take to boil an egg?", "When does the workshop open?", "What's the capital of France?",
+   "Who's Ada Lovelace?", "Explain why …",
    "Describe how …", "Walk me through …") says so and sketches
    an explanation instead of a goal-setting exercise. Advice questions ("How do I …", "Should
    I …", "What is a good way to …", "What is a good subject line …", "Where is a good place to

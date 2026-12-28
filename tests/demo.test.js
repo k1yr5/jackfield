@@ -2154,6 +2154,45 @@ test("chat recognises reply-to-a-person system rules without hijacking generic r
   assert.equal(styleOnly.text.split("built-in demo engine").length - 1, 1);
 });
 
+test("chat recognises reply-writing roles and output rules in the system prompt", async () => {
+  const prompt = "The lamp arrived broken.";
+  for (const system of [
+    "You are a reply-writing assistant.",
+    "You are a reply-drafting helper.",
+    "For every email, produce a reply.",
+    "Output a short reply for each message.",
+    "Your task is reply drafting.",
+    "You answer customer emails with a short reply.",
+    "Compose an answer to the customer's email.",
+    "You are an email assistant who crafts responses.",
+    "You are an inbox assistant who writes short answers.",
+    "Draft a response to the customer's message.",
+  ]) {
+    const res = await demo.chat({ system, prompt });
+    assert.match(res.text, /^Draft reply\n/, system);
+    assert.ok(res.text.includes('"The lamp arrived broken."'), system);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, system);
+    assert.equal((await demo.chat({ system, prompt })).text, res.text, `deterministic for: ${system}`);
+  }
+
+  // Tone and format rules, declined reply drafting and answer-only instructions stay out of the branch.
+  for (const system of [
+    "You are a helpful email assistant who replies in plain text.",
+    "You are a support assistant. Return answers in plain language.",
+    "Write answers to the user's questions clearly.",
+    "Answer in short clear sentences.",
+    "You summarize customer emails into short notes.",
+  ]) {
+    const res = await demo.chat({ system, prompt });
+    assert.ok(!res.text.startsWith("Draft reply"), system);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, system);
+  }
+
+  const declined = await demo.chat({ system: "Never produce a reply. Summarize the email instead.", prompt });
+  assert.match(declined.text, /^Summary\n/);
+  assert.equal((await demo.chat({ system: "Never produce a reply. Summarize the email instead.", prompt })).text, declined.text);
+});
+
 test("chat treats 'is it worth doing' questions as advice rather than facts", async () => {
   for (const prompt of ["Is it worth buying a standing desk?", "Is it worth getting a second monitor?"]) {
     const res = await demo.chat({ prompt });
@@ -2164,4 +2203,94 @@ test("chat treats 'is it worth doing' questions as advice rather than facts", as
     assert.equal(res.text.split("built-in demo engine").length - 1, 1, prompt);
     assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
   }
+});
+
+test("chat drafts replies for prompt-level reply phrasings and never greets the email itself", async () => {
+  const cases = [
+    ["Turn this into a polite reply: The order is late and I am frustrated.", "The order is late and I am frustrated."],
+    ["I need a reply to this email: The invoice total looks wrong.", "The invoice total looks wrong."],
+    ["Give me a reply to this: Thanks for the update.", "Thanks for the update."],
+    ["Answer this email for me: Could you confirm the meeting time?", "Could you confirm the meeting time?"],
+  ];
+  for (const [prompt, gist] of cases) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Draft reply\n/, prompt);
+    assert.ok(res.text.includes(`"${gist}"`), prompt);
+    assert.ok(!res.text.includes("To this"), prompt);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+  for (const prompt of ["Can you reply to this message?", "Write a reply to this email.", "Draft a reply to the email below.", "Reply to this:"]) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Draft reply\n\nThank you for your note/, prompt);
+    assert.ok(!res.text.includes("To this"), prompt);
+    assert.ok(!res.text.includes("To the email"), prompt);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, prompt);
+  }
+  const possessive = await demo.chat({ prompt: "Reply to Sam's email." });
+  assert.match(possessive.text, /^Draft reply\n\nHi Sam, thank you for your note/, "greets Sam, not Sam's email");
+  const relative = await demo.chat({ prompt: "Can you help me write a reply to a customer whose order is late?" });
+  assert.match(relative.text, /^Draft reply\n\nTo a customer, thank you for your note/, "keeps the role recipient");
+  const note = await demo.chat({ prompt: "Write a note about the meeting." });
+  assert.ok(!note.text.startsWith("Draft reply"), "a plain note request is not a reply draft");
+});
+
+test("chat recognises provide-a-summary wording and key-points questions followed by notes", async () => {
+  const provided = await demo.chat({
+    prompt:
+      "Please provide a brief summary of the text below:\nThe garden opened in spring. It has three beds of herbs and a small greenhouse. Volunteers water the plants every morning.",
+  });
+  assert.match(provided.text, /^Summary\n- The garden opened in spring\.\n- It has three beds of herbs and a small greenhouse\.\n- Volunteers water the plants every morning\.\n/);
+  assert.equal(provided.text.split("built-in demo engine").length - 1, 1);
+  assert.equal(
+    (await demo.chat({ prompt: "Please provide a brief summary of the text below:\nThe garden opened in spring. It has three beds of herbs and a small greenhouse. Volunteers water the plants every morning." })).text,
+    provided.text
+  );
+
+  const keyPoints = await demo.chat({
+    prompt: "What are the key points of these notes?\nThe library closes early Friday.\nBooks can go in the drop box.\nIt reopens Saturday.",
+  });
+  assert.match(keyPoints.text, /^Summary\n- The library closes early Friday\.\n- Books can go in the drop box\.\n- It reopens Saturday\.\n/);
+  assert.ok(!keyPoints.text.includes("Your question touches on"));
+  assert.equal(keyPoints.text.split("built-in demo engine").length - 1, 1);
+
+  const noNotes = await demo.chat({ prompt: "What are the key points of a good cover letter?" });
+  assert.match(noNotes.text, /^Your question touches on /, "a question with no notes behind it stays a question");
+  assert.ok(!noNotes.text.startsWith("Summary"));
+  assert.equal(noNotes.text.split("built-in demo engine").length - 1, 1);
+});
+
+test("chat answers how-much and how-many facts factually and keeps asker-framed advice as advice", async () => {
+  for (const prompt of [
+    "How much does a Tesla cost?",
+    "How many legs does a spider have?",
+    "How far is the moon?",
+    "How long does it take to boil an egg?",
+    "How old is the universe?",
+    "Can birds fly?",
+    "Is my sourdough starter dead?",
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.ok(res.text.includes("reads as a factual prompt"), prompt);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+  const egg = await demo.chat({ prompt: "How long does it take to boil an egg?" });
+  assert.match(egg.text, /^Your question touches on long, boil, and egg, /);
+  for (const prompt of ["Can I freeze cooked rice?", "Can I start a business with no money?", "What is a good way to keep cables tidy?"]) {
+    const res = await demo.chat({ prompt });
+    assert.ok(!res.text.includes("reads as a factual prompt"), prompt);
+    assert.ok(res.text.includes("A useful way to approach it"), prompt);
+  }
+});
+
+test("chat classifies reply prompts with very long runs of spaces without slowing down", async () => {
+  const prompt = "reply" + " ".repeat(20000) + "to Sam: Thanks for the update.";
+  const started = Date.now();
+  const res = await demo.chat({ prompt });
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 1500, `took ${elapsed} ms`);
+  assert.match(res.text, /^Draft reply\n/);
+  assert.ok(res.text.includes('"Thanks for the update."') || res.text.includes("Thanks for the update"));
+  assert.equal(res.text.split("built-in demo engine").length - 1, 1);
 });

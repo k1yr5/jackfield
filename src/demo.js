@@ -108,6 +108,7 @@ const STOP_WORDS = new Set(
     "how is are was were am be been being do does did done have has had can could should would " +
     "will shall may might must not no yes if as up out off all any both each few more most some " +
     "such only own same too very just also well like get got make made please thanks thank help " +
+    "take takes took taken " +
     "answer answers answering answered learn learns learning set sets setting " +
     "need want know tell explain describe compare give show write draft compose craft create " +
     "reply respond response email message note notes short brief calm polite friendly quick " +
@@ -236,8 +237,12 @@ const WANTS_REPLY_SYSTEM = new RegExp(
     `|(?:draft|write|compose|craft|create|make|prepare|type|send|put together)\\b[^.\\n]{0,40}\\breply\\b` +
     `|(?:turn|transform|convert|rewrite|reword|rephrase)\\b[^.\\n]{0,60}\\b(?:into|as)\\s+(?:a\\s+|an\\s+|the\\s+|my\\s+|our\\s+)?(?:\\w+,?\\s+){0,3}repl(?:y|ies)\\b` +
     `|repl(?:y|ying)\\s+to\\s+${REPLY_RECIPIENT}` +
-    "|reply\\s+(?:drafts?|writers?|writing|composer|generator|assistants?|templates?)\\b" +
+    "|reply[\\s-]+(?:drafts?|writers?|writing|drafting|composer|generator|assistants?|templates?)\\b" +
     "|write\\s+back\\b" +
+    `|(?:produce|output|return|deliver|provide|yield)\\s+(?:me\\s+|us\\s+)?(?:a\\s+|an\\s+|the\\s+|one\\s+)?(?:\\w+\\s+){0,3}reply\\b` +
+    `|(?:draft|write|compose|craft|create|make|prepare)\\s+(?:me\\s+|us\\s+)?(?:a\\s+|an\\s+|the\\s+)?(?:answer|response|reply)\\s+to\\s+(?:the\\s+|this\\s+|that\\s+|each\\s+|every\\s+|my\\s+|our\\s+|their\\s+|his\\s+|her\\s+)?(?:[\\w'-]+\\s+){0,2}(?:e-?mails?|messages?|inquir(?:y|ies)|requests?|complaints?|reviews?|comments?|threads?|letters?|notes?)\\b` +
+    `|answer(?:s|ing)?\\s+(?:[\\w'-]+\\s+){0,2}(?:e-?mails?|messages?)\\s+with\\s+(?:a\\s+|an\\s+|the\\s+)?(?:\\w+\\s+){0,3}(?:reply|response|answer)\\b` +
+    `|(?:e-?mail|support|customer|client|inbox)\\s+(?:[\\w-]+\\s+){0,2}(?:assistant|helper|writer|composer)\\b[^.\\n]{0,60}\\b(?:crafts?|writes?|drafts?|composes?|creates?|prepares?|produces?|responds?|replies)\\b[^.\\n]{0,20}\\b(?:responses?|replies|answers?)\\b` +
     `|(?:draft|write|compose|craft|prepare)\\s+(?:me\\s+|us\\s+)?(?:a\\s+|an\\s+|the\\s+)?(?:\\w+\\s+){0,3}(?:responses?|e-?mails?|messages?)\\b` +
     `|create\\s+(?:me\\s+)?(?:a\\s+|an\\s+|the\\s+)?(?:\\w+\\s+){0,2}(?:reply|response)\\b` +
     `|respond(?:s|ing)?\\s+to\\s+(?:[\\w-]+\\s+){0,2}(?:e-?mails?|messages?|replies?|customers?|clients?)\\b` +
@@ -267,6 +272,13 @@ const REPLY_INSTRUCTION = new RegExp(
       `(?:${REPLY_MANNER}\\s+(?:to|with)\\b|\\s+(?:to|with)\\b|\\s*[:,-]|\\s*$)` +
     "|write\\s+back\\b" +
     `|${REPLY_VERB}\\s+(?:${REPLY_QUALIFIER}\\s+){0,5}${REPLY_OBJECT}\\b` +
+    // "Turn this into a polite reply: …", "Rewrite this message as a short reply: …"
+    "|(?:turn|transform|convert|rewrite|reword|rephrase)\\s+(?:this|that|it|the\\s+(?:message|note|e-?mail|text|request|complaint))\\s+" +
+      `(?:into|as)\\s+(?:${REPLY_QUALIFIER}\\s+){0,4}(?:reply|response|e-?mail|message)\\b` +
+    // "I need a reply to this email: …", "Give me a short reply to this: …"
+    `|(?:i\\s+(?:need|want)|i(?:'d| would)\\s+like|give|get|provide|make|produce|prepare)\\s+(?:(?:me|us)\\s+)?(?:${REPLY_QUALIFIER}\\s+){0,4}(?:reply|response|e-?mail|message)\\s+to\\b` +
+    // "Answer this email for me: …" (not "answer this question")
+    "|answer\\s+(?:this|that|the|my|our|their|his|her|an?|some|\\w+'s)\\s+(?:e-?mail|message|note|letter|request|complaint|inquiry|enquiry)\\b" +
     ")",
   "i"
 );
@@ -305,6 +317,10 @@ const SUMMARY_INSTRUCTION =
 const SUMMARY_REQUEST_LEAD =
   "(?:(?:please|kindly)\\s+)?(?:(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?|(?:i\\s+need\\s+you\\s+to|i\\s+want\\s+you\\s+to|i(?:'d| would)\\s+like\\s+you\\s+to|help\\s+me|help\\s+us)\\s+)?";
 const SUMMARY_REQUEST_OBJECT = "(?:summary|bullets?|bullet points?|key points|takeaways?|tl;?dr|digest)";
+const SUMMARY_VERBS = "(?:give|write|make|pull|produce|create|draft|prepare|build|put\\s+together|get|provide|offer)";
+// "What are the key points of these notes?\n…" asks for a summary when notes follow the question.
+const SUMMARY_QUESTION =
+  /^(?:(?:so|and|but|ok(?:ay)?|well)\s+)*(?:what|which)\s+(?:are|were)\s+(?:(?:the|all|some|a\s+few)\s+)?(?:key\s+points|main\s+points|key\s+takeaways|takeaways|highlights|gist|tl;?dr|bullets?|bullet\s+points?)\b[^?\n]*\?/i;
 const PROMPT_SUMMARY_REQUEST = new RegExp(
   "^" +
     SUMMARY_REQUEST_LEAD +
@@ -313,7 +329,7 @@ const PROMPT_SUMMARY_REQUEST = new RegExp(
     "|(?:i\\s+(?:need|want)|i(?:'d| would)\\s+like)\\s+(?:a\\s+|an\\s+|the\\s+)?" +
     SUMMARY_REQUEST_OBJECT +
     "\\b" +
-    "|(?:give|write|make|pull|produce|create|draft|prepare|build|put\\s+together|get)\\b[^.\\n]{0,36}\\b" +
+    "|" + SUMMARY_VERBS + "\\b[^.\\n]{0,36}\\b" +
     SUMMARY_REQUEST_OBJECT +
     "|list\\b[^.\\n]{0,24}\\b(?:key points|takeaways?|main points)" +
     ")\\b",
@@ -327,13 +343,18 @@ const TRAILING_SUMMARY_REQUEST = new RegExp(
     "(?:summari[sz]e|condense|digest|tl;?dr)\\b[^.\\n]{0,60}" +
     "|" +
     SUMMARY_REQUEST_LEAD +
-    "(?:give|write|make|pull|produce|create|draft|prepare|build|put\\s+together|get)\\s+(?:me\\s+|us\\s+)?(?:a\\s+|an\\s+|the\\s+)?(?:quick\\s+|short\\s+|brief\\s+|simple\\s+)?(?:summary|bullets?|bullet points?|key points|takeaways?|tl;?dr|digest)\\b[^.\\n]{0,40}" +
+    SUMMARY_VERBS + "\\s+(?:me\\s+|us\\s+)?(?:a\\s+|an\\s+|the\\s+)?(?:quick\\s+|short\\s+|brief\\s+|simple\\s+)?(?:summary|bullets?|bullet points?|key points|takeaways?|tl;?dr|digest)\\b[^.\\n]{0,40}" +
     "|" +
     "(?:i\\s+(?:need|want)|i(?:'d| would)\\s+like)\\s+(?:a\\s+|an\\s+|the\\s+)?(?:quick\\s+|short\\s+)?(?:summary|tl;?dr|digest|bullets?)\\b[^.\\n]{0,40}" +
     ")" +
     "\\s*(?:please)?\\s*[.!]?$",
   "i"
 );
+// True when at least one non-blank line follows the first ("What are the key points?\n<notes>").
+function hasFollowingContent(prompt) {
+  const lines = cleanText(prompt).replace(/\r/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines.length > 1;
+}
 // A greeting addressed to a reader ("Hi team, I will send the slides…") is not part of the task.
 const ACTION_GREETING =
   /^(?:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening))\b(?:\s+(?:all|team|everyone|there|both|again|[A-Z][\w'’-]*)){0,3}\s*[,:]\s+/i;
@@ -580,6 +601,11 @@ const REPLY_TOPIC_STOP =
 const REPLY_ROLE_WORDS = new Set(
   "customer client sir madam everyone all support billing team folks there manager boss landlord".split(" ")
 );
+// "this message", "the email below", "this" name the thing being answered, not a person to greet.
+const REPLY_OBJECT_RECIPIENT =
+  /^(?:(?:this|that|these|those|the|a|an|my|your|our|their|his|her|its|some|any)\s+)?(?:e-?mails?|messages?|notes?|letters?|texts?|repl(?:y|ies)|responses?|requests?|complaints?|inquir(?:y|ies)|enquir(?:y|ies)|questions?|one)(?:\s+(?:below|above|here|for\s+me|in\s+question|attached))?$|^(?:this|that|it)$/i;
+// "Reply to Sam's email" greets Sam, not "Sam's email".
+const REPLY_POSSESSIVE = /^([A-Z][\w'’-]+)(?:'s|’s)\s+(?:e-?mails?|messages?|notes?|letters?|repl(?:y|ies)|responses?|requests?|questions?|texts?)$/;
 
 function replyAddress(instruction) {
   const s = collapse(instruction);
@@ -592,21 +618,24 @@ function replyAddress(instruction) {
     const who = addr[1]
       // A relative clause describes the recipient, it is not part of the address:
       // "a client who is asking for a refund" is still "a client".
-      .replace(/\s+(?:who|that|which)\b.*$/i, "")
+      .replace(/\s+(?:who|whose|that|which)\b.*$/i, "")
       .replace(
         /\s+(?:thanking|asking|telling|inviting|apologi[sz]ing|confirming|declining|accepting|updating|reminding|letting|wishing|checking|following\s+up|to\s+thank|to\s+ask|to\s+confirm|to\s+apologi[sz]e)\b.*$/i,
         ""
       )
       .replace(/[.,;:!?\s]+$/, "")
       .trim();
+    const possessive = who.match(REPLY_POSSESSIVE);
     const bare = who.replace(/^(?:dr|mr|mrs|ms|prof)\.?\s+/i, "").replace(/^[A-Z]\.\s+/, "");
-    if (
+    if (possessive && !REPLY_ROLE_WORDS.has(possessive[1].toLowerCase())) {
+      name = possessive[1];
+    } else if (
       /^(?:(?:Dr|Mr|Mrs|Ms|Prof)\.?\s+)?(?:[A-Z]\.\s+)?[A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+)?$/.test(who) &&
       !REPLY_ROLE_WORDS.has(bare.toLowerCase()) &&
       !/^(?:the|my|our|your|their|a|an|his|her|its)$/i.test(bare)
     ) {
       name = who;
-    } else if (who && countWords(who) <= 5) {
+    } else if (who && countWords(who) <= 5 && !REPLY_OBJECT_RECIPIENT.test(who)) {
       recipient = who;
     }
   }
@@ -753,7 +782,7 @@ function summaryReply(prompt) {
   // it as an empty input. "Summarize the bench is tidy" carries real content and is still
   // summarized normally.
   const nounRequest =
-    /\b(?:give|write|make|create|draft|prepare|produce|build|need|want|like|get)\b[^.\n]{0,36}\b(?:summary|summaries|tl;?dr|digest|bullets?|bullet points?|key points|takeaways?)\b/i.test(compact);
+    /\b(?:give|write|make|create|draft|prepare|produce|build|need|want|like|get|provide|offer)\b[^.\n]{0,36}\b(?:summary|summaries|tl;?dr|digest|bullets?|bullet points?|key points|takeaways?)\b/i.test(compact);
   const docOnly = isSummaryInstructionOnly(compact);
   const questionForm = /\?\s*$/.test(compact);
   const bareInstruction =
@@ -833,24 +862,26 @@ function questionShape(prompt) {
         `(?:good|best|simple|easy|quick|great|nice|cheap|safe|healthy|effective)\\s+${qualifier}|` +
         "worth (?:it|buying|getting|doing|the|a|an)|(?:is|would)\\s+(?:it|this|that)\\s+better\\s+(?:to|for))\\b"
     ).test(q);
+  const howMany =
+    "(?:much|many|long|far|old|tall|big|large|small|fast|slow|soon|heavy|hot|cold|deep|high|wide|often)\\b";
   const factualLead =
-    /^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\s+)*(?:why|when|where|who|whom|whose|what(?:'s|\s+(?:is|are|was|were|does|causes|happens|makes))|how(?:'s|\s+(?:does|do|did|is|are)\b)|is|are|does|do|did|explain|describe|tell\s+me\s+about|walk\s+me\s+through)\b/.test(
-      q
-    );
+    new RegExp(
+      "^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\\s+)*(?:why|when|where|who|whom|whose|what(?:'s|\\s+(?:is|are|was|were|does|causes|happens|makes))|" +
+        `how(?:'s|\\s+(?:(?:does|do|did|is|are)\\b|${howMany}))` +
+        "|is|are|was|were|does|do|did|can|will|explain|describe|tell\\s+me\\s+about|walk\\s+me\\s+through)\\b"
+    ).test(q);
   // Generic action verbs ("start", "get", "make", "plan") only point to advice when the question
   // is framed around the asker ("How do I start …", "Where can we get …"). In a plain
   // third-person factual question they name the topic itself ("When did the internet start?",
   // "How do plants get water?"), so those stay factual.
   const plainFactual =
-    /^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\s+)*(?:why|when|where|who|whom|whose|what(?:'s|\s+(?:is|are|was|were|does|causes|happens|makes))|how(?:'s|\s+(?:does|do|did|is|are)\s+(?!i\b|we\b|you\b))|explain|describe|tell\s+me\s+about|walk\s+me\s+through)\b/.test(
-      q
-    );
-  const goalVerb =
-    /\b(?:start|begin|improve|improving|fix|choose|pick|plan|planning|make|making|get|getting|keep|keeping|avoid|deal)\b/.test(
-      q
-    );
+    new RegExp(
+      "^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\\s+)*(?:why|when|where|who|whom|whose|what(?:'s|\\s+(?:is|are|was|were|does|causes|happens|makes))|" +
+        `how(?:'s|\\s+(?:(?:does|do|did)\\s+(?!i\\b|we\\b|you\\b)|(?:is|are)\\b|${howMany}))` +
+        "|is|are|was|were|does|do|did|explain|describe|tell\\s+me\\s+about|walk\\s+me\\s+through)\\b"
+    ).test(q);
   const askerFramed = /\b(?:i|i'm|we|we're|my|our|your|me|us)\b/.test(q);
-  return factualLead && !goalOrAdvice && !(goalVerb && askerFramed && !plainFactual) ? "factual" : "advice";
+  return factualLead && !goalOrAdvice && !(askerFramed && !plainFactual) ? "factual" : "advice";
 }
 
 // Generic action verbs that often open advice questions ("How do I choose…", "What should I
@@ -1230,19 +1261,30 @@ function buildChatReply(system, prompt) {
   const p = cleanText(prompt).replace(/\r/g, "");
   const promptTrim = p.trim();
   const core = stripGreetingPrefix(p).trim();
+  // Instruction checks run on a space-collapsed copy so long runs of spaces or tabs cannot slow
+  // the regexes down. The reply text itself still comes from the spaced prompt.
+  const flat = (value) => cleanText(value).replace(/[^\S\r\n]+/g, " ");
+  const coreFlat = flat(core);
+  const pFlat = flat(p);
 
   if (systemWantsActions(sys) || promptWantsActions(core)) return actionItemsReply(core);
 
-  if (systemWantsReply(sys) || REPLY_INSTRUCTION.test(core)) return replyDraft(p);
+  if (systemWantsReply(sys) || REPLY_INSTRUCTION.test(coreFlat)) return replyDraft(pFlat);
   // The closing line may be only a manner with a full stop ("Reply politely.", "Respond calmly!").
   const replyBody = stripTrailingRequest(
     p,
-    (line) => REPLY_INSTRUCTION.test(line) || TRAILING_REPLY_INSTRUCTION.test(line)
+    (line) => REPLY_INSTRUCTION.test(flat(line)) || TRAILING_REPLY_INSTRUCTION.test(flat(line))
   );
   if (replyBody) return replyDraft(replyBody);
 
-  if (systemWantsSummary(sys) || PROMPT_SUMMARY_REQUEST.test(core)) return summaryReply(p);
-  const summaryBody = stripTrailingRequest(p, (line) => TRAILING_SUMMARY_REQUEST.test(line));
+  if (
+    systemWantsSummary(sys) ||
+    PROMPT_SUMMARY_REQUEST.test(coreFlat) ||
+    (SUMMARY_QUESTION.test(coreFlat) && hasFollowingContent(core))
+  ) {
+    return summaryReply(p);
+  }
+  const summaryBody = stripTrailingRequest(p, (line) => TRAILING_SUMMARY_REQUEST.test(flat(line)));
   if (summaryBody) return summaryReply(summaryBody);
 
   const smallTalk = smallTalkKind(core);
