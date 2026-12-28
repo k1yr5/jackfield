@@ -3624,3 +3624,163 @@ describe("prototype-named input keys and step ids", { skip }, () => {
     assert.ok(!/function|\[object/i.test(run.output.text));
   });
 });
+
+describe("output fallback, duplicate lookups and engine kind defaults", { skip }, () => {
+  let srv;
+
+  before(async () => {
+    srv = await startServer();
+  });
+
+  after(async () => {
+    if (srv) await srv.close();
+  });
+
+  test("run output falls back to the last non-template step; empty output steps yield empty text", { timeout: 20000 }, async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const noOutput = await post(srv.base, "/api/pipelines", {
+      name: "No output step",
+      inputs: [{ key: "question", label: "Question", type: "text", required: true }],
+      steps: [
+        { id: "answer", type: "llm", prompt: "{{inputs.question}}" },
+        { id: "note", type: "template", template: "Note: {{prev.text}}" },
+      ],
+    });
+    assert.equal(noOutput.status, 201, noOutput.text);
+    const emptyOutput = await post(srv.base, "/api/pipelines", {
+      name: "Empty output",
+      inputs: [{ key: "name", label: "Name", type: "text", required: true }],
+      steps: [
+        { id: "greet", type: "template", template: "Hello {{inputs.name}}" },
+        { id: "result", type: "output", value: "{{steps.missing}}" },
+      ],
+    });
+    assert.equal(emptyOutput.status, 201, emptyOutput.text);
+    try {
+      const started = await post(srv.base, "/api/runs", { pipelineId: noOutput.json.pipeline.id, inputs: { question: QUESTION } });
+      assert.equal(started.status, 202, started.text);
+      const run = await pollRun(srv.base, started.json.run.id, { timeout: 10000 });
+      assert.equal(run.status, "succeeded", `run failed: ${run.error}`);
+      assert.deepEqual(run.steps.map((s) => s.status), ["done", "done"]);
+      const llmText = run.steps[0].output.text;
+      assert.equal(typeof llmText, "string");
+      assert.ok(llmText.length > 0, "llm step should produce text");
+      assert.equal(run.steps[1].output.text, `Note: ${llmText}`);
+      assert.equal(run.output.kind, "text");
+      assert.equal(run.output.text, llmText, "the trailing template step must not become the run output");
+      const summary = (await get(srv.base, `/api/runs?pipelineId=${noOutput.json.pipeline.id}`)).json.runs.find((r) => r.id === run.id);
+      assert.ok(summary, "the llm-only run should be listed");
+      assert.equal(summary.outputKind, "text");
+      assert.equal(summary.outputPreview, llmText.replace(/\s+/g, " ").trim().slice(0, 80));
+
+      const startedTpl = await post(srv.base, "/api/runs", { pipelineId: emptyOutput.json.pipeline.id, inputs: { name: "Bench" } });
+      assert.equal(startedTpl.status, 202, startedTpl.text);
+      const tplRun = await pollRun(srv.base, startedTpl.json.run.id, { timeout: 10000 });
+      assert.equal(tplRun.status, "succeeded", `run failed: ${tplRun.error}`);
+      assert.equal(tplRun.steps[0].output.text, "Hello Bench");
+      assert.deepEqual(tplRun.output, { kind: "text", text: "" }, "an output step that resolves to nothing yields empty text");
+      const tplSummary = (await get(srv.base, `/api/runs?pipelineId=${emptyOutput.json.pipeline.id}`)).json.runs.find((r) => r.id === tplRun.id);
+      assert.ok(tplSummary, "the empty-output run should be listed");
+      assert.equal(tplSummary.outputKind, "text");
+      assert.equal(tplSummary.outputPreview, "");
+
+      // A pipeline made only of template steps has nothing that produces a result and is refused.
+      const onlyTemplates = await post(srv.base, "/api/pipelines", {
+        name: "Templates only",
+        inputs: [{ key: "name", label: "Name", type: "text", required: true }],
+        steps: [
+          { id: "greet", type: "template", template: "Hello {{inputs.name}}" },
+          { id: "again", type: "template", template: "{{prev.text}}!" },
+        ],
+      });
+      assert.equal(onlyTemplates.status, 400, onlyTemplates.text);
+      assert.match(onlyTemplates.json.error, /at least one working step/i);
+
+      await del(srv.base, `/api/runs/${run.id}`);
+      await del(srv.base, `/api/runs/${tplRun.id}`);
+    } finally {
+      await del(srv.base, `/api/pipelines/${noOutput.json.pipeline.id}`);
+      await del(srv.base, `/api/pipelines/${emptyOutput.json.pipeline.id}`);
+    }
+  });
+
+  test("duplicating an unknown or malformed pipeline id is 404 JSON and creates nothing", async () => {
+    const before = (await get(srv.base, "/api/pipelines")).json.pipelines.length;
+    for (const id of ["pip_0000000000", "%E0%A4%A"]) {
+      const res = await post(srv.base, `/api/pipelines/${id}/duplicate`, {});
+      assert.equal(res.status, 404, `${id}: expected 404, got ${res.status} ${res.text.slice(0, 160)}`);
+      assert.match(res.headers.get("content-type") || "", /application\/json/);
+      assert.equal(typeof res.json.error, "string");
+    }
+    const afterCount = (await get(srv.base, "/api/pipelines")).json.pipelines.length;
+    assert.equal(afterCount, before, "a failed duplicate must not add a pipeline");
+  });
+
+  test("engine registrations default to the kind label, empty config and a probed status for every kind", { timeout: 20000 }, async () => {
+    const { KINDS } = loadServerModule().registry || require("../src/engines/registry.js");
+    const kinds = ["ollama", "openai", "stt", "tts", "comfyui", "a1111"];
+    const created = [];
+    try {
+      for (const kind of kinds) {
+        const label = KINDS[kind].label;
+        assert.equal(typeof label, "string");
+        assert.ok(label.length > 0);
+        const res = await post(srv.base, "/api/engines", { kind, url: "http://127.0.0.1:1/" });
+        assert.equal(res.status, 201, `${kind}: ${res.text}`);
+        const engine = res.json.engine;
+        created.push(engine.id);
+        assert.match(engine.id, ENGINE_ID_RE);
+        assert.equal(engine.kind, kind);
+        assert.equal(engine.name, label, `${kind} should default to its kind label`);
+        assert.equal(engine.url, "http://127.0.0.1:1", `${kind} url should be trimmed of the trailing slash`);
+        assert.equal(engine.enabled, true);
+        assert.deepEqual(engine.config, {});
+        const status = res.json.status;
+        assert.equal(typeof status.online, "boolean");
+        assert.ok(Array.isArray(status.models));
+        assert.equal(typeof status.checkedAt, "string");
+        assert.ok(status.error === null || typeof status.error === "string");
+        if (kind === "comfyui") {
+          // The ComfyUI model listing is best-effort and reports an empty list when unreachable.
+          assert.deepEqual(status.models, []);
+        } else {
+          assert.equal(status.online, false, `${kind} pointed at a closed port must be offline`);
+          assert.equal(status.models.length, 0);
+          assert.equal(typeof status.error, "string");
+        }
+      }
+
+      // Every registered engine is visible in /api/state with its status attached.
+      const state = await get(srv.base, "/api/state");
+      for (const id of created) {
+        const listed = state.json.engines.find((e) => e.id === id);
+        assert.ok(listed, `engine ${id} missing from /api/state`);
+        assert.equal(typeof listed.status.online, "boolean");
+      }
+
+      // Demo engines need neither a name nor a URL and are always online.
+      const demo = await post(srv.base, "/api/engines", { kind: "demo" });
+      assert.equal(demo.status, 201, demo.text);
+      created.push(demo.json.engine.id);
+      assert.equal(demo.json.engine.name, "Demo engines");
+      assert.equal(demo.json.engine.url, "");
+      assert.deepEqual(demo.json.engine.config, {});
+      assert.equal(demo.json.status.online, true);
+      assert.equal(demo.json.status.error, null);
+      assert.ok(demo.json.status.models.length >= 4);
+
+      // Disabling survives a refresh and keeps the engine listed.
+      const disabled = await patch(srv.base, `/api/engines/${created[0]}`, { enabled: false });
+      assert.equal(disabled.status, 200, disabled.text);
+      assert.equal(disabled.json.engine.enabled, false);
+      const refreshed = await post(srv.base, `/api/engines/${created[0]}/refresh`, {});
+      assert.equal(refreshed.status, 200, refreshed.text);
+      assert.equal(refreshed.json.engine.enabled, false);
+      const listedAfter = (await get(srv.base, "/api/engines")).json.engines.find((e) => e.id === created[0]);
+      assert.ok(listedAfter);
+      assert.equal(listedAfter.enabled, false);
+    } finally {
+      for (const id of created) await del(srv.base, `/api/engines/${id}`);
+    }
+  });
+});
