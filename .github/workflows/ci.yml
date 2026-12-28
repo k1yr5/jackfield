@@ -1007,6 +1007,61 @@ jobs:
 
           echo "container: 401 without token, 200 with X-Jackfield-Token, healthcheck healthy, pipeline $pipeline_id persisted in /data, run $run_id succeeded"
 
+      - name: HEALTHCHECK with a token that cannot travel in a header
+        shell: bash
+        run: |
+          set -euo pipefail
+          name=jackfield-ci-encoded-token
+          # Quotes, spaces and a non-Latin-1 character: Node refuses to put this in a request
+          # header, so the image HEALTHCHECK has to use the /?token= cookie exchange instead.
+          token='ci token "quoted" ünïcode-🔌'
+          cleanup() { docker rm --force "$name" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          cleanup
+
+          docker run --detach --name "$name" \
+            --health-interval=1s --health-retries=5 --health-start-period=2s \
+            --publish 127.0.0.1:14342:4340 \
+            --env JACKFIELD_TOKEN="$token" \
+            jackfield:ci
+
+          base=http://127.0.0.1:14342
+          code=000
+          for _ in $(seq 1 40); do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/healthz" 2>/dev/null || true)"
+            [ "$code" = "401" ] && break
+            sleep 0.5
+          done
+          if [ "$code" != "401" ]; then
+            echo "::error::expected HTTP 401 without a token, got $code; logs:"
+            docker logs "$name" || true
+            exit 1
+          fi
+
+          # The image's own HEALTHCHECK command passes with the configured token and still fails
+          # with a wrong one, so the cookie fallback never treats a 401 as healthy.
+          hc_js="$(docker inspect --format '{{json .Config.Healthcheck.Test}}' "$name" | jq -r '.[3]')"
+          test -n "$hc_js"
+          docker exec "$name" node -e "$hc_js"
+          if docker exec -e JACKFIELD_TOKEN="wrong-$token" "$name" node -e "$hc_js"; then
+            echo "::error::HEALTHCHECK probe passed with a wrong token that cannot travel in a header"
+            exit 1
+          fi
+
+          status=unknown
+          for _ in $(seq 1 40); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' "$name")"
+            [ "$status" = "healthy" ] && break
+            sleep 1
+          done
+          if [ "$status" != "healthy" ]; then
+            echo "::error::HEALTHCHECK status is '$status' with a token that cannot travel in a header; health log:"
+            docker inspect --format '{{json .State.Health}}' "$name" || true
+            docker logs "$name" || true
+            exit 1
+          fi
+          echo "container: healthcheck healthy via the login-cookie fallback for a non-header token, and a wrong token fails"
+
       - name: Run the Compose stack
         shell: bash
         run: |

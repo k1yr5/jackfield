@@ -43,14 +43,18 @@ ENV JACKFIELD_DATA=/data \
 EXPOSE 4340
 
 # The container binds 0.0.0.0, so authentication is always enforced.
-# - JACKFIELD_TOKEN set: Node sends it in the X-Jackfield-Token header and expects HTTP 200 with
-#   the JSON health payload. The token is read from the environment, never passed on a command
-#   line, so it does not show up in the container's process list.
+# - JACKFIELD_TOKEN set: Node first sends it in the X-Jackfield-Token header and expects HTTP 200
+#   with the JSON health payload. The token is read from the environment, never passed on a
+#   command line, so it does not show up in the container's process list. A token that cannot
+#   travel unchanged in an HTTP header (characters outside Latin-1, control characters, or
+#   leading/trailing spaces that headers trim) is exchanged once at /?token=... for the
+#   jf_token session cookie, and the probe expects HTTP 200 with that cookie. A wrong token
+#   fails both routes, so a 401 never counts as up while JACKFIELD_TOKEN is set.
 # - No JACKFIELD_TOKEN: the CLI creates a token at startup, so an unauthenticated /api/healthz
 #   answers 401. A 401 proves the HTTP server is up and answering; a stopped server fails both
 #   probes.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD ["node", "-e", "const http=require('http');const token=process.env.JACKFIELD_TOKEN||'';const req=http.get({host:'127.0.0.1',port:4340,path:'/api/healthz',headers:token?{'X-Jackfield-Token':token}:{}},res=>{let body='';res.setEncoding('utf8');res.on('data',chunk=>{body+=chunk});res.on('end',()=>{if(!token){process.exit(res.statusCode===401?0:1);return}let data;try{data=JSON.parse(body)}catch{process.exit(1);return}process.exit(data&&data.ok===true&&data.name==='jackfield'?0:1)})});req.setTimeout(2500,()=>{req.destroy();process.exit(1)});req.on('error',()=>process.exit(1))"]
+  CMD ["node", "-e", "const http=require('http');const token=process.env.JACKFIELD_TOKEN||'';const done=ok=>process.exit(ok?0:1);const healthy=body=>{try{const d=JSON.parse(body);return Boolean(d&&d.ok===true&&d.name==='jackfield')}catch{return false}};const request=(path,headers,cb)=>{let req;try{req=http.get({host:'127.0.0.1',port:4340,path,headers},res=>{let body='';res.setEncoding('utf8');res.on('data',c=>{body+=c});res.on('end',()=>cb(res,body))})}catch{cb(null,'');return}req.setTimeout(2500,()=>{req.destroy();process.exit(1)});req.on('error',()=>process.exit(1))};const login=()=>request('/?token='+encodeURIComponent(token),{},res=>{const raw=res&&res.headers&&res.headers['set-cookie'];const pair=raw&&raw.map(c=>c.split(';')[0]).find(c=>c.startsWith('jf_token='));if(!pair){done(false);return}request('/api/healthz',{Cookie:pair},(r,b)=>done(Boolean(r&&r.statusCode===200&&healthy(b))))});if(!token){request('/api/healthz',{},res=>done(Boolean(res&&res.statusCode===401)))}else{request('/api/healthz',{'X-Jackfield-Token':token},(res,body)=>{if(res&&res.statusCode===200&&healthy(body))done(true);else login()})}"]
 
 # The base image ships a docker-entrypoint wrapper meant for root-to-node privilege dropping.
 # This image is already USER node, so drop the wrapper and exec the bundle directly as PID 1.
