@@ -3136,6 +3136,15 @@ function sniffAudioMime(buf) {
   if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return "audio/webm";
   if (buf.length >= 12 && head4 === "RIFF" && buf.subarray(8, 12).toString("latin1") === "WEBP") return "";
   if (buf.length >= 12 && buf.subarray(4, 8).toString("latin1") === "ftyp") return "audio/mp4";
+  // UTF-16 text with a byte-order mark (some Windows proxies and local servers send error
+  // pages that way) can begin with FF FE, which would otherwise read as an MPEG Layer I frame
+  // sync and turn a text error page into audio/mpeg whenever the first character's bytes
+  // happen to pass the frame header checks ("E" = 45 00 is enough). Recognise it as text here
+  // so it is never sniffed as audio, even under a declared audio type.
+  if ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff)) {
+    const head = buf.subarray(0, Math.min(buf.length, 512));
+    if (utf16Text(head)) return "";
+  }
   if (head4.slice(0, 3) === "ID3") return "audio/mpeg";
   // MPEG audio frame sync: 11 set bits, version bits not "reserved" (01), layer bits not "reserved" (00).
   if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0 && (buf[1] & 0x18) !== 0x08 && (buf[1] & 0x06) !== 0x00) {

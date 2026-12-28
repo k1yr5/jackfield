@@ -2444,6 +2444,65 @@ test("speak: legacy-encoded (Latin-1/Windows-1252 and UTF-16) error pages are re
   );
 });
 
+test("speak: UTF-16LE error pages that start with MPEG-frame-like bytes are rejected, not saved as audio", async () => {
+  let contentType = null;
+  let body = Buffer.alloc(0);
+  await withServer(
+    (req, res) => {
+      const headers = contentType === null ? {} : { "Content-Type": contentType };
+      res.writeHead(200, headers);
+      res.end(body);
+    },
+    async (origin) => {
+      const engine = { url: origin };
+      const page = (text) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
+      // "E" (45 00), "A" (41 00), "I" (49 00) and "Q" (51 00) all pass the MPEG frame header checks,
+      // so without the byte-order-mark check these pages were sniffed as audio/mpeg.
+      const starts = [
+        ["Error 500: upstream unavailable", /Error 500: upstream unavailable/],
+        ["A502 Bad Gateway", /A502 Bad Gateway/],
+        ["Internal error at the speech server", /Internal error/],
+        ["Q", /Q/],
+      ];
+      for (const [text] of starts) {
+        assert.equal(sniffPatternForTest(page(text)), true, "fixture really collides with the MPEG frame sync: " + text);
+      }
+
+      const cases = [
+        ["audio/mpeg", page(starts[0][0]), /audio\/mpeg instead of audio/, starts[0][1]],
+        [null, page(starts[1][0]), /text instead of audio/, starts[1][1]],
+        ["application/octet-stream", page(starts[2][0]), /application\/octet-stream instead of audio/, starts[2][1]],
+        ["audio/x-made-up", page(starts[3][0]), /audio\/x-made-up instead of audio/, starts[3][1]],
+        ["audio/mpeg", page("E" + "x".repeat(4000)), /audio\/mpeg instead of audio/, /^Ex{20}/],
+      ];
+      for (const [type, bytes, labelPattern, previewPattern] of cases) {
+        contentType = type;
+        body = bytes;
+        await assert.rejects(speak({ engine, model: "tts-1", text: "hi" }), (err) => {
+          assert.ok(err instanceof Error);
+          assert.match(err.message, labelPattern, "label for " + type);
+          const preview = err.message.split("instead of audio: ")[1] || "";
+          assert.ok(preview.length > 0 && preview.length <= 200, "bounded preview present, got " + preview.length);
+          assert.match(preview, previewPattern);
+          return true;
+        });
+      }
+
+      // Real MPEG audio that starts with a frame sync (no UTF-16 text behind it) is untouched.
+      contentType = null;
+      body = Buffer.from([0xff, 0xfb, 0x90, 0x64, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+      const mp3 = await speak({ engine, model: "tts-1", text: "hi" });
+      assert.equal(mp3.mime, "audio/mpeg");
+      assert.deepEqual(mp3.audio, body);
+    }
+  );
+});
+
+function sniffPatternForTest(bytes) {
+  // Same checks as the adapter: a non-BOM body with these bytes would sniff as audio/mpeg.
+  return bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xfe && (bytes[2] & 0xf0) !== 0xf0 && (bytes[2] & 0x0c) !== 0x0c;
+}
+
 test("apiBase: pasted endpoint suffixes are stripped from the path only, never from the host name", () => {
   // Host "models" without a port or path: the old whole-string strip cut it down to "http:/".
   assert.equal(apiBase({ url: "http://models" }), "http://models/v1");
