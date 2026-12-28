@@ -24,7 +24,9 @@
 #     Save the script, read it, then run it rather than piping curl straight into sh.
 #
 # Requires Node.js 22.5 or newer on PATH and curl or wget. Only jackfield.js is downloaded; there
-# is no npm install and no build step. On Node 22.5-22.12, node:sqlite still needs the
+# is no npm install and no build step. Transient network failures are retried a few times before
+# giving up (curl: --retry 3; GNU wget: --tries=3); a failed download never replaces an existing
+# install. On Node 22.5-22.12, node:sqlite still needs the
 # --experimental-sqlite flag, so the next-steps output below includes it for those versions
 # (Node 22.13 or newer needs no flag). In those hints the installed path is shell-quoted when it
 # contains whitespace or characters a shell would expand, so the commands can be copied as-is.
@@ -142,13 +144,15 @@ trap 'cleanup; exit 143' TERM
 
 say "Downloading $url"
 if command -v curl >/dev/null 2>&1; then
-	curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "$url" -o "$tmp" || fail "download failed: $url"
+	# --retry covers transient 5xx/429 responses and timeouts; 404/403 still fail immediately.
+	curl --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 \
+		--retry 3 --retry-delay 1 -fsSL "$url" -o "$tmp" || fail "download failed: $url"
 elif command -v wget >/dev/null 2>&1; then
-	# GNU wget can refuse plain-HTTP redirects; BusyBox wget does not have that option.
-	# Options come before the URL so strict option parsers (for example under
-	# POSIXLY_CORRECT) never mistake -O for a second URL.
+	# GNU wget can refuse plain-HTTP redirects; BusyBox wget does not have that option and has no
+	# --tries flag, so only GNU wget gets the retry options. Options come before the URL so strict
+	# option parsers (for example under POSIXLY_CORRECT) never mistake -O for a second URL.
 	if wget --help 2>&1 | grep -q -e '--https-only'; then
-		wget --https-only -q -O "$tmp" "$url" || fail "download failed: $url"
+		wget --https-only --tries=3 --timeout=30 -q -O "$tmp" "$url" || fail "download failed: $url"
 	else
 		wget -q -O "$tmp" "$url" || fail "download failed: $url"
 	fi

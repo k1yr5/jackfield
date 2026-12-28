@@ -126,6 +126,8 @@ jobs:
           need(installer, /github\.com\/k1yr5\/jackfield\/blob\/main\/packaging\/jackfield\.service/, 'install.sh: service unit URL hint');
           need(unitRaw, /--experimental-sqlite/, 'unit: Node 22.5-22.12 sqlite flag note');
           need(installer, /chmod \+x/, 'install.sh: chmod +x');
+          need(installer, /--retry 3 --retry-delay 1/, 'install.sh: curl retries transient failures');
+          need(installer, /--tries=3 --timeout=30/, 'install.sh: GNU wget retries transient failures');
 
           if (problems.length > 0) {
             for (const p of problems) console.log(`::error::packaging invariant missing: ${p}`);
@@ -149,6 +151,7 @@ jobs:
           STUB
           cat >"$bin/curl" <<'STUB'
           #!/bin/sh
+          [ -z "${FAKE_CURL_LOG:-}" ] || printf '%s\n' "$*" >>"$FAKE_CURL_LOG"
           out=""
           prev=""
           for arg in "$@"; do
@@ -164,13 +167,20 @@ jobs:
           STUB
           chmod +x "$bin/node" "$bin/curl"
           stub_path="$bin:$PATH"
+          inst="$PWD/scripts/install.sh"
 
           # Explicit DEST: downloaded file is executable, in place, and no temp file remains.
-          out="$(PATH="$stub_path" DEST="$tmp/out/jackfield" sh scripts/install.sh)"
+          # The download itself asks curl to retry transient failures and to time out a stalled
+          # connection, while still fetching the raw bundle over HTTPS from main by default.
+          out="$(PATH="$stub_path" FAKE_CURL_LOG="$tmp/curl.log" DEST="$tmp/out/jackfield" sh "$inst")"
           printf '%s\n' "$out" | grep -q 'Next steps:'
           test -x "$tmp/out/jackfield"
           head -n 1 "$tmp/out/jackfield" | grep -q '^#!/usr/bin/env node'
           test -z "$(find "$tmp/out" -name '*.tmp.*' -print)"
+          grep -qF -- '--retry 3 --retry-delay 1' "$tmp/curl.log"
+          grep -qF -- '--connect-timeout 15' "$tmp/curl.log"
+          grep -qF -- '-fsSL' "$tmp/curl.log"
+          grep -qF 'https://raw.githubusercontent.com/k1yr5/jackfield/main/jackfield.js' "$tmp/curl.log"
 
           # The default stub reports v22.5.0. node:sqlite only loads with --experimental-sqlite
           # through Node 22.12, so the printed next steps must include it and mention Node 22.13.
@@ -182,6 +192,23 @@ jobs:
           PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 VERSION=v0.1.0 DEST="$tmp/dir/" sh scripts/install.sh >"$tmp/version.log"
           test -x "$tmp/dir/jackfield.js"
           grep -qF 'jackfield (v0.1.0)' "$tmp/version.log"
+
+          # An existing directory DEST without a trailing slash also receives jackfield.js.
+          mkdir -p "$tmp/dirnoslash"
+          PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 DEST="$tmp/dirnoslash" sh scripts/install.sh >"$tmp/dirnoslash.log"
+          test -x "$tmp/dirnoslash/jackfield.js"
+          grep -qF "Installed jackfield (main) to $tmp/dirnoslash/jackfield.js" "$tmp/dirnoslash.log"
+
+          # With DEST unset, install to /usr/local/bin/jackfield when that directory is writable
+          # for this user, otherwise fall back to ./jackfield.js in the current directory.
+          if [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
+            echo "note: /usr/local/bin is writable here; skipping the default ./jackfield.js fallback check"
+          else
+            mkdir -p "$tmp/default"
+            (cd "$tmp/default" && PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 sh "$inst" >"$tmp/default.log")
+            test -x "$tmp/default/jackfield.js"
+            grep -qF 'Installed jackfield (main) to ./jackfield.js' "$tmp/default.log"
+          fi
 
           # Version boundary: 22.12.9 still needs the flag, 22.13.0 and newer need none.
           PATH="$stub_path" FAKE_NODE_VERSION=v22.12.9 DEST="$tmp/f122/jackfield" sh scripts/install.sh >"$tmp/f122.log"
@@ -320,17 +347,18 @@ jobs:
           PATH="$bin" FAKE_WGET_LOG="$log" FAKE_WGET_HELP='GNU Wget usage: --https-only' \
             DEST="$tmp/gnu/jackfield" /bin/sh scripts/install.sh >"$tmp/gnu.out"
           grep -q -- '--https-only' "$log"
+          grep -q -- '--tries=3 --timeout=30' "$log"
           grep -qF "https://raw.githubusercontent.com/k1yr5/jackfield/main/jackfield.js" "$log"
           test -x "$tmp/gnu/jackfield"
           head -n 1 "$tmp/gnu/jackfield" | grep -q '^#!/usr/bin/env node'
           grep -qF 'Next steps:' "$tmp/gnu.out"
 
-          # BusyBox wget: no --https-only flag (it would be rejected), plain -q download.
+          # BusyBox wget: no --https-only or --tries flag (it would be rejected), plain -q download.
           log="$tmp/busybox.log"
           PATH="$bin" FAKE_WGET_LOG="$log" FAKE_WGET_HELP='BusyBox wget: usage' \
             VERSION=v0.1.0 DEST="$tmp/busybox" /bin/sh scripts/install.sh >"$tmp/busybox.out"
-          if grep -q -- '--https-only' "$log"; then
-            echo "::error::installer passed --https-only to a wget whose help does not list it"
+          if grep -q -e '--https-only' -e '--tries' "$log"; then
+            echo "::error::installer passed GNU-only wget flags to a wget whose help does not list them"
             exit 1
           fi
           grep -qF "https://raw.githubusercontent.com/k1yr5/jackfield/v0.1.0/jackfield.js" "$log"
