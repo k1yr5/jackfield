@@ -406,6 +406,31 @@ jobs:
           fi
           grep -q 'SHA-256 mismatch' "$tmp/mismatch.log"
           cmp "$tmp/out/jackfield" "$tmp/keep"
+          # A pinned digest is checked before the download is executed: with a wrong SHA256 the
+          # bundle must never be run (no --version probe on the temp file), and nothing installed.
+          # The successful digest case above still runs the probe after the check passes.
+          if PATH="$stub_path" FAKE_NODE_LOG="$tmp/mismatch-node.log" SHA256="$zero_digest" \
+            DEST="$tmp/mismatch-order" sh scripts/install.sh >"$tmp/mismatch-order.log" 2>&1; then
+            echo "::error::installer accepted a wrong SHA256"
+            exit 1
+          fi
+          grep -q 'SHA-256 mismatch' "$tmp/mismatch-order.log"
+          if grep -q -- '--version' "$tmp/mismatch-node.log"; then
+            echo "::error::installer executed the downloaded bundle before verifying its SHA-256"
+            exit 1
+          fi
+          if grep -qF 'Verified bundle' "$tmp/mismatch-order.log"; then
+            echo "::error::installer reported a verified bundle for a wrong SHA-256"
+            exit 1
+          fi
+          test ! -e "$tmp/mismatch-order"
+          test -z "$(find "$tmp" -maxdepth 1 -name 'mismatch-order.tmp.*' -print)"
+          # With a matching digest the probe does run on the temp file, after "SHA-256 verified."
+          PATH="$stub_path" FAKE_NODE_LOG="$tmp/verified-node.log" SHA256="$digest" \
+            DEST="$tmp/verified-order" sh scripts/install.sh >"$tmp/verified-order.log"
+          grep -q -- '--version' "$tmp/verified-node.log"
+          grep -qF 'SHA-256 verified' "$tmp/verified-order.log"
+          grep -qF 'Verified bundle: jackfield 0.1.0' "$tmp/verified-order.log"
           if PATH="$stub_path" SHA256="not-a-digest" DEST="$tmp/bad-format" \
             sh scripts/install.sh >/dev/null 2>&1; then
             echo "::error::installer accepted a malformed SHA256"

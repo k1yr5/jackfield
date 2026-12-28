@@ -19,9 +19,10 @@
 #     letters, digits, '.', '_' and '-' (no slashes or '..').
 #
 #   SHA256=<64 hex characters> sh scripts/install.sh
-#     Verifies the downloaded file against that SHA-256 digest before installing it; a mismatch
-#     stops the install and leaves any existing file untouched. Needs sha256sum, shasum or
-#     openssl. Take the digest from a release or build you trust.
+#     Verifies the downloaded file against that SHA-256 digest before running or installing it;
+#     a mismatch stops the install without executing the download and leaves any existing file
+#     untouched. Needs sha256sum, shasum or openssl. Take the digest from a release or build you
+#     trust.
 #
 #   curl -fsSLo install.sh https://raw.githubusercontent.com/k1yr5/jackfield/main/scripts/install.sh
 #   less install.sh && sh install.sh
@@ -252,21 +253,9 @@ fi
 [ -s "$tmp" ] || fail "the downloaded file is empty."
 head -n 1 "$tmp" | grep -q '^#!.*node' || fail "the downloaded file does not look like jackfield.js (missing node shebang)."
 
-# Run the downloaded bundle before installing it. A truncated, corrupt or otherwise unusable file
-# is refused here, so it can never replace a working install. Versions of Node that still gate
-# node:sqlite behind a flag get that flag so a valid bundle is not rejected there.
-if [ "$node_needs_sqlite_flag" -eq 1 ]; then
-	bundle_version="$(node --experimental-sqlite "$tmp" --version 2>/dev/null || true)"
-else
-	bundle_version="$(node "$tmp" --version 2>/dev/null || true)"
-fi
-bundle_line="$(printf '%s\n' "$bundle_version" | head -n 1)"
-if [ "$bundle_version" != "$bundle_line" ] \
-	|| ! printf '%s\n' "$bundle_version" | grep -Eq '^jackfield [0-9]+\.[0-9]+\.[0-9]+$'; then
-	fail "the downloaded file did not start on Node.js v$node_version (expected one line 'jackfield x.y.z' from --version, got '$(printf '%.80s' "${bundle_version:-nothing}")'); nothing was installed."
-fi
-say "Verified bundle: $bundle_version"
-
+# Check an optional SHA-256 digest BEFORE running the downloaded file. The digest is the
+# out-of-band trust anchor, so a download that does not match it must never be executed, even
+# for a harmless-looking "--version" probe; a mismatch leaves any existing install untouched.
 if [ -n "${sha_expected:-}" ]; then
 	if command -v sha256sum >/dev/null 2>&1; then
 		sha_actual="$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')" || fail "could not compute the SHA-256 digest."
@@ -281,6 +270,21 @@ if [ -n "${sha_expected:-}" ]; then
 	[ "$sha_actual" = "$sha_expected" ] || fail "SHA-256 mismatch for $url: expected $sha_expected, got ${sha_actual:-nothing}."
 	say "SHA-256 verified."
 fi
+
+# Run the downloaded bundle before installing it. A truncated, corrupt or otherwise unusable file
+# is refused here, so it can never replace a working install. Versions of Node that still gate
+# node:sqlite behind a flag get that flag so a valid bundle is not rejected there.
+if [ "$node_needs_sqlite_flag" -eq 1 ]; then
+	bundle_version="$(node --experimental-sqlite "$tmp" --version 2>/dev/null || true)"
+else
+	bundle_version="$(node "$tmp" --version 2>/dev/null || true)"
+fi
+bundle_line="$(printf '%s\n' "$bundle_version" | head -n 1)"
+if [ "$bundle_version" != "$bundle_line" ] \
+	|| ! printf '%s\n' "$bundle_version" | grep -Eq '^jackfield [0-9]+\.[0-9]+\.[0-9]+$'; then
+	fail "the downloaded file did not start on Node.js v$node_version (expected one line 'jackfield x.y.z' from --version, got '$(printf '%.80s' "${bundle_version:-nothing}")'); nothing was installed."
+fi
+say "Verified bundle: $bundle_version"
 
 # mktemp files are created 0600, so set the installed mode explicitly: executable and readable by
 # other local users (for example a root install into /usr/local/bin). The temp file is removed.
