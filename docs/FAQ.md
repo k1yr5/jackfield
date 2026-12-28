@@ -88,10 +88,15 @@ to upgrade from yet, and any future schema change will be called out there.
 
 ### Can I edit a run after it finished?
 
-No. Runs are immutable records of what happened: your inputs, each step's status, timing, model
-and output, the final result, any error. That is what makes the history trustworthy. To get a
-different result, change the pipeline or the inputs and run it again — or duplicate the pipeline
+No. Runs are records of what happened: your inputs, each step's status, timing, model and
+output, the final result, any error. That is what makes the history trustworthy. To get a
+different result, change the pipeline or the inputs and run it again - or duplicate the pipeline
 first if you want to keep the original.
+
+The run detail view has a **Run again** button for this. It opens the pipeline in the editor and
+prefills the text inputs from the old run, so you can adjust them and press **Run**; audio and
+image inputs are not carried over and need to be attached again. **Copy JSON** copies the whole
+run record to the clipboard.
 
 ### Can pipelines branch, loop or run steps in parallel?
 

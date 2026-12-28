@@ -524,6 +524,11 @@ Input rules:
 
 A run moves through `queued` → `running` → `succeeded`, `failed` or `cancelled`. Each step moves through `pending` → `running` → `done`, `failed`, `cancelled` or `skipped`. Steps run in order; when one fails, the step is marked `failed`, the remaining steps are `skipped`, and the run ends as `failed` with a short error message (at most 400 characters, no stack trace). Cancelling marks the remaining steps and the run `cancelled`.
 
+In the Runs view, a finished run offers **Run again** and **Copy JSON**. **Run again** opens the
+pipeline in the editor with its text inputs prefilled from that run (audio and image inputs have
+to be attached again); **Copy JSON** copies the full run record. A queued or running run also has
+a **Cancel run** button, and deleting a run removes its artifact files too.
+
 A run object looks like this:
 
 ```json
