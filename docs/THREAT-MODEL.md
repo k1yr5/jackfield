@@ -8,8 +8,7 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (code at `6b06fdc` with this pass's docs commit `0a6445a` on top, twenty-fourth review pass; deltas re-checked at
-`5a33cd0`/`f20f6cf`/`6b06fdc` late in this pass and `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (code at `210ebea`, twenty-sixth review pass; deltas re-checked since `3fefb39`: `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in this pass, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -1107,6 +1106,35 @@ For each file that lands on `main`, the security review checks:
   these invariants on future UI changes: no HTML-string sinks, no `on*` attribute names from
   data, no token persistence.
 - Tests added for each fixed finding before it is closed.
+
+Re-checked at `210ebea` (twenty-sixth pass; commits `3fefb39`..`210ebea`): **no open finding.**
+- `src/engines/audio.js` (`80f11a0`): `speak()` now rejects a 1–3 byte all-printable body when the
+  engine declared a known container audio type (`audio/wav`, `audio/mpeg`, `audio/ogg`, `audio/aac`
+  and aliases): the scan moved into `isPrintableTextReply()` (≤ 512-byte linear loop, empty buffer
+  is not text), `resolveSpeakMime()` still trusts declared `audio/pcm` outright and still accepts
+  any body whose magic bytes sniff as the declared container first; missing/generic/unknown
+  `audio/*` types keep the previous 4-byte `looksLikeTextReply()` floor and the `audio/wav`
+  fallback. The rejection preview in `speak()` reuses the same bounded scan and the 120-character
+  `snippet()` cap, and is stored like any other step error (≤ 400 chars, rendered as text). Only
+  tightens what can become an artifact; no new input surface.
+- `src/ui/index.html` (`07c348b`, `28dd1f0`), `src/ui/app.css` (`07c348b`): static markup and
+  stylesheet only (wider input fields; static API reference fallback matching the live cards).
+  No script or inline handler added; `src/ui/app.js` unchanged; bundles regenerated
+  (`build.mjs --check` OK, 17 modules).
+- `.github/workflows/ci.yml` (`e6ef5fe`): the Compose job writes the fixed throwaway CI token to
+  the gitignored `.env` file in the runner workspace (removed in the `cleanup()` trap), unsets it
+  from the shell, and asserts via `docker inspect` that the container received it. No new
+  triggers, permissions, actions or untrusted interpolation; the value is not a real secret and
+  is not echoed.
+- Tests/docs/assets only: `tests/engines-audio.test.js`, `tests/engines-llm.test.js`,
+  `tests/qa-api.test.js`, `docs/FAQ.md`, `docs/USAGE.md`, `docs/CREDITS.md`, screenshots and
+  illustration PNGs.
+- Controls unchanged and matching §4: token gate, Host guard, artifact allow-list + CSP,
+  upload caps, body limits, SSE cap, `http.js` (`redirect: "error"`, streaming caps, timeout
+  clamp) and the fixed 8-entry `127.0.0.1` discovery list. Sink scan zero matches; full
+  `node --test tests` 559 tests, 556 pass, 0 fail, 3 skipped (POSIX-only on Windows). `SR-017`
+  fixed (`5a33cd0`), `SR-018` fixed (`c7b3137`); `SR-019`–`SR-021` remain informational for
+  0.1.x. Details in `research/jackfield/security-findings.md`.
 
 ## 8. Reporting
 
