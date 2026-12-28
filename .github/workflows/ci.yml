@@ -812,8 +812,53 @@ jobs:
           trap cleanup EXIT
           cleanup
 
-          # docker-compose.yml as users run it: build, named volume, token from the environment,
-          # caps dropped, no-new-privileges, HEALTHCHECK from the image.
+          # Default first run: no JACKFIELD_TOKEN anywhere. The container creates a token at
+          # startup, answers 401 without one, logs the login URL once, and the image HEALTHCHECK
+          # still reports healthy because it counts the 401 as "up".
+          env JACKFIELD_TOKEN= docker compose -p "$project" up --detach --build --wait --wait-timeout 120
+          docker compose -p "$project" logs --no-color jackfield >compose-onetime.log 2>&1 || true
+          onetime_ok=0
+          for _ in $(seq 1 10); do
+            docker compose -p "$project" logs --no-color jackfield >compose-onetime.log 2>&1 || true
+            if grep -Eq 'http://[^[:space:]]*4340/?\?token=[A-Za-z0-9_-]+' compose-onetime.log \
+              && grep -Eq 'token generated.*shown here once' compose-onetime.log; then
+              onetime_ok=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$onetime_ok" -ne 1 ]; then
+            echo "::error::Compose first run without JACKFIELD_TOKEN did not log a /?token= URL and the shown-once notice:"
+            cat compose-onetime.log || true
+            exit 1
+          fi
+          onetime_token="$(grep -Eo 'token=[A-Za-z0-9_-]+' compose-onetime.log | head -n 1 | cut -d= -f2-)"
+          test -n "$onetime_token"
+          code="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:4340/api/healthz 2>/dev/null || true)"
+          if [ "$code" != "401" ]; then
+            echo "::error::compose stack without a token answered $code to /api/healthz (expected 401)"
+            cat compose-onetime.log || true
+            exit 1
+          fi
+          code="$(curl -sS -o compose-onetime-health.json -w '%{http_code}' -H "X-Jackfield-Token: $onetime_token" http://127.0.0.1:4340/api/healthz 2>/dev/null || true)"
+          if [ "$code" != "200" ] || ! jq -e '.ok == true and .name == "jackfield"' compose-onetime-health.json >/dev/null 2>&1; then
+            echo "::error::compose stack /api/healthz with the logged one-time token returned $code"
+            cat compose-onetime-health.json 2>/dev/null || true
+            exit 1
+          fi
+          onetime_cid="$(docker compose -p "$project" ps --quiet jackfield)"
+          test -n "$onetime_cid"
+          status="$(docker inspect --format '{{.State.Health.Status}}' "$onetime_cid")"
+          if [ "$status" != "healthy" ]; then
+            echo "::error::compose container health is '$status' without JACKFIELD_TOKEN"
+            docker inspect --format '{{json .State.Health}}' "$onetime_cid" || true
+            exit 1
+          fi
+          echo "compose: default run without JACKFIELD_TOKEN logged the one-time token URL, 401 without it, 200 with the logged token, healthcheck healthy"
+          docker compose -p "$project" down --volumes --remove-orphans >/dev/null
+
+          # With a token supplied from the environment (the recommended mode): build, named volume,
+          # token from the environment, caps dropped, no-new-privileges, HEALTHCHECK from the image.
           export JACKFIELD_TOKEN="$token"
           docker compose -p "$project" up --detach --build --wait --wait-timeout 120
 
