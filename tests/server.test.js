@@ -6,6 +6,7 @@
 const { test, describe, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
+const http = require("node:http");
 
 const {
   hasServer,
@@ -1691,5 +1692,176 @@ describe("jackfield server (token mode)", { skip }, () => {
       await sse.close();
       assert.equal((await del(srv.base, `/api/pipelines/${pipeline.id}`, { headers: authHeaders })).status, 200);
     }
+  });
+});
+
+// live mode suite: a tiny local HTTP stub speaks the Ollama API so the whole path
+// server → registry → ollama adapter → runner → HTTP API is exercised without a real model.
+describe("jackfield server (live mode with a local Ollama stub)", { skip }, () => {
+  let srv;
+  let stub = null;
+  let stubUrl = "";
+  const chatRequests = [];
+  const STUB_MODEL = "stub-llama:latest";
+  const REPLY_MARKER = "STUB-REPLY-7f3a";
+  let stubReply = `${REPLY_MARKER}: the bench is warm and the cables are plugged in.`;
+
+  function startStub() {
+    return new Promise((resolve, reject) => {
+      const s = http.createServer((req, res) => {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          const raw = Buffer.concat(chunks).toString("utf8");
+          const sendJson = (status, obj) => {
+            res.writeHead(status, { "content-type": "application/json" });
+            res.end(JSON.stringify(obj));
+          };
+          const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+          if (req.method === "GET" && pathname === "/api/tags") {
+            return sendJson(200, { models: [{ name: STUB_MODEL, model: STUB_MODEL, size: 123456789 }] });
+          }
+          if (req.method === "POST" && pathname === "/api/chat") {
+            let body = null;
+            try {
+              body = JSON.parse(raw);
+            } catch {
+              body = null;
+            }
+            chatRequests.push(body);
+            return sendJson(200, { model: STUB_MODEL, message: { role: "assistant", content: stubReply }, done: true });
+          }
+          return sendJson(404, { error: "not found" });
+        });
+      });
+      s.once("error", reject);
+      s.listen(0, "127.0.0.1", () => {
+        stub = s;
+        stubUrl = `http://127.0.0.1:${s.address().port}`;
+        resolve(s);
+      });
+    });
+  }
+
+  async function stopStub() {
+    const s = stub;
+    stub = null;
+    if (!s) return;
+    if (typeof s.closeAllConnections === "function") s.closeAllConnections();
+    await new Promise((resolve) => s.close(() => resolve()));
+  }
+
+  before(async () => {
+    await startStub();
+    srv = await startServer({ demo: false });
+  });
+
+  after(async () => {
+    if (srv) await srv.close();
+    await stopStub();
+  });
+
+  test("live mode starts without demo engines and runs a pipeline against a registered Ollama engine", async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const fresh = await get(srv.base, "/api/state");
+    assert.equal(fresh.status, 200);
+    assert.equal(fresh.json.meta.mode, "live");
+    assert.equal(fresh.json.meta.demo, false);
+    assert.deepEqual(fresh.json.engines, [], "live mode must not seed a demo engine");
+    assert.ok(fresh.json.pipelines.length >= 5, "starter pipelines are seeded in live mode too");
+
+    const added = await post(srv.base, "/api/engines", { kind: "ollama", name: "Stub Ollama", url: stubUrl });
+    assert.equal(added.status, 201, added.text);
+    const engine = added.json.engine;
+    assert.match(engine.id, ENGINE_ID_RE);
+    assert.equal(engine.kind, "ollama");
+    assert.equal(added.json.status.online, true, `stub engine should be online: ${added.text.slice(0, 300)}`);
+    assert.ok(added.json.status.models.some((m) => m.id === STUB_MODEL), `models should list ${STUB_MODEL}`);
+    assert.equal(engine.status.online, true);
+
+    const state = await get(srv.base, "/api/state");
+    assert.equal(state.json.meta.mode, "live");
+    const card = state.json.engines.find((e) => e.id === engine.id);
+    assert.ok(card, "registered engine should appear in state");
+    assert.equal(card.status.online, true);
+
+    const created = await post(srv.base, "/api/pipelines", {
+      name: "Live stub question",
+      inputs: [{ key: "question", label: "Question", type: "text", required: true }],
+      steps: [
+        { id: "answer", type: "llm", prompt: "Answer briefly: {{inputs.question}}", temperature: 0.2, maxTokens: 64 },
+        { id: "result", type: "output", value: "{{prev.text}}" },
+      ],
+    });
+    assert.equal(created.status, 201, created.text);
+    const pipeline = created.json.pipeline;
+
+    chatRequests.length = 0;
+    const question = "Does the stub answer through the real HTTP path?";
+    const started = await post(srv.base, "/api/runs", { pipelineId: pipeline.id, inputs: { question } });
+    assert.equal(started.status, 202, started.text);
+    assert.equal(started.json.run.status, "queued");
+    const run = await pollRun(srv.base, started.json.run.id, { timeout: 10000 });
+    assert.equal(run.status, "succeeded", `live run failed: ${run.error}`);
+    assert.equal(run.error, null);
+    assert.deepEqual(run.steps.map((s) => s.status), ["done", "done"]);
+    assert.equal(run.steps[0].type, "llm");
+    assert.equal(run.steps[0].engine, "ollama", "the llm step should report the engine kind it used");
+    assert.equal(run.steps[0].model, STUB_MODEL, "the model should come from the engine's listed models");
+    assert.equal(run.output.kind, "text");
+    assert.equal(run.output.text, stubReply, "output should be the stub's reply, not demo text");
+    assert.ok(!/\bdemo\b/i.test(run.output.text), "live output must not fall back to the demo voice");
+    assert.equal(run.steps[1].output.text, stubReply);
+
+    assert.equal(chatRequests.length, 1, "exactly one chat request should have reached the stub");
+    const sent = chatRequests[0];
+    assert.equal(sent.model, STUB_MODEL);
+    assert.equal(sent.stream, false);
+    assert.ok(Array.isArray(sent.messages) && sent.messages.length >= 1);
+    const user = sent.messages[sent.messages.length - 1];
+    assert.equal(user.role, "user");
+    assert.equal(user.content, `Answer briefly: ${question}`, "template variables should be rendered before the engine call");
+    assert.equal(sent.options.temperature, 0.2);
+    assert.equal(sent.options.num_predict, 64);
+
+    // A changed upstream reply is picked up per run (nothing is cached from the first call).
+    stubReply = `${REPLY_MARKER}-second: a fresh answer.`;
+    const again = await post(srv.base, "/api/runs", { pipelineId: pipeline.id, inputs: { question: "And once more?" } });
+    assert.equal(again.status, 202, again.text);
+    const second = await pollRun(srv.base, again.json.run.id, { timeout: 10000 });
+    assert.equal(second.status, "succeeded", `second live run failed: ${second.error}`);
+    assert.equal(second.output.text, stubReply);
+  });
+
+  test("an engine whose server goes away reports offline on refresh and fails runs cleanly", async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const engines = (await get(srv.base, "/api/engines")).json.engines;
+    const engine = engines.find((e) => e.name === "Stub Ollama");
+    assert.ok(engine, "the stub engine from the previous test should still be registered");
+
+    await stopStub();
+    const refreshed = await post(srv.base, `/api/engines/${engine.id}/refresh`, {});
+    assert.equal(refreshed.status, 200, refreshed.text);
+    assert.equal(refreshed.json.status.online, false, "a stopped engine must refresh to offline");
+    assert.ok(typeof refreshed.json.status.error === "string" && refreshed.json.status.error.length > 0, "offline status should carry an error message");
+    assert.ok(!refreshed.text.includes("ECONNREFUSED"), "internal socket error codes should not leak into the API status");
+
+    const listed = await get(srv.base, "/api/engines");
+    const after = listed.json.engines.find((e) => e.id === engine.id);
+    assert.equal(after.status.online, false, "GET /api/engines should keep the offline status");
+
+    const pipelines = (await get(srv.base, "/api/pipelines")).json.pipelines;
+    const live = pipelines.find((p) => p.name === "Live stub question");
+    assert.ok(live, "the live pipeline should still exist");
+    const started = await post(srv.base, "/api/runs", { pipelineId: live.id, inputs: { question: "Anyone home?" } });
+    assert.equal(started.status, 202, started.text);
+    const run = await pollRun(srv.base, started.json.run.id, { timeout: 15000 });
+    assert.equal(run.status, "failed", "a run with no reachable engine must fail, never fall back to demo");
+    assert.equal(run.steps[0].status, "failed");
+    assert.equal(run.steps[1].status, "skipped");
+    assert.ok(typeof run.error === "string" && run.error.length > 0 && run.error.length <= 400, "failed run should carry a short error message");
+    assert.ok(!/\n\s+at\s/.test(run.error), "run error must not contain a stack trace");
+    assert.ok(!/ECONNREFUSED|EADDRNOTAVAIL|node:internal|fetch failed/i.test(run.error), `run error should be a readable message, not a raw socket error: ${run.error}`);
+    assert.match(run.error, /Stub Ollama|model/i, "run error should name the engine or the missing model");
   });
 });
