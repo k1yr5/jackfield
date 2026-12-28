@@ -996,7 +996,8 @@ function createRunner(options = {}) {
           artifactId: saved.id,
           mime: saved.mime || mime,
           name: saved.name || name,
-          text: text.slice(0, 2000),
+          // Keep the spoken text for display (first 2000 UTF-16 units, never splitting a surrogate pair).
+          text: capText(text, 2000, ""),
         },
       };
     }

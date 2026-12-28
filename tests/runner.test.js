@@ -546,6 +546,32 @@ test("tts keeps spoken text capped at 2000 chars for display and fails on empty 
   assert.equal(empty.steps[0].error, "Nothing to read aloud.");
 });
 
+test("tts display text of exactly 2000 units drops a trailing high surrogate instead of splitting the pair", async () => {
+  const demoAdapter = makeDemoAdapter();
+  // 1999 plain chars, then an emoji whose high surrogate lands on unit 2000.
+  const spoken = "a".repeat(1999) + "\u{1F600}" + "tail";
+  const store = createFakeStore({
+    engines: [],
+    pipelines: [pipeline("pip_tts_emoji", [{ id: "voice", type: "tts", title: "Say", text: "{{inputs.long}}" }])],
+  });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry(),
+    demo: demoAdapter,
+    emit: () => {},
+  });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_tts_emoji", inputs: { long: spoken } }).id);
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.equal(demoAdapter.calls.speak.length, 1);
+  assert.equal(demoAdapter.calls.speak[0].text, spoken, "the full spoken text reaches the engine");
+  const shown = run.steps[0].output.text;
+  assert.equal(shown, "a".repeat(1999));
+  assert.ok(shown.length <= 2000);
+  assert.ok(!/[\uD800-\uDFFF]/.test(shown), "display text must not end in a lone surrogate");
+  assert.deepEqual(JSON.parse(JSON.stringify(run)).steps[0].output.text, shown);
+});
+
 test("image creates an artifact with width/height and output passes it through", async () => {
   const demoAdapter = makeDemoAdapter();
   const store = createFakeStore({
