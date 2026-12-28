@@ -1217,6 +1217,161 @@ test("demo stt reads an uploaded audio artifact and transcribes with the demo mo
   assert.deepEqual(run.output, { kind: "text", text: run.steps[0].output.text });
 });
 
+test("engine text output and model names are capped before being stored or chained", async () => {
+  const longModel = "m".repeat(120);
+  const llmAdapter = makeAdapter({ chat: () => ({ text: "x".repeat(150000), model: longModel }) });
+  const sttAdapter = makeAdapter({ transcribe: () => ({ text: "y".repeat(100001), model: "  " + longModel + "  " }) });
+  const store = createFakeStore({
+    engines: [
+      engine("eng_llm", "ollama", { config: { defaultModel: "llama3" } }),
+      engine("eng_stt", "stt", { config: { defaultModel: "whisper" } }),
+    ],
+    pipelines: [
+      pipeline("pip_long_llm", [
+        { id: "ask", type: "llm", title: "Ask", prompt: "hi" },
+        { id: "out", type: "output", title: "Out", value: "{{prev}}" },
+      ]),
+      pipeline("pip_long_stt", [
+        { id: "hear", type: "stt", title: "Hear", audio: "{{inputs.memo}}" },
+        { id: "out", type: "output", title: "Out", value: "{{prev}}" },
+      ]),
+    ],
+  });
+  const artifacts = createFakeArtifacts({ art_audio: { buffer: Buffer.from("RIFF"), mime: "audio/wav", name: "memo.wav" } });
+  const runner = createRunner({
+    store,
+    artifacts,
+    registry: createFakeRegistry({ adapters: { ollama: llmAdapter, stt: sttAdapter } }),
+    demo: false,
+    emit: () => {},
+  });
+
+  const cappedModel = "m".repeat(80);
+  const llm = await waitFor(store, runner.startRun({ pipelineId: "pip_long_llm", inputs: {} }).id);
+  assert.equal(llm.status, "succeeded", llm.error || "");
+  assert.equal(llmAdapter.calls[0].model, "llama3", "the request still uses the resolved model");
+  assert.equal(llm.steps[0].output.text, "x".repeat(99999) + "…");
+  assert.equal(llm.steps[0].output.text.length, 100000);
+  assert.equal(llm.steps[0].model, cappedModel);
+  assert.equal(llm.steps[0].output.model, cappedModel);
+  assert.equal(llm.steps[1].output.text.length, 100000);
+  assert.equal(llm.output.text, llm.steps[0].output.text);
+
+  const stt = await waitFor(store, runner.startRun({ pipelineId: "pip_long_stt", inputs: { memo: "art_audio" } }).id);
+  assert.equal(stt.status, "succeeded", stt.error || "");
+  assert.equal(stt.steps[0].output.text, "y".repeat(99999) + "…");
+  assert.equal(stt.steps[0].output.text.length, 100000);
+  assert.equal(stt.steps[0].model, cappedModel);
+  assert.equal(stt.output.text.length, 100000);
+});
+
+test("template and output steps cap rendered text at 100,000 characters", async () => {
+  const store = createFakeStore({
+    pipelines: [
+      pipeline("pip_amp", [
+        { id: "loud", type: "template", title: "Loud", template: "{{inputs.big}}{{inputs.big}}" },
+        { id: "out", type: "output", title: "Out", value: "{{prev}}{{prev}}" },
+      ]),
+    ],
+  });
+  const runner = createRunner({ store, artifacts: createFakeArtifacts(), registry: createFakeRegistry(), demo: false, emit: () => {} });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_amp", inputs: { big: "z".repeat(60000) } }).id);
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.equal(run.steps[0].output.text, "z".repeat(99999) + "…");
+  assert.equal(run.steps[0].output.text.length, 100000);
+  assert.equal(run.steps[1].output.text.length, 100000);
+  assert.ok(run.steps[1].output.text.endsWith("…"));
+  assert.equal(run.output.text.length, 100000);
+});
+
+test("image steps clamp dimensions, steps, seeds and engine-returned numbers", async () => {
+  const demoAdapter = makeDemoAdapter({
+    async generate(args) {
+      this.calls.generate.push(args);
+      if (args.prompt === "wild") {
+        return { image: Buffer.from("<svg/>"), mime: "image/svg+xml", width: 999999, height: "nope", seed: -25, model: "  " + "g".repeat(100) };
+      }
+      return { image: Buffer.from("<svg/>"), mime: "image/svg+xml" };
+    },
+  });
+  const store = createFakeStore({
+    pipelines: [
+      pipeline("pip_clamp", [
+        { id: "poster", type: "image", title: "Wild", prompt: "wild", width: 10, height: 99999, steps: 500, seed: 5000000000 },
+      ]),
+      pipeline("pip_plain", [{ id: "art", type: "image", title: "Calm", prompt: "calm", seed: -7 }]),
+    ],
+  });
+  const artifacts = createFakeArtifacts();
+  const runner = createRunner({ store, artifacts, registry: createFakeRegistry(), demo: demoAdapter, emit: () => {} });
+
+  const wild = await waitFor(store, runner.startRun({ pipelineId: "pip_clamp", inputs: {} }).id);
+  assert.equal(wild.status, "succeeded", wild.error || "");
+  const first = demoAdapter.calls.generate[0];
+  assert.equal(first.width, 64);
+  assert.equal(first.height, 4096);
+  assert.equal(first.steps, 150);
+  assert.equal(first.seed, 2147483647);
+  assert.equal(artifacts.saves[0].width, 4096);
+  assert.equal(artifacts.saves[0].height, 4096);
+  assert.equal(wild.steps[0].model, "g".repeat(80));
+  assert.deepEqual(wild.steps[0].output, {
+    kind: "image",
+    artifactId: artifacts.saves[0].id,
+    mime: "image/svg+xml",
+    name: "poster.svg",
+    width: 4096,
+    height: 4096,
+    seed: 0,
+  });
+  assert.deepEqual(wild.output, { kind: "image", artifactId: artifacts.saves[0].id, mime: "image/svg+xml", name: "poster.svg" });
+
+  const plain = await waitFor(store, runner.startRun({ pipelineId: "pip_plain", inputs: {} }).id);
+  assert.equal(plain.status, "succeeded", plain.error || "");
+  const second = demoAdapter.calls.generate[1];
+  assert.equal(second.width, 768);
+  assert.equal(second.height, 512);
+  assert.equal(second.steps, 20);
+  assert.equal(second.seed, 0, "a negative seed other than -1 is clamped into range");
+  assert.equal(artifacts.saves[1].width, 768);
+  assert.equal(artifacts.saves[1].height, 512);
+  assert.equal(plain.steps[0].output.seed, second.seed);
+  assert.equal(plain.steps[0].output.width, 768);
+  assert.equal(plain.steps[0].output.height, 512);
+  assert.equal(plain.output.kind, "image");
+});
+
+test("model resolution caps explicit, configured and listed model ids at 80 characters", async () => {
+  const longId = "L".repeat(100);
+  const cappedId = "L".repeat(80);
+  const runWith = async ({ stepModel, config, models }) => {
+    const adapter = makeAdapter({ chat: (args) => ({ text: "ok", model: args.model }) });
+    const registry = createFakeRegistry({ adapters: { ollama: adapter }, models: { ollama: models || [] } });
+    const store = createFakeStore({
+      engines: [engine("eng_llm", "ollama", { config })],
+      pipelines: [pipeline("pip_cap", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi", model: stepModel }])],
+    });
+    const runner = createRunner({ store, artifacts: createFakeArtifacts(), registry, demo: false, emit: () => {} });
+    const run = await waitFor(store, runner.startRun({ pipelineId: "pip_cap", inputs: {} }).id);
+    return { run, adapter };
+  };
+
+  const explicit = await runWith({ stepModel: longId, config: {}, models: [] });
+  assert.equal(explicit.run.status, "succeeded", explicit.run.error || "");
+  assert.equal(explicit.adapter.calls[0].model, cappedId);
+  assert.equal(explicit.run.steps[0].model, cappedId);
+
+  const configured = await runWith({ stepModel: "", config: { defaultModel: longId }, models: [] });
+  assert.equal(configured.run.status, "succeeded", configured.run.error || "");
+  assert.equal(configured.adapter.calls[0].model, cappedId);
+  assert.equal(configured.run.steps[0].model, cappedId);
+
+  const listed = await runWith({ stepModel: "auto", config: {}, models: [longId] });
+  assert.equal(listed.run.status, "succeeded", listed.run.error || "");
+  assert.equal(listed.adapter.calls[0].model, cappedId);
+  assert.equal(listed.run.steps[0].model, cappedId);
+});
+
 test("real store, artifacts, registry and starters: every starter runs to completion in demo mode", async (t) => {
   let createStore;
   try {

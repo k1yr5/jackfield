@@ -3584,6 +3584,14 @@ const crypto = require("node:crypto");
 const { render, isSingleRef } = require("./template.js");
 
 const MAX_ERROR = 400;
+// Engine text (and rendered template/output text) is capped before it enters a step record, so a
+// hostile or broken engine cannot inflate runs, SSE frames and SQLite (docs/THREAT-MODEL.md §4.8).
+const MAX_TEXT = 100000;
+// Engine-returned model names use the same 80-character ceiling as pipeline validation.
+const MAX_MODEL = 80;
+const DIM_RANGE = [64, 4096];
+const STEPS_RANGE = [1, 150];
+const SEED_MAX = 2147483647;
 const STEP_TYPES = ["llm", "stt", "tts", "image", "template", "output"];
 const ENGINE_STEPS = new Set(["llm", "stt", "tts", "image"]);
 const CAPABILITY_METHOD = { llm: "chat", stt: "transcribe", tts: "speak", image: "generate" };
@@ -3679,6 +3687,40 @@ function kindForMime(mime) {
   return null;
 }
 
+// Truncates to at most `max` UTF-16 units, appending a marker when text is cut. Never splits a
+// surrogate pair: a high surrogate at the cut boundary is dropped instead.
+function capText(value, max, marker = "…") {
+  if (value.length <= max) return value;
+  let cut = max - marker.length;
+  if (cut < 0) cut = 0;
+  if (cut > 0) {
+    const last = value.charCodeAt(cut - 1);
+    if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  }
+  return value.slice(0, cut) + marker;
+}
+
+// Trimmed model name of at most MAX_MODEL characters (empty string when unusable).
+function capModel(value) {
+  if (typeof value !== "string") return "";
+  return capText(value.trim(), MAX_MODEL, "");
+}
+
+// Integer coercion for engine-returned or loosely typed numeric step fields.
+function toInt(value, fallback) {
+  let n;
+  if (typeof value === "number") n = value;
+  else if (typeof value === "string" && value.trim() !== "") n = Number(value);
+  else return fallback;
+  if (!Number.isFinite(n)) return fallback;
+  return Math.trunc(n);
+}
+
+function clampInt(value, range, fallback) {
+  const n = toInt(value, fallback);
+  return Math.min(range[1], Math.max(range[0], n));
+}
+
 function modelCandidates(value) {
   let list = value;
   if (list && !Array.isArray(list) && typeof list === "object") {
@@ -3688,8 +3730,8 @@ function modelCandidates(value) {
   if (!Array.isArray(list)) return [];
   const ids = [];
   for (const item of list) {
-    if (typeof item === "string" && item.trim()) ids.push(item.trim());
-    else if (item && typeof item === "object" && typeof item.id === "string" && item.id.trim()) ids.push(item.id.trim());
+    if (typeof item === "string" && item.trim()) ids.push(capModel(item));
+    else if (item && typeof item === "object" && typeof item.id === "string" && item.id.trim()) ids.push(capModel(item.id));
   }
   return ids;
 }
@@ -4140,11 +4182,11 @@ function createRunner(options = {}) {
   async function resolveModel({ step, engine, capability, adapter, demoOn }) {
     const rawExplicit = typeof step.model === "string" ? step.model.trim() : step.model;
     if (rawExplicit !== undefined && rawExplicit !== null) {
-      const explicit = String(rawExplicit).trim();
+      const explicit = capModel(String(rawExplicit).trim());
       if (explicit && explicit.toLowerCase() !== "auto") return explicit;
     }
     const config = engine && engine.config && typeof engine.config === "object" ? engine.config : {};
-    const configured = typeof config.defaultModel === "string" ? config.defaultModel.trim() : "";
+    const configured = typeof config.defaultModel === "string" ? capModel(config.defaultModel) : "";
     if (configured && configured.toLowerCase() !== "auto") return configured;
 
     const demoPick = demoOn || (engine && engine.kind === "demo");
@@ -4217,7 +4259,7 @@ function createRunner(options = {}) {
       }
     }
 
-    if (demoPick && DEMO_MODELS[capability]) return DEMO_MODELS[capability];
+    if (demoPick && DEMO_MODELS[capability]) return capModel(DEMO_MODELS[capability]);
     const label = engine && engine.name ? engine.name : engineLabel(engine);
     let message = `No model is available for engine "${label}". Set a default model or choose one in the step.`;
     if (lookupError) message += ` (${lookupError})`;
@@ -4382,7 +4424,7 @@ function createRunner(options = {}) {
     let step = state.run.steps[index];
     step.engine = label;
 
-    let model = selection.model || "";
+    let model = capModel(selection.model || "");
     if (!model) model = await resolveModel({ step: def, engine, capability, adapter, demoOn });
     if (state.cancelled) return { cancelled: true };
     if (!model) {
@@ -4403,8 +4445,8 @@ function createRunner(options = {}) {
       });
       if (state.cancelled) return { cancelled: true };
       if (!result || typeof result !== "object") throw new Error("The engine returned an invalid response.");
-      const text = result.text === null || result.text === undefined ? "" : String(result.text);
-      const usedModel = typeof result.model === "string" && result.model.trim() ? result.model.trim() : model;
+      const text = capText(result.text === null || result.text === undefined ? "" : String(result.text), MAX_TEXT);
+      const usedModel = capModel(result.model) || model;
       state.run.steps[index].model = usedModel;
       return { output: { text, model: usedModel } };
     }
@@ -4433,8 +4475,8 @@ function createRunner(options = {}) {
       });
       if (state.cancelled) return { cancelled: true };
       if (!result || typeof result !== "object") throw new Error("The engine returned an invalid response.");
-      const text = result.text === null || result.text === undefined ? "" : String(result.text);
-      const usedModel = typeof result.model === "string" && result.model.trim() ? result.model.trim() : model;
+      const text = capText(result.text === null || result.text === undefined ? "" : String(result.text), MAX_TEXT);
+      const usedModel = capModel(result.model) || model;
       state.run.steps[index].model = usedModel;
       return { output: { text, model: usedModel } };
     }
@@ -4450,7 +4492,7 @@ function createRunner(options = {}) {
       const saved = await artifacts.saveBuffer({ buffer: result.audio, mime, kind: "audio", name, runId: state.run.id, stepId: def.id });
       if (state.cancelled) return { cancelled: true };
       if (!saved || typeof saved !== "object" || !saved.id) throw new Error("The audio artifact could not be saved.");
-      const usedModel = typeof result.model === "string" && result.model.trim() ? result.model.trim() : model;
+      const usedModel = capModel(result.model) || model;
       state.run.steps[index].model = usedModel;
       return {
         output: {
@@ -4467,18 +4509,19 @@ function createRunner(options = {}) {
     const prompt = render(def.prompt || "{{prev}}", ctx);
     if (!prompt || !prompt.trim()) throw new Error("Nothing to draw.");
     const negative = render(def.negative || "", ctx);
-    const width = def.width ?? 768;
-    const height = def.height ?? 512;
-    const stepsCount = def.steps ?? 20;
-    const seed = (def.seed ?? -1) === -1 ? Math.floor(Math.random() * 2147483648) : def.seed;
+    const width = clampInt(def.width, DIM_RANGE, 768);
+    const height = clampInt(def.height, DIM_RANGE, 512);
+    const stepsCount = clampInt(def.steps, STEPS_RANGE, 20);
+    const rawSeed = toInt(def.seed, -1);
+    const seed = rawSeed === -1 ? Math.floor(Math.random() * 2147483648) : Math.min(SEED_MAX, Math.max(0, rawSeed));
     const workflowJson = def.workflowJson || (engine.config && engine.config.workflowJson) || "";
     const result = await adapter.generate({ engine, model, prompt, negative, width, height, steps: stepsCount, seed, workflowJson });
     if (state.cancelled) return { cancelled: true };
     if (!result || typeof result !== "object" || !result.image) throw new Error("The engine returned no image.");
     const mime = normalizeMime(result.mime, "image/png");
-    const outWidth = result.width ?? width;
-    const outHeight = result.height ?? height;
-    const outSeed = result.seed ?? seed;
+    const outWidth = clampInt(result.width, DIM_RANGE, width);
+    const outHeight = clampInt(result.height, DIM_RANGE, height);
+    const outSeed = clampInt(result.seed, [0, SEED_MAX], seed);
     const name = `${def.id}${extForMime(mime)}`;
     const saved = await artifacts.saveBuffer({
       buffer: result.image,
@@ -4492,7 +4535,8 @@ function createRunner(options = {}) {
     });
     if (state.cancelled) return { cancelled: true };
     if (!saved || typeof saved !== "object" || !saved.id) throw new Error("The image artifact could not be saved.");
-    if (typeof result.model === "string" && result.model.trim()) state.run.steps[index].model = result.model.trim();
+    const usedModel = capModel(result.model);
+    if (usedModel) state.run.steps[index].model = usedModel;
     return {
       output: {
         kind: "image",
@@ -4509,11 +4553,11 @@ function createRunner(options = {}) {
   async function runStep(state, def, index, ctx) {
     const type = def.type;
     if (type === "template") {
-      return { output: { text: render(def.template, ctx) } };
+      return { output: { text: capText(render(def.template, ctx), MAX_TEXT) } };
     }
     if (type === "output") {
       const template = def.value || "{{prev}}";
-      const value = render(template, ctx);
+      const value = capText(render(template, ctx), MAX_TEXT);
       const ref = isSingleRef(template);
       if (ref) {
         const prevOutput = index > 0 && state.stepDefs[index - 1] ? state.stepOutputs[state.stepDefs[index - 1].id] : undefined;
