@@ -615,6 +615,12 @@ jobs:
             test -d /data && test "$(stat -c "%U %a" /data)" = "node 700"
           '
 
+          # Every file copied into /app is byte-identical to the build context: the image ships
+          # the current single-file bundle, not a stale copy from an earlier build or layer.
+          for f in jackfield.js package.json LICENSE README.md; do
+            docker run --rm --network none --entrypoint cat jackfield:ci "/app/$f" | cmp - "$f"
+          done
+
           test "$(docker image inspect --format '{{.Config.User}}' jackfield:ci)" = "node"
           docker image inspect --format '{{json .Config.Volumes}}' jackfield:ci | grep -q '"/data"'
           docker image inspect --format '{{json .Config.ExposedPorts}}' jackfield:ci | grep -q '"4340/tcp"'
@@ -700,6 +706,20 @@ jobs:
             exit 1
           fi
           echo "container: 401 without token, banner URL and shown-once notice present, healthcheck healthy"
+
+          # Exercise the image's own HEALTHCHECK probe command (the exact node -e script baked
+          # into the image). The 401 path passes without a token, the authenticated path passes
+          # with the logged token, and a wrong token must fail instead of counting a 401 as up.
+          hc_test="$(docker inspect --format '{{json .Config.Healthcheck.Test}}' "$name")"
+          printf '%s' "$hc_test" | jq -e '.[0] == "CMD" and .[1] == "node" and .[2] == "-e" and (.[3] | length > 0)' >/dev/null
+          hc_js="$(printf '%s' "$hc_test" | jq -r '.[3]')"
+          docker exec "$name" node -e "$hc_js"
+          docker exec -e JACKFIELD_TOKEN="$token" "$name" node -e "$hc_js"
+          if docker exec -e JACKFIELD_TOKEN="wrong-$token" "$name" node -e "$hc_js"; then
+            echo "::error::HEALTHCHECK probe passed with a wrong token; a 401 must not count as up when a token is configured"
+            exit 1
+          fi
+          echo "container: healthcheck probe branches verified (no token accepts 401, valid token requires 200 ok, wrong token fails)"
           docker rm --force "$name" >/dev/null
 
       - name: Run with JACKFIELD_TOKEN
