@@ -1303,3 +1303,101 @@ test("multi-connection: live handles see each other's writes and only one handle
   const engine = first.addEngine({ kind: "demo", name: "Shared" });
   assert.deepEqual(second.getEngine(engine.id), engine);
 });
+
+// ---------------------------------------------------------------------------
+// atomic read-modify-write updates
+
+const CHILD_LOCK_HOLDER = `"use strict";
+const fs = require("node:fs");
+const { createStore } = require(STORE_MODULE);
+const [mode, dbPath, rowId, marker, holdMs, stamp] = process.argv.slice(2);
+const store = createStore({ dbPath });
+const db = store._db;
+db.exec("BEGIN IMMEDIATE");
+fs.writeFileSync(marker, "locked");
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(holdMs));
+if (mode === "run") {
+  db.prepare("UPDATE runs SET output = ?, ended_at = ? WHERE id = ?").run(JSON.stringify({ kind: "text", text: "from the other process" }), stamp, rowId);
+} else {
+  db.prepare("UPDATE pipelines SET description = ?, updated_at = ? WHERE id = ?").run("written by the other process", stamp, rowId);
+}
+db.exec("COMMIT");
+store.close();
+`;
+
+function startLockHolder(t, dir, dbPath, { mode, rowId, stamp, holdMs = 400 }) {
+  const { spawn } = require("node:child_process");
+  const script = path.join(dir, "lock-holder.js");
+  const source = CHILD_LOCK_HOLDER.replace("STORE_MODULE", JSON.stringify(path.join(__dirname, "..", "src", "store.js")));
+  fs.writeFileSync(script, source);
+  const marker = path.join(dir, "locked-" + mode + "-" + Date.now() + "-" + Math.random().toString(16).slice(2));
+  const child = spawn(process.execPath, [script, mode, dbPath, rowId, marker, String(holdMs), stamp], { stdio: "ignore" });
+  t.after(() => {
+    try {
+      child.kill();
+    } catch {
+      // already exited
+    }
+  });
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(marker)) {
+    if (Date.now() > deadline) throw new Error("lock holder did not start in time");
+    sleepSync(10);
+  }
+  return child;
+}
+
+test("updates: a patch that cannot be serialized rolls back cleanly and leaves no open transaction", (t) => {
+  const { store, open } = tempStore(t);
+  const other = open();
+  const engine = store.addEngine({ kind: "demo", name: "Eng", config: { a: 1 } });
+  const pipeline = store.addPipeline({ name: "Pipe", description: "before", steps: [{ id: "out", type: "output" }] });
+  const run = store.addRun({ pipelineId: pipeline.id, pipelineName: "Pipe", status: "queued", inputs: { q: "hi" } });
+  const cyclic = {};
+  cyclic.self = cyclic;
+
+  assert.throws(() => store.updateEngine(engine.id, { name: "Changed", config: cyclic }), TypeError);
+  assert.throws(() => store.updatePipeline(pipeline.id, { name: "Changed", steps: [cyclic] }), TypeError);
+  assert.throws(() => store.updateRun(run.id, { status: "succeeded", output: cyclic }), TypeError);
+  assert.equal(store._db.isTransaction, false, "failed updates must not leave a transaction open");
+  assert.deepEqual(store.getEngine(engine.id), engine);
+  assert.deepEqual(store.getPipeline(pipeline.id), pipeline);
+  assert.deepEqual(store.getRun(run.id), run);
+
+  // the write lock was released: another connection can write at once, and the same handle still works
+  other.updateRun(run.id, { status: "running" });
+  assert.equal(store.updateRun(run.id, { durationMs: 12 }).status, "running");
+  assert.deepEqual(store.updateEngine(engine.id, { name: "After" }).config, { a: 1 });
+  assert.equal(store.updatePipeline(pipeline.id, { name: "After" }).description, "before");
+  assert.equal(store._db.isTransaction, false);
+
+  // missing rows: still null, never a transaction left behind
+  assert.equal(store.updateEngine("eng_missing", { config: cyclic }), null);
+  assert.equal(store.updatePipeline("pip_missing", { steps: [cyclic] }), null);
+  assert.equal(store.updateRun("run_missing", { output: cyclic }), null);
+  assert.equal(store._db.isTransaction, false);
+});
+
+test("multi-process: updateRun and updatePipeline wait for a writer lock and merge onto its committed rows", (t) => {
+  const { store, dir, dbPath } = tempStore(t);
+  const pipeline = store.addPipeline({ name: "Pipe", description: "before", steps: [{ id: "out", type: "output" }] });
+  const run = store.addRun({ pipelineId: pipeline.id, pipelineName: "Pipe", status: "queued", inputs: { q: "hi" } });
+
+  // Another process holds the write lock, sets runs.output + ended_at, and commits after ~400 ms.
+  const lock = startLockHolder(t, dir, dbPath, { mode: "run", rowId: run.id, stamp: "2026-01-01T00:00:05.000Z" });
+  // This call blocks on BEGIN IMMEDIATE until the other process commits, then reads the fresh row.
+  const merged = store.updateRun(run.id, { status: "succeeded" });
+  assert.equal(merged.status, "succeeded", "own field applied");
+  assert.deepEqual(merged.output, { kind: "text", text: "from the other process" }, "other process output preserved");
+  assert.equal(merged.endedAt, "2026-01-01T00:00:05.000Z", "other process endedAt preserved");
+  assert.deepEqual(merged.inputs, { q: "hi" });
+
+  // Same for pipelines: the other process's description survives and updatedAt is advanced past its stamp.
+  const stamp = "2099-01-01T00:00:00.000Z";
+  startLockHolder(t, dir, dbPath, { mode: "pipeline", rowId: pipeline.id, stamp });
+  const updated = store.updatePipeline(pipeline.id, { name: "Renamed" });
+  assert.equal(updated.name, "Renamed");
+  assert.equal(updated.description, "written by the other process");
+  assert.equal(updated.updatedAt, "2099-01-01T00:00:00.001Z", "updatedAt moves strictly past the newest stamp in the table");
+  assert.deepEqual(updated.steps, [{ id: "out", type: "output" }]);
+});

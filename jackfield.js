@@ -7479,6 +7479,38 @@ function createStore({ dbPath = ":memory:" } = {}) {
     }
   }
 
+  // Read-modify-write updates run inside one immediate write transaction: another process
+  // sharing the database file (e.g. a CLI command next to a running server) cannot commit
+  // between our SELECT and UPDATE, so its changes are merged instead of silently overwritten.
+  // When the connection already holds a transaction (callers that manage one through _db),
+  // the update simply joins it.
+  function writeTransaction(fn) {
+    if (db.isTransaction) return fn();
+    db.exec("BEGIN IMMEDIATE");
+    let result;
+    try {
+      result = fn();
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // transaction already closed
+      }
+      throw err;
+    }
+    try {
+      db.exec("COMMIT");
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // transaction already closed
+      }
+      throw err;
+    }
+    return result;
+  }
+
   const store = {
     // ---------- engines ----------
     listEngines() {
@@ -7508,22 +7540,24 @@ function createStore({ dbPath = ":memory:" } = {}) {
       return store.getEngine(eid);
     },
     updateEngine(id, patch = {}) {
-      const existing = store.getEngine(id);
-      if (!existing) return null;
-      const next = {
-        name: patch.name !== undefined ? String(patch.name) : existing.name,
-        url: patch.url !== undefined ? String(patch.url) : existing.url,
-        enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : existing.enabled,
-        config: patch.config !== undefined ? (isRecord(patch.config) ? patch.config : {}) : existing.config,
-      };
-      db.prepare("UPDATE engines SET name = ?, url = ?, enabled = ?, config = ? WHERE id = ?").run(
-        next.name,
-        next.url,
-        next.enabled ? 1 : 0,
-        toJson(next.config),
-        String(id)
-      );
-      return store.getEngine(id);
+      return writeTransaction(() => {
+        const existing = store.getEngine(id);
+        if (!existing) return null;
+        const next = {
+          name: patch.name !== undefined ? String(patch.name) : existing.name,
+          url: patch.url !== undefined ? String(patch.url) : existing.url,
+          enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : existing.enabled,
+          config: patch.config !== undefined ? (isRecord(patch.config) ? patch.config : {}) : existing.config,
+        };
+        db.prepare("UPDATE engines SET name = ?, url = ?, enabled = ?, config = ? WHERE id = ?").run(
+          next.name,
+          next.url,
+          next.enabled ? 1 : 0,
+          toJson(next.config),
+          String(id)
+        );
+        return store.getEngine(id);
+      });
     },
     deleteEngine(id) {
       const res = db.prepare("DELETE FROM engines WHERE id = ?").run(String(id));
@@ -7559,32 +7593,35 @@ function createStore({ dbPath = ":memory:" } = {}) {
       return store.getPipeline(pid);
     },
     updatePipeline(id, patch = {}) {
-      const existing = store.getPipeline(id);
-      if (!existing) return null;
-      const next = {
-        name: patch.name !== undefined ? String(patch.name) : existing.name,
-        description: patch.description !== undefined ? String(patch.description) : existing.description,
-        builtin: patch.builtin !== undefined ? Boolean(patch.builtin) : existing.builtin,
-        inputs: patch.inputs !== undefined ? (Array.isArray(patch.inputs) ? patch.inputs : []) : existing.inputs,
-        steps: patch.steps !== undefined ? (Array.isArray(patch.steps) ? patch.steps : []) : existing.steps,
-      };
-      // updatedAt must move strictly forward — even when add + update land in the same
-      // millisecond, or a sibling pipeline was touched in that same millisecond — so change
-      // detection and "most recently updated first" ordering stay reliable.
-      const latest = db.prepare("SELECT MAX(updated_at) AS ts FROM pipelines").get();
-      const latestMs = latest && latest.ts ? Date.parse(latest.ts) : NaN;
-      let ts = nowIso();
-      if (Number.isFinite(latestMs) && Date.parse(ts) <= latestMs) ts = new Date(latestMs + 1).toISOString();
-      db.prepare("UPDATE pipelines SET name = ?, description = ?, builtin = ?, inputs = ?, steps = ?, updated_at = ? WHERE id = ?").run(
-        next.name,
-        next.description,
-        next.builtin ? 1 : 0,
-        toJson(next.inputs),
-        toJson(next.steps),
-        ts,
-        String(id)
-      );
-      return store.getPipeline(id);
+      return writeTransaction(() => {
+        const existing = store.getPipeline(id);
+        if (!existing) return null;
+        const next = {
+          name: patch.name !== undefined ? String(patch.name) : existing.name,
+          description: patch.description !== undefined ? String(patch.description) : existing.description,
+          builtin: patch.builtin !== undefined ? Boolean(patch.builtin) : existing.builtin,
+          inputs: patch.inputs !== undefined ? (Array.isArray(patch.inputs) ? patch.inputs : []) : existing.inputs,
+          steps: patch.steps !== undefined ? (Array.isArray(patch.steps) ? patch.steps : []) : existing.steps,
+        };
+        // updatedAt must move strictly forward — even when add + update land in the same
+        // millisecond, or a sibling pipeline was touched in that same millisecond — so change
+        // detection and "most recently updated first" ordering stay reliable. The maximum is
+        // read inside the write transaction, so two processes can never pick the same stamp.
+        const latest = db.prepare("SELECT MAX(updated_at) AS ts FROM pipelines").get();
+        const latestMs = latest && latest.ts ? Date.parse(latest.ts) : NaN;
+        let ts = nowIso();
+        if (Number.isFinite(latestMs) && Date.parse(ts) <= latestMs) ts = new Date(latestMs + 1).toISOString();
+        db.prepare("UPDATE pipelines SET name = ?, description = ?, builtin = ?, inputs = ?, steps = ?, updated_at = ? WHERE id = ?").run(
+          next.name,
+          next.description,
+          next.builtin ? 1 : 0,
+          toJson(next.inputs),
+          toJson(next.steps),
+          ts,
+          String(id)
+        );
+        return store.getPipeline(id);
+      });
     },
     deletePipeline(id) {
       const res = db.prepare("DELETE FROM pipelines WHERE id = ?").run(String(id));
@@ -7658,33 +7695,35 @@ function createStore({ dbPath = ":memory:" } = {}) {
       return store.getRun(id);
     },
     updateRun(id, patch = {}) {
-      const existing = store.getRun(id);
-      if (!existing) return null;
-      const next = { ...existing };
-      if (patch.pipelineName !== undefined) next.pipelineName = String(patch.pipelineName);
-      if (patch.status !== undefined) next.status = String(patch.status);
-      if (patch.inputs !== undefined) next.inputs = isRecord(patch.inputs) ? patch.inputs : {};
-      if (patch.steps !== undefined) next.steps = Array.isArray(patch.steps) ? patch.steps : [];
-      if (patch.output !== undefined) next.output = patch.output;
-      if (patch.error !== undefined) next.error = patch.error === null ? null : String(patch.error);
-      if (patch.startedAt !== undefined) next.startedAt = patch.startedAt;
-      if (patch.endedAt !== undefined) next.endedAt = patch.endedAt;
-      if (patch.durationMs !== undefined) next.durationMs = optNumber(patch.durationMs);
-      db.prepare(
-        "UPDATE runs SET pipeline_name = ?, status = ?, inputs = ?, steps = ?, output = ?, error = ?, started_at = ?, ended_at = ?, duration_ms = ? WHERE id = ?"
-      ).run(
-        next.pipelineName,
-        next.status,
-        toJson(next.inputs),
-        toJson(next.steps),
-        next.output === null || next.output === undefined ? null : toJson(next.output),
-        next.error === null || next.error === undefined ? null : String(next.error),
-        next.startedAt === undefined ? null : next.startedAt,
-        next.endedAt === undefined ? null : next.endedAt,
-        optNumber(next.durationMs),
-        String(id)
-      );
-      return store.getRun(id);
+      return writeTransaction(() => {
+        const existing = store.getRun(id);
+        if (!existing) return null;
+        const next = { ...existing };
+        if (patch.pipelineName !== undefined) next.pipelineName = String(patch.pipelineName);
+        if (patch.status !== undefined) next.status = String(patch.status);
+        if (patch.inputs !== undefined) next.inputs = isRecord(patch.inputs) ? patch.inputs : {};
+        if (patch.steps !== undefined) next.steps = Array.isArray(patch.steps) ? patch.steps : [];
+        if (patch.output !== undefined) next.output = patch.output;
+        if (patch.error !== undefined) next.error = patch.error === null ? null : String(patch.error);
+        if (patch.startedAt !== undefined) next.startedAt = patch.startedAt;
+        if (patch.endedAt !== undefined) next.endedAt = patch.endedAt;
+        if (patch.durationMs !== undefined) next.durationMs = optNumber(patch.durationMs);
+        db.prepare(
+          "UPDATE runs SET pipeline_name = ?, status = ?, inputs = ?, steps = ?, output = ?, error = ?, started_at = ?, ended_at = ?, duration_ms = ? WHERE id = ?"
+        ).run(
+          next.pipelineName,
+          next.status,
+          toJson(next.inputs),
+          toJson(next.steps),
+          next.output === null || next.output === undefined ? null : toJson(next.output),
+          next.error === null || next.error === undefined ? null : String(next.error),
+          next.startedAt === undefined ? null : next.startedAt,
+          next.endedAt === undefined ? null : next.endedAt,
+          optNumber(next.durationMs),
+          String(id)
+        );
+        return store.getRun(id);
+      });
     },
     getRun(id) {
       return mapRun(db.prepare("SELECT * FROM runs WHERE id = ?").get(String(id)));
