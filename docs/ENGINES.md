@@ -14,6 +14,13 @@ All requests go through one small `fetch` layer with these shared rules:
   proxy's URL.
 - **No redirects.** Requests use `redirect: "error"`; a redirect response is treated as a
   failure. Register the final engine URL.
+- **Base URLs.** Trailing slashes are stripped from the engine URL and the endpoint path is
+  joined onto it. The `openai`, `stt` and `tts` adapters append `/v1` themselves when it is
+  missing, so `http://127.0.0.1:8880` and `http://127.0.0.1:8880/v1` both reach
+  `/v1/audio/speech`; path prefixes such as `http://host:8080/llama` are kept. `ollama`,
+  `comfyui` and `a1111` use the URL as given (minus trailing slashes).
+- **Reply size caps.** JSON replies larger than 16 MB and binary replies larger than 64 MB are
+  rejected with a short error instead of being buffered without limit.
 - **Timeouts.** Model-list checks time out after 4000 ms; generation calls after 60000 ms (the
   ComfyUI poll loop shares that 60 s budget). Setting `config.timeoutMs` on an engine (250 to
   600000) changes the generation timeout for `ollama`, `openai`, `stt` and `tts` engines, since
@@ -118,8 +125,10 @@ jackfield reads `choices[0].message.content` and stores it as the step's text.
   trailing `/chat/completions` or `/models`, removes trailing slashes and any `?query` or
   `#fragment`, normalizes a trailing `/v1` to lowercase and appends `/v1` only when it is
   missing. The same base is used for both the model list and chat, so root URLs, `/v1` URLs and
-  complete endpoint URLs all work. This tolerance applies to `openai` only; every other kind
-  uses the URL you gave it as-is (minus trailing slashes).
+  complete endpoint URLs all work. This extra tolerance (dropping a query or fragment,
+  lowercasing `/v1`, stripping a pasted endpoint) applies to `openai` only; `stt` and `tts`
+  accept a URL with or without a trailing `/v1` and otherwise use it as given, and `ollama`,
+  `comfyui` and `a1111` always use the URL you gave them (minus trailing slashes).
 - **Echoed names are trimmed.** Model ids read from `/v1/models` and the `model` field echoed
   back in a chat reply have surrounding whitespace removed; an empty echo falls back to the
   model name the step asked for.
@@ -154,9 +163,9 @@ pick the first listed model (usually your `config.model` or `whisper-1`).
 { "text": "…the recognized speech…" }
 ```
 
-jackfield reads the top-level `text` string and stores it as the step's text. The multipart body
-is assembled by hand (a fixed boundary, one file part, text parts for the fields) so there are no
-dependencies.
+jackfield reads the top-level `text` (a string, or a number such as `0`, converted to a
+string) and stores it as the step's text. The multipart body is assembled by hand (one file
+part, text parts for the fields, a random boundary per request) so there are no dependencies.
 
 **Quirks**
 
@@ -193,9 +202,20 @@ reason, so an address where nothing is listening no longer shows as online.
 - `input` is the rendered step text (steps default to `{{prev}}`; an empty result fails the step
   with "Nothing to read aloud." before any request is made).
 - `voice` defaults to `alloy` when the step's `voice` field is empty.
-- The reply body is the audio file itself (WAV, MP3, Opus…). jackfield uses the response's
-  `Content-Type` as the artifact MIME type and falls back to `audio/wav` when it is missing. The
-  bytes are saved unchanged as `artifacts/<id>.<ext>` and shown as an audio player in the run
+- The reply body is the audio file itself (WAV, MP3, Opus, FLAC, Ogg, WebM, MP4/M4A, AAC, PCM).
+  The MIME type is chosen by jackfield rather than copied blindly from the reply:
+  - A known audio `Content-Type` is folded onto its canonical type (`audio/x-wav` and
+    `audio/wave` become `audio/wav`, `audio/mp3` becomes `audio/mpeg`, `application/ogg` becomes
+    `audio/ogg`, `audio/x-flac` becomes `audio/flac`, `audio/m4a`/`audio/x-m4a` become
+    `audio/mp4`, `audio/l16` becomes `audio/pcm`).
+  - A missing type, `application/octet-stream`, or any other `audio/*` subtype is sniffed from
+    the first bytes (WAV, Ogg, FLAC, WebM, MP4, MP3/ID3); if the bytes are not recognisable the
+    artifact is recorded as `audio/wav`.
+  - A reply that explicitly declares something else, such as `text/html`, `application/json` or
+    `image/*`, is rejected as an error even when the status code is 200. The step fails with
+    `speak: the engine replied with text/html instead of audio: …` (a short text preview is
+    included for text-like replies) and nothing is saved.
+  The bytes are saved unchanged as `artifacts/<id>.<ext>` and shown as an audio player in the run
   view.
 
 **Quirks**
@@ -249,6 +269,10 @@ surfaces when an image step runs.
      `workflowJson is not valid after substitution`.
    - Tokens are optional. A workflow with no tokens is sent as written (fixed prompt, size and
      seed from the graph). Put `{{PROMPT}}` and friends only where they belong in your graph.
+   - Before anything is queued, the parsed graph must contain a `SaveImage`-style output node:
+     a node whose `class_type` contains `save`, `preview`, `output` or `combine` (for example
+     `SaveImage`, `PreviewImage`, `Image Save`). Otherwise the step fails at once with
+     `ComfyUI workflow has no SaveImage-style output node (add a SaveImage node to the template)`.
 
 2. **Queue it.** `POST <url>/prompt`
 
@@ -261,19 +285,28 @@ surfaces when an image step runs.
 
 3. **Poll history.** `GET <url>/history/<prompt_id>` every 450 ms until the call's timeout
    (60 s, fixed in v0.1: the ComfyUI adapter does not read `config.timeoutMs`). jackfield looks
-   for the entry for the prompt id and checks its status.
+   for the entry for the prompt id and checks its status. A history status of `error` fails the
+   step with `ComfyUI workflow failed: …`, quoting the first message ComfyUI reported.
 
-4. **Fetch the image.** From the first output image jackfield builds
-   `GET <url>/view?filename=<file>&subfolder=<subfolder>&type=<type>` and reads the bytes. The
-   image is saved as an artifact with the response's image MIME type (PNG when unknown) and the
-   width, height and seed used.
+4. **Fetch the image.** jackfield takes the first output image of type `output`, or the first
+   image of any type when there is none, and calls
+   `GET <url>/view?filename=<file>&subfolder=<subfolder>&type=<type>` to read the bytes. The
+   image is saved as an artifact with the width, height and seed used. Its MIME type is never
+   copied blindly from the server: jackfield sniffs the downloaded bytes for PNG, JPEG, GIF or
+   WebP first; failing that it keeps a declared type only when it is one of those four; otherwise
+   it records `image/png`. A reply declaring SVG, HTML or another non-raster type is not trusted
+   as an image type.
 
 **Quirks**
 
 - Export the workflow with ComfyUI's **Save (API Format)** option. The editor's normal "Save"
   produces a UI-format file that `/prompt` cannot run.
-- The workflow must end in a `SaveImage`-style node. If the history entry finishes without any
-  output image, the step fails with "workflow finished without producing an image".
+- The workflow must end in a `SaveImage`-style node. A graph without one is rejected before it
+  is queued (`ComfyUI workflow has no SaveImage-style output node …`); a graph that has one but
+  finishes without any output image fails with `ComfyUI workflow finished without producing an
+  image (add a SaveImage node to the workflow)`.
+- The reply to `POST /prompt` must contain a `prompt_id`; when ComfyUI rejects the graph
+  (`node_errors`) jackfield reports the first node error as `ComfyUI rejected the workflow: …`.
 - The checkpoint name lives in your workflow JSON (the `CheckpointLoaderSimple` node). The
   engine's model list shows the checkpoints ComfyUI has installed, but the model picked on a step
   is not injected into the graph — edit the widget value in the workflow template instead.
