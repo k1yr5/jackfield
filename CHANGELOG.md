@@ -11,7 +11,9 @@ The first release: one file that connects the local engines you already run.
 ### Added
 
 - **Single-file server.** `jackfield.js` runs with Node.js 22.5 or newer and has zero npm
-  dependencies. It serves the page, the JSON API and the server-sent events stream from one
+  dependencies. On Node 22.5–22.12, start it with `node --experimental-sqlite jackfield.js`
+  because `node:sqlite` is behind that flag until Node 22.13; newer Node versions need no flag.
+  It serves the page, the JSON API and the server-sent events stream from one
   process and stores everything in SQLite through Node's built-in `node:sqlite`.
 - **Command line.** `--port` (default 4340, `0` picks a free port), `--host` (default
   `127.0.0.1`), `--token`, `--data` (default `./jackfield-data`), `--demo`, `--open` /
@@ -50,11 +52,13 @@ The first release: one file that connects the local engines you already run.
   after the `?token=` exchange), JSON body limit of 512 KB, upload cap of 20 MB with a MIME
   allow-list, and no telemetry or outbound calls other than to the engines you register.
   Documented in `docs/SECURITY.md` and `docs/THREAT-MODEL.md`.
-- **Packaging.** Dockerfile with a health check that works with or without a supplied token, a
-  Compose file, a hardened systemd unit that creates its data directory on first start, and an
-  install script with optional SHA-256 verification of the download. Continuous integration
-  covers the build check, the tests, the installer, a single-file smoke run and a container
-  build.
+- **Packaging and releases.** A multi-arch container image at `ghcr.io/k1yr5/jackfield`
+  (linux/amd64 and linux/arm64) and the `@k1yr5/jackfield` package on GitHub Packages, both
+  published from a release workflow. The repository also carries a Dockerfile with a health
+  check that works with or without a supplied token, a Compose file, a hardened systemd unit
+  that creates its data directory on first start, and an install script with optional SHA-256
+  verification of the download. Continuous integration covers the build check, the tests, the
+  installer, a single-file smoke run and a container build.
 - **Documentation.** README, `docs/WHY.md`, `docs/USAGE.md`, `docs/ENGINES.md`, `docs/FAQ.md`,
   `docs/SPEC.md`, contributing guide, code of conduct and issue forms.
 

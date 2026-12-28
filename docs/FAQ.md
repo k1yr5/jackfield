@@ -9,6 +9,14 @@ No, not for jackfield. It runs on any machine with Node.js 22.5 or newer, and it
 to the engines you configure. A GPU helps the engines themselves (a language model, a diffusion
 model), not jackfield. With `--demo` you need no models and no GPU at all.
 
+### Which Node.js version do I need?
+
+Node.js 22.5 or newer. One wrinkle: `node:sqlite` shipped in 22.5 behind a flag and became
+available without one in Node 22.13. If you are on Node 22.5 through 22.12, start jackfield as
+`node --experimental-sqlite jackfield.js` (or set it in `NODE_OPTIONS`); otherwise Node fails
+before jackfield starts with a message about `node:sqlite`. Node 22.13 or newer, including
+24 LTS, runs `node jackfield.js` with no flags. Node 24 or newer is the smoothest choice.
+
 ### Does jackfield send my data anywhere?
 
 Only to the engine URLs you add under **Engines**. It does not call home, check for updates, load

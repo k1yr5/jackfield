@@ -5,6 +5,7 @@ This guide covers everything from the first start to the HTTP API: command-line 
 ## Requirements
 
 - Node.js 22.5 or newer. jackfield uses Node's built-in `node:sqlite`, `fetch` and `http`, so there are no npm dependencies and no database server to install.
+- **One Node version detail:** `node:sqlite` was added in Node 22.5, but until Node 22.13 it only loads with the `--experimental-sqlite` flag. On Node 22.5–22.12 run `node --experimental-sqlite jackfield.js [options]` (Node also prints an `ExperimentalWarning` for SQLite there). Node 22.13 or newer, including 24 LTS, needs no flag. This applies to `npm run demo` and the packaging entries below too; the container image already bundles a newer Node.
 - `jackfield.js`, the single-file build at the repository root. You can run it from a checkout or copy that one file anywhere and run it there.
 
 In a checkout you can use `node jackfield.js [options]` or `node src/cli.js [options]`; both behave the same. `npm run start` and `npm run demo` are shortcuts for the two common invocations.
