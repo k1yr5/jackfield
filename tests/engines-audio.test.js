@@ -1,0 +1,755 @@
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const http = require("node:http");
+
+const {
+  buildMultipart,
+  transcribe,
+  speak,
+  listModels,
+  DEFAULT_TIMEOUT_MS,
+  LIST_TIMEOUT_MS,
+} = require("../src/engines/audio.js");
+
+// ---------------------------------------------------------------------------
+// Helpers: local mock HTTP server + multipart parser
+// ---------------------------------------------------------------------------
+
+async function withServer(handler, fn) {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks);
+      const record = { method: req.method, url: req.url, headers: req.headers, body };
+      requests.push(record);
+      try {
+        handler(req, res, body, record);
+      } catch (err) {
+        res.statusCode = 500;
+        res.end("mock handler error: " + err.message);
+      }
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = server.address();
+  const origin = `http://127.0.0.1:${port}`;
+  try {
+    return await fn(origin, requests);
+  } finally {
+    if (typeof server.closeAllConnections === "function") server.closeAllConnections();
+    await new Promise((resolve) => server.close(() => resolve()));
+  }
+}
+
+function delayedReply(res, ms, reply) {
+  const timer = setTimeout(() => {
+    if (!res.writableEnded && !res.destroyed) reply();
+  }, ms);
+  res.on("close", () => clearTimeout(timer));
+}
+
+async function closedOrigin() {
+  const server = http.createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(() => resolve()));
+  return `http://127.0.0.1:${port}`;
+}
+
+function parseMultipart(body, boundary) {
+  const delim = Buffer.from("--" + boundary);
+  const parts = [];
+  let pos = body.indexOf(delim);
+  while (pos !== -1) {
+    const start = pos + delim.length;
+    if (body.slice(start, start + 2).toString("latin1") === "--") break;
+    const next = body.indexOf(delim, start);
+    if (next === -1) break;
+    let chunk = body.slice(start, next);
+    assert.equal(chunk.slice(0, 2).toString("latin1"), "\r\n", "part starts with CRLF");
+    assert.equal(
+      chunk.slice(chunk.length - 2).toString("latin1"),
+      "\r\n",
+      "part ends with CRLF"
+    );
+    chunk = chunk.slice(2, chunk.length - 2);
+    const sep = chunk.indexOf("\r\n\r\n");
+    assert.ok(sep > 0, "part has header/body separator");
+    const head = chunk.slice(0, sep).toString("utf8");
+    const content = chunk.slice(sep + 4);
+    const headers = {};
+    for (const line of head.split("\r\n")) {
+      const idx = line.indexOf(":");
+      headers[line.slice(0, idx).trim().toLowerCase()] = line.slice(idx + 1).trim();
+    }
+    const disp = headers["content-disposition"] || "";
+    const name = (disp.match(/name="([^"]*)"/) || [])[1];
+    const filename = (disp.match(/filename="([^"]*)"/) || [])[1];
+    parts.push({ headers, name, filename, content, text: content.toString("utf8") });
+    pos = next;
+  }
+  return parts;
+}
+
+function boundaryOf(contentType) {
+  const m = /^multipart\/form-data; boundary=([^\s;]+)$/.exec(contentType || "");
+  assert.ok(m, "content-type is multipart/form-data with a boundary: " + contentType);
+  return m[1];
+}
+
+const SAMPLE_WAV = Buffer.concat([
+  Buffer.from("RIFF"),
+  Buffer.from([0x24, 0x00, 0x00, 0x00]),
+  Buffer.from("WAVEfmt "),
+  Buffer.from([0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x40, 0x1f, 0x00, 0x00]),
+  Buffer.from([0x00, 0x7d, 0x00, 0x00, 0x02, 0x00, 0x10, 0x00]),
+  Buffer.from("data"),
+  Buffer.from([0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x7f, 0x01, 0x80, 0x00, 0x00, 0x10, 0x00, 0xf0, 0xff]),
+  Buffer.from([0x00, 0x01, 0x0d, 0x0a, 0x2d, 0x2d, 0x0a, 0x9c]), // bytes that look like line breaks
+]);
+
+// ---------------------------------------------------------------------------
+// buildMultipart
+// ---------------------------------------------------------------------------
+
+test("buildMultipart: random boundary, fields, file bytes, filename and mime", () => {
+  const fileBuffer = Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe, 0x0d, 0x0a, 0x2d, 0x2d, 0x41]);
+  const a = buildMultipart(
+    { model: "whisper-1", language: "en" },
+    { fieldName: "file", buffer: fileBuffer, filename: "memo.wav", mime: "audio/wav" }
+  );
+  const b = buildMultipart({ model: "whisper-1" }, { buffer: fileBuffer, filename: "memo.wav", mime: "audio/wav" });
+
+  assert.ok(Buffer.isBuffer(a.body), "body is a Buffer");
+  assert.match(a.contentType, /^multipart\/form-data; boundary=----jackfield-[0-9a-f]{32}$/);
+  const boundaryA = boundaryOf(a.contentType);
+  const boundaryB = boundaryOf(b.contentType);
+  assert.notEqual(boundaryA, boundaryB, "each call picks a fresh random boundary");
+  assert.ok(a.body.includes(Buffer.from("--" + boundaryA)), "body opens with boundary");
+  assert.ok(a.body.includes(Buffer.from("--" + boundaryA + "--\r\n")), "body closes with boundary");
+  assert.equal(a.body.toString("latin1").endsWith("--" + boundaryA + "--\r\n"), true, "closing boundary ends with CRLF");
+
+  const parts = parseMultipart(a.body, boundaryA);
+  assert.equal(parts.length, 3);
+  const model = parts.find((p) => p.name === "model");
+  assert.equal(model.text, "whisper-1");
+  assert.equal(model.filename, undefined);
+  assert.equal(model.headers["content-type"], undefined);
+  const language = parts.find((p) => p.name === "language");
+  assert.equal(language.text, "en");
+  const filePart = parts.find((p) => p.name === "file");
+  assert.equal(filePart.filename, "memo.wav");
+  assert.equal(filePart.headers["content-type"], "audio/wav");
+  assert.deepEqual(filePart.content, fileBuffer, "binary file bytes survive byte-for-byte");
+  assert.ok(a.body.includes(fileBuffer), "raw file bytes appear inside the body");
+  assert.ok(a.body.includes(Buffer.from('filename="memo.wav"')));
+
+  // Default field name is "file"; undefined/null fields are skipped; numbers are stringified.
+  const c = buildMultipart(
+    { model: "m", temperature: 0, skipMe: undefined, alsoSkip: null },
+    { buffer: fileBuffer, filename: "x.bin", mime: "application/octet-stream" }
+  );
+  const partsC = parseMultipart(c.body, boundaryOf(c.contentType));
+  assert.deepEqual(partsC.map((p) => p.name), ["model", "temperature", "file"]);
+  assert.equal(partsC[1].text, "0");
+
+  // Quotes and newlines in names/filenames cannot break the headers.
+  const d = buildMultipart(
+    { "we\"ird": "v" },
+    { fieldName: "file", buffer: fileBuffer, filename: "ev\"il\r\nX: y.wav", mime: "audio/wav" }
+  );
+  const partsD = parseMultipart(d.body, boundaryOf(d.contentType));
+  assert.equal(partsD[0].name, "we%22ird");
+  assert.equal(partsD[1].filename, "ev%22il X: y.wav");
+  assert.equal(partsD[1].headers["x"], undefined);
+
+  // Missing file part is a programming error.
+  assert.throws(() => buildMultipart({ model: "m" }, null), /file/i);
+  assert.throws(() => buildMultipart({ model: "m" }, { filename: "a.wav" }), /buffer/i);
+});
+
+test("constants: default timeouts follow the spec", () => {
+  assert.equal(DEFAULT_TIMEOUT_MS, 60000);
+  assert.equal(LIST_TIMEOUT_MS, 4000);
+});
+
+// ---------------------------------------------------------------------------
+// transcribe
+// ---------------------------------------------------------------------------
+
+test("transcribe: multipart POST with file, model and language to /v1/audio/transcriptions", async () => {
+  await withServer(
+    (req, res, body) => {
+      if (req.method === "POST" && req.url === "/v1/audio/transcriptions") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ text: "Hello from the mock whisper server." }));
+      } else {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "not found" }));
+      }
+    },
+    async (origin, requests) => {
+      const result = await transcribe({
+        engine: { kind: "stt", url: origin },
+        model: "whisper-large-v3",
+        file: { buffer: SAMPLE_WAV, filename: "voice memo.wav", mime: "audio/wav" },
+        language: "en",
+      });
+      assert.deepEqual(result, { text: "Hello from the mock whisper server.", model: "whisper-large-v3" });
+      assert.equal(requests.length, 1);
+      const req = requests[0];
+      assert.equal(req.method, "POST");
+      assert.equal(req.url, "/v1/audio/transcriptions");
+
+      const contentType = req.headers["content-type"];
+      const boundary = boundaryOf(contentType);
+      assert.equal(req.body.includes(Buffer.from("--" + boundary)), true);
+
+      const parts = parseMultipart(req.body, boundary);
+      assert.deepEqual(parts.map((p) => p.name), ["model", "language", "file"]);
+      assert.equal(parts[0].text, "whisper-large-v3");
+      assert.equal(parts[1].text, "en");
+      assert.equal(parts[2].filename, "voice memo.wav");
+      assert.equal(parts[2].headers["content-type"], "audio/wav");
+      assert.deepEqual(parts[2].content, SAMPLE_WAV);
+      assert.ok(req.body.includes(SAMPLE_WAV), "file bytes are present in the raw body");
+      assert.equal(Number(req.headers["content-length"]), req.body.length);
+    }
+  );
+});
+
+test("transcribe: language is omitted when absent or blank", async () => {
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ text: "ok" }));
+    },
+    async (origin, requests) => {
+      const file = { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" };
+      await transcribe({ engine: { url: origin }, model: "whisper-1", file });
+      await transcribe({ engine: { url: origin }, model: "whisper-1", file, language: "" });
+      await transcribe({ engine: { url: origin }, model: "whisper-1", file, language: null });
+      await transcribe({ engine: { url: origin }, model: "whisper-1", file, language: "de" });
+      assert.equal(requests.length, 4);
+
+      const names = (req) => parseMultipart(req.body, boundaryOf(req.headers["content-type"])).map((p) => p.name);
+      assert.deepEqual(names(requests[0]), ["model", "file"]);
+      assert.equal(requests[0].body.includes(Buffer.from('name="language"')), false);
+      assert.deepEqual(names(requests[1]), ["model", "file"]);
+      assert.deepEqual(names(requests[2]), ["model", "file"]);
+      assert.deepEqual(names(requests[3]), ["model", "language", "file"]);
+      const langPart = parseMultipart(requests[3].body, boundaryOf(requests[3].headers["content-type"])).find(
+        (p) => p.name === "language"
+      );
+      assert.equal(langPart.text, "de");
+    }
+  );
+});
+
+test("transcribe: base url with /v1, without /v1, with a path prefix and trailing slash", async () => {
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ text: req.url }));
+    },
+    async (origin, requests) => {
+      const file = { buffer: SAMPLE_WAV, filename: "clip.wav", mime: "audio/wav" };
+      const cases = [
+        [`${origin}`, "/v1/audio/transcriptions"],
+        [`${origin}/`, "/v1/audio/transcriptions"],
+        [`${origin}/v1`, "/v1/audio/transcriptions"],
+        [`${origin}/v1/`, "/v1/audio/transcriptions"],
+        [`${origin}/openai`, "/openai/v1/audio/transcriptions"],
+        [`${origin}/openai/`, "/openai/v1/audio/transcriptions"],
+        [`${origin}/proxy/openai/v1`, "/proxy/openai/v1/audio/transcriptions"],
+        [`${origin}/proxy/openai/v1/`, "/proxy/openai/v1/audio/transcriptions"],
+      ];
+      for (const [url, expectedPath] of cases) {
+        const out = await transcribe({ engine: { url }, model: "whisper-1", file });
+        assert.equal(out.text, expectedPath, "url " + url);
+      }
+      assert.deepEqual(
+        requests.map((r) => r.url),
+        cases.map((c) => c[1])
+      );
+    }
+  );
+});
+
+test("transcribe: errors map to clear Error messages (status, snippet <= 200, invalid JSON, missing text)", async () => {
+  let mode = "long-error";
+  await withServer(
+    (req, res) => {
+      if (mode === "long-error") {
+        res.writeHead(502, { "Content-Type": "text/plain" });
+        res.end("upstream exploded: " + "x".repeat(5000));
+      } else if (mode === "json-error") {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "model whisper-1 not loaded" } }));
+      } else if (mode === "bad-json") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("<html>not json at all</html>");
+      } else if (mode === "empty") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("");
+      } else if (mode === "no-text") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      }
+    },
+    async (origin) => {
+      const engine = { url: origin };
+      const file = { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" };
+
+      await assert.rejects(transcribe({ engine, model: "whisper-1", file }), (err) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /502/);
+        assert.match(err.message, /upstream exploded/);
+        const afterColon = err.message.split(": ").slice(1).join(": ");
+        assert.ok(afterColon.length <= 200, "body snippet stays within 200 chars, got " + afterColon.length);
+        assert.equal(err.message.includes("x".repeat(250)), false, "body is truncated");
+        return true;
+      });
+
+      mode = "json-error";
+      await assert.rejects(
+        transcribe({ engine, model: "whisper-1", file }),
+        (err) => err instanceof Error && /400/.test(err.message) && /model whisper-1 not loaded/.test(err.message)
+      );
+
+      mode = "bad-json";
+      await assert.rejects(
+        transcribe({ engine, model: "whisper-1", file }),
+        (err) => err instanceof Error && /invalid JSON/i.test(err.message)
+      );
+
+      mode = "empty";
+      await assert.rejects(transcribe({ engine, model: "whisper-1", file }), /invalid JSON/i);
+
+      mode = "no-text";
+      await assert.rejects(transcribe({ engine, model: "whisper-1", file }), /text/i);
+    }
+  );
+});
+
+test("transcribe: empty file, missing file, missing model and unreachable engine reject", async () => {
+  const origin = await closedOrigin();
+  const engine = { url: origin };
+  await assert.rejects(
+    transcribe({ engine, model: "whisper-1", file: { buffer: Buffer.alloc(0), filename: "a.wav", mime: "audio/wav" } }),
+    /buffer/i
+  );
+  await assert.rejects(transcribe({ engine, model: "whisper-1" }), /file/i);
+  await assert.rejects(
+    transcribe({ engine, model: "", file: { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" } }),
+    /model/i
+  );
+  await assert.rejects(
+    transcribe({ engine, model: "whisper-1", file: { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" }, timeoutMs: 3000 }),
+    (err) => err instanceof Error && /could not reach engine/.test(err.message) && !/whisper-1/.test(err.message)
+  );
+});
+
+test("transcribe: honours timeoutMs", async () => {
+  await withServer(
+    (req, res) => {
+      delayedReply(res, 600, () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ text: "too late" }));
+      });
+    },
+    async (origin) => {
+      const started = Date.now();
+      await assert.rejects(
+        transcribe({
+          engine: { url: origin },
+          model: "whisper-1",
+          file: { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" },
+          timeoutMs: 80,
+        }),
+        (err) => err instanceof Error && /timed out/i.test(err.message) && /80/.test(err.message)
+      );
+      assert.ok(Date.now() - started < 550, "rejects before the slow response arrives");
+    }
+  );
+});
+
+// ---------------------------------------------------------------------------
+// speak
+// ---------------------------------------------------------------------------
+
+test("speak: JSON POST to /v1/audio/speech with default voice and audio/wav response", async () => {
+  await withServer(
+    (req, res, body) => {
+      res.writeHead(200, { "Content-Type": "audio/wav" });
+      res.end(SAMPLE_WAV);
+    },
+    async (origin, requests) => {
+      const out = await speak({
+        engine: { kind: "tts", url: origin },
+        model: "tts-1",
+        text: "Good morning, operator.",
+      });
+      assert.ok(Buffer.isBuffer(out.audio));
+      assert.deepEqual(out.audio, SAMPLE_WAV);
+      assert.equal(out.mime, "audio/wav");
+      assert.equal(out.model, "tts-1");
+
+      assert.equal(requests.length, 1);
+      const req = requests[0];
+      assert.equal(req.method, "POST");
+      assert.equal(req.url, "/v1/audio/speech");
+      assert.match(req.headers["content-type"], /^application\/json/);
+      assert.deepEqual(JSON.parse(req.body.toString("utf8")), {
+        model: "tts-1",
+        input: "Good morning, operator.",
+        voice: "alloy",
+      });
+    }
+  );
+});
+
+test("speak: voice override (and blank voice falls back to alloy)", async () => {
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": "audio/mpeg" });
+      res.end(Buffer.from("ID3fake-mp3-bytes"));
+    },
+    async (origin, requests) => {
+      const engine = { url: origin + "/v1" };
+      const a = await speak({ engine, model: "kokoro", text: "One", voice: "af_heart" });
+      assert.equal(a.mime, "audio/mpeg");
+      assert.equal(a.model, "kokoro");
+      assert.deepEqual(JSON.parse(requests[0].body.toString("utf8")), {
+        model: "kokoro",
+        input: "One",
+        voice: "af_heart",
+      });
+      assert.equal(requests[0].url, "/v1/audio/speech");
+
+      await speak({ engine, model: "kokoro", text: "Two", voice: "  " });
+      assert.equal(JSON.parse(requests[1].body.toString("utf8")).voice, "alloy");
+      await speak({ engine, model: "kokoro", text: "Three", voice: null });
+      assert.equal(JSON.parse(requests[2].body.toString("utf8")).voice, "alloy");
+    }
+  );
+});
+
+test("speak: mime comes from content-type (params stripped) and defaults to audio/wav when missing", async () => {
+  let variant = "wav";
+  await withServer(
+    (req, res) => {
+      if (variant === "wav") {
+        res.writeHead(200, { "Content-Type": "audio/wav" });
+      } else if (variant === "wav-charset") {
+        res.writeHead(200, { "Content-Type": "audio/wav; charset=binary" });
+      } else if (variant === "mpeg") {
+        res.writeHead(200, { "Content-Type": "audio/mpeg" });
+      } else if (variant === "ogg-upper") {
+        res.writeHead(200, { "Content-Type": "Audio/OGG" });
+      } else if (variant === "none") {
+        res.writeHead(200);
+      } else if (variant === "empty-ct") {
+        res.setHeader("Content-Type", "");
+        res.writeHead(200);
+      }
+      res.end(SAMPLE_WAV);
+    },
+    async (origin) => {
+      const call = () => speak({ engine: { url: origin }, model: "tts-1", text: "hello" });
+      variant = "wav";
+      assert.equal((await call()).mime, "audio/wav");
+      variant = "wav-charset";
+      assert.equal((await call()).mime, "audio/wav");
+      variant = "mpeg";
+      const mp3 = await call();
+      assert.equal(mp3.mime, "audio/mpeg");
+      assert.deepEqual(mp3.audio, SAMPLE_WAV);
+      variant = "ogg-upper";
+      assert.equal((await call()).mime, "audio/ogg");
+      variant = "none";
+      assert.equal((await call()).mime, "audio/wav");
+      variant = "empty-ct";
+      assert.equal((await call()).mime, "audio/wav");
+    }
+  );
+});
+
+test("speak: base url with prefix and trailing slash", async () => {
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": "audio/wav" });
+      res.end(SAMPLE_WAV);
+    },
+    async (origin, requests) => {
+      const cases = [
+        [origin, "/v1/audio/speech"],
+        [origin + "/", "/v1/audio/speech"],
+        [origin + "/v1", "/v1/audio/speech"],
+        [origin + "/v1/", "/v1/audio/speech"],
+        [origin + "/tts", "/tts/v1/audio/speech"],
+        [origin + "/tts/v1", "/tts/v1/audio/speech"],
+        [origin + "/tts/v1/", "/tts/v1/audio/speech"],
+      ];
+      for (const [url] of cases) {
+        await speak({ engine: { url }, model: "tts-1", text: "hi" });
+      }
+      assert.deepEqual(
+        requests.map((r) => r.url),
+        cases.map((c) => c[1])
+      );
+    }
+  );
+});
+
+test("speak: errors for non-2xx (with snippet), empty audio, blank text and unreachable engine", async () => {
+  let mode = "err400";
+  await withServer(
+    (req, res) => {
+      if (mode === "err400") {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "voice 'nope' does not exist; " + "y".repeat(600) }));
+      } else if (mode === "err500") {
+        res.writeHead(500, { "Content-Type": "text/plain" });
+        res.end("synthesis crashed");
+      } else if (mode === "empty") {
+        res.writeHead(200, { "Content-Type": "audio/wav" });
+        res.end(Buffer.alloc(0));
+      } else if (mode === "nocontent") {
+        res.writeHead(204);
+        res.end();
+      }
+    },
+    async (origin, requests) => {
+      const engine = { url: origin };
+      await assert.rejects(speak({ engine, model: "tts-1", text: "hi", voice: "nope" }), (err) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /400/);
+        assert.match(err.message, /voice 'nope' does not exist/);
+        const afterColon = err.message.split(": ").slice(1).join(": ");
+        assert.ok(afterColon.length <= 200, "snippet <= 200 chars, got " + afterColon.length);
+        assert.equal(err.message.includes("y".repeat(250)), false);
+        return true;
+      });
+
+      mode = "err500";
+      await assert.rejects(
+        speak({ engine, model: "tts-1", text: "hi" }),
+        (err) => err instanceof Error && /500/.test(err.message) && /synthesis crashed/.test(err.message)
+      );
+
+      const before = requests.length;
+      mode = "empty";
+      await assert.rejects(speak({ engine, model: "tts-1", text: "hi" }), /empty audio/i);
+      mode = "nocontent";
+      await assert.rejects(speak({ engine, model: "tts-1", text: "hi" }), /empty audio/i);
+
+      // Local validation rejects before any request is sent.
+      await assert.rejects(speak({ engine, model: "tts-1", text: "   " }), /text/i);
+      await assert.rejects(speak({ engine, model: "", text: "hi" }), /model/i);
+      assert.equal(requests.length, before + 2, "no requests sent for blank text/model");
+    }
+  );
+
+  const dead = await closedOrigin();
+  await assert.rejects(speak({ engine: { url: dead }, model: "tts-1", text: "hi", timeoutMs: 3000 }), (err) => {
+    return err instanceof Error && /could not reach engine/.test(err.message);
+  });
+});
+
+test("speak: honours timeoutMs", async () => {
+  await withServer(
+    (req, res) => {
+      delayedReply(res, 600, () => {
+        res.writeHead(200, { "Content-Type": "audio/wav" });
+        res.end(SAMPLE_WAV);
+      });
+    },
+    async (origin) => {
+      const started = Date.now();
+      await assert.rejects(
+        speak({ engine: { url: origin }, model: "tts-1", text: "slow", timeoutMs: 80 }),
+        (err) => err instanceof Error && /timed out/i.test(err.message) && /80/.test(err.message)
+      );
+      assert.ok(Date.now() - started < 550, "rejects before the slow response arrives");
+    }
+  );
+});
+
+// ---------------------------------------------------------------------------
+// listModels
+// ---------------------------------------------------------------------------
+
+test("listModels: GET <base>/v1/models mapped to {id}, filter none, all url variants", async () => {
+  await withServer(
+    (req, res) => {
+      if (req.method === "GET" && req.url.endsWith("/v1/models")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            object: "list",
+            data: [
+              { id: "whisper-1", object: "model" },
+              { id: "whisper-large-v3" },
+              { id: "distil-whisper" },
+              { id: "whisper-1" },
+              { id: "" },
+              { nope: true },
+            ],
+          })
+        );
+      } else {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "not found" }));
+      }
+    },
+    async (origin, requests) => {
+      const expected = [{ id: "whisper-1" }, { id: "whisper-large-v3" }, { id: "distil-whisper" }];
+      const cases = [
+        [origin, "/v1/models"],
+        [origin + "/", "/v1/models"],
+        [origin + "/v1", "/v1/models"],
+        [origin + "/v1/", "/v1/models"],
+        [origin + "/whisper", "/whisper/v1/models"],
+        [origin + "/whisper/v1", "/whisper/v1/models"],
+      ];
+      for (const [url] of cases) {
+        const out = await listModels({ url }, "stt");
+        assert.deepEqual(out, { models: expected }, "url " + url);
+      }
+      assert.deepEqual(
+        requests.map((r) => `${r.method} ${r.url}`),
+        cases.map((c) => `GET ${c[1]}`)
+      );
+    }
+  );
+});
+
+test("listModels: accepts alternate list shapes ({models:[...]}, bare array, name/model keys)", async () => {
+  let payload = { models: [{ name: "sherpa-stt" }, { model: "parakeet" }] };
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(payload));
+    },
+    async (origin) => {
+      assert.deepEqual(await listModels({ url: origin }, "stt"), {
+        models: [{ id: "sherpa-stt" }, { id: "parakeet" }],
+      });
+      payload = ["tts-1", "tts-1-hd"];
+      assert.deepEqual(await listModels({ url: origin }, "tts"), {
+        models: [{ id: "tts-1" }, { id: "tts-1-hd" }],
+      });
+    }
+  );
+});
+
+test("listModels: fallback on 404, server error, invalid JSON, empty list and unreachable engine", async () => {
+  let mode = "404";
+  await withServer(
+    (req, res) => {
+      if (mode === "404") {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "not found" }));
+      } else if (mode === "500") {
+        res.writeHead(500, { "Content-Type": "text/plain" });
+        res.end("boom");
+      } else if (mode === "bad-json") {
+        res.writeHead(200, { "Content-Type": "text/html" });
+        res.end("<html>hello</html>");
+      } else if (mode === "empty") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ object: "list", data: [] }));
+      }
+    },
+    async (origin) => {
+      const engine = { kind: "stt", url: origin };
+      for (const m of ["404", "500", "bad-json", "empty"]) {
+        mode = m;
+        assert.deepEqual(await listModels(engine, "stt"), { models: [{ id: "whisper-1" }] }, m + " stt");
+        assert.deepEqual(await listModels(engine, "tts"), { models: [{ id: "tts-1" }] }, m + " tts");
+      }
+    }
+  );
+
+  const dead = await closedOrigin();
+  assert.deepEqual(await listModels({ url: dead }, "stt"), { models: [{ id: "whisper-1" }] });
+  assert.deepEqual(await listModels({ url: dead }, "tts"), { models: [{ id: "tts-1" }] });
+});
+
+test("listModels: explicit engine.config.model override", async () => {
+  let mode = "404";
+  await withServer(
+    (req, res) => {
+      if (mode === "ok") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "listed-a" }, { id: "listed-b" }] }));
+      } else {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end("{}");
+      }
+    },
+    async (origin) => {
+      // On failure the configured model replaces the capability default.
+      mode = "404";
+      assert.deepEqual(await listModels({ url: origin, config: { model: " whisper-large-v3 " } }, "stt"), {
+        models: [{ id: "whisper-large-v3" }],
+      });
+      assert.deepEqual(await listModels({ url: origin, config: { model: "kokoro-v1" } }, "tts"), {
+        models: [{ id: "kokoro-v1" }],
+      });
+      // Without a capability, engine.kind decides the default; config.model still wins.
+      assert.deepEqual(await listModels({ kind: "tts", url: origin, config: {} }), {
+        models: [{ id: "tts-1" }],
+      });
+      assert.deepEqual(await listModels({ kind: "stt", url: origin, config: {} }), {
+        models: [{ id: "whisper-1" }],
+      });
+
+      // On success the configured model stays available, ahead of the listed ones.
+      mode = "ok";
+      assert.deepEqual(await listModels({ url: origin, config: { model: "kokoro-v1" } }, "tts"), {
+        models: [{ id: "kokoro-v1" }, { id: "listed-a" }, { id: "listed-b" }],
+      });
+      assert.deepEqual(await listModels({ url: origin, config: { model: "listed-b" } }, "tts"), {
+        models: [{ id: "listed-a" }, { id: "listed-b" }],
+      });
+      assert.deepEqual(await listModels({ url: origin, config: {} }, "stt"), {
+        models: [{ id: "listed-a" }, { id: "listed-b" }],
+      });
+    }
+  );
+});
+
+test("listModels: never throws and honours the short timeout", async () => {
+  await withServer(
+    (req, res) => {
+      delayedReply(res, 800, () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "late-model" }] }));
+      });
+    },
+    async (origin) => {
+      const started = Date.now();
+      const out = await listModels({ url: origin }, "stt", { timeoutMs: 80 });
+      assert.deepEqual(out, { models: [{ id: "whisper-1" }] });
+      assert.ok(Date.now() - started < 600);
+
+      const started2 = Date.now();
+      const out2 = await listModels({ url: origin, config: { model: "pinned" } }, "tts", { timeoutMs: 80 });
+      assert.deepEqual(out2, { models: [{ id: "pinned" }] });
+      assert.ok(Date.now() - started2 < 600);
+    }
+  );
+
+  // Missing URL / bad engine objects resolve to the fallback instead of throwing.
+  assert.deepEqual(await listModels(null, "tts"), { models: [{ id: "tts-1" }] });
+  assert.deepEqual(await listModels({ url: "" }, "stt"), { models: [{ id: "whisper-1" }] });
+});
