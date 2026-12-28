@@ -509,14 +509,17 @@ textarea.code, input.code, .code-input { font-family: var(--font-mono); font-siz
   .input-row-grid > .ui-field:nth-child(1), .input-row-grid > .ui-field:nth-child(2), .input-row-grid > .ui-field:nth-child(3), .input-row-grid > .ui-field:nth-child(4), .input-row-grid > .ui-field:nth-child(5), .input-row-grid > .ui-field.field-wide { grid-column: 1 / -1; }
 }
 
+/* grid children must be allowed to shrink below their min-content (nowrap run previews) or single-column layouts overflow small screens */
+.desk-grid > *, .runs-layout > *, .engines-layout > *, .editor-layout > * { min-width: 0; }
+
 /* ---------- responsive ---------- */
 @media (max-width: 1120px) {
-  .editor-layout { grid-template-columns: 1fr; }
+  .editor-layout { grid-template-columns: minmax(0, 1fr); }
   .editor-side { position: static; }
-  .desk-grid { grid-template-columns: 1fr; }
+  .desk-grid { grid-template-columns: minmax(0, 1fr); }
   .desk-quick { grid-row: auto; }
-  .runs-layout { grid-template-columns: 1fr; }
-  .engines-layout { grid-template-columns: 1fr; }
+  .runs-layout { grid-template-columns: minmax(0, 1fr); }
+  .engines-layout { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 1023px) and (min-width: 720px) {
   .app { grid-template-columns: 72px minmax(0, 1fr); }
