@@ -8,7 +8,7 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (code at `aff6e04`, twenty-eighth review pass; deltas re-checked since `cc5776b`: `06b7f5d`/`be70848`/`aff6e04` in this pass, `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd`/`4fbadc7`/`9ff7593` in the twenty-seventh, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (code at `b92d506`, twenty-ninth review pass; deltas re-checked since `aff6e04`: `47be0c4`/`e01aaa6`/`a0a8636`/`5180c4f`/`b92d506` in this pass, `06b7f5d`/`be70848`/`aff6e04`/`85197a1`/`8c90a4d` in the twenty-eighth, `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd`/`4fbadc7`/`9ff7593` in the twenty-seventh, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -1309,6 +1309,48 @@ Late deltas landed on `origin/main` while this pass was being pushed, reviewed w
 - `8c90a4d` updates `CHANGELOG.md`, `CONTRIBUTING.md`, `README.md`, `docs/ENGINES.md`,
   `docs/FAQ.md`, `docs/USAGE.md` only (text, links and examples; no code, config or install
   command changes that alter security posture).
+
+Re-checked at `b92d506` (twenty-ninth pass; commits `5d2032c`..`b92d506`, on top of the
+twenty-eighth pass at `aff6e04`/`5d2032c`): **no open finding.** Only five commits landed, none
+touching `src/server.js`, `src/cli.js`, `src/artifacts.js`, `src/store.js`, `src/runner.js`,
+`src/engines/http.js`, `registry.js`, `ollama.js`, `openai.js`, `comfyui.js`, `a1111.js`,
+`src/template.js`, `src/starters.js`, `Dockerfile`, `docker-compose.yml`, `packaging/` or
+`scripts/install.sh` (`git diff 5d2032c..b92d506 --name-only` lists only `src/demo.js`,
+`src/engines/audio.js`, `src/ui/app.js`, `src/ui/index.html`, the two bundles, tests, docs and
+screenshots), so the §4 controls stand unchanged.
+- `src/engines/audio.js` (`b92d506`): `resolveSpeakMime()` now splits the "unknown or missing
+  type" branch. Missing/`application/octet-stream` declarations keep the 4-byte sniff floor
+  (`looksLikeTextReply`), while any other unrecognised `audio/*` label is treated as a real audio
+  declaration: sniffed container magic bytes still win, otherwise the 512-byte
+  `isPrintableTextReply()` head check rejects every printable text reply (so `{}` or `no` sent
+  with `audio/x-foo` is refused with the normal bounded preview instead of saved as `audio/wav`).
+  Empty body, `audio/pcm` and canonical container types are unchanged. Still a ≤512-byte linear
+  head scan with no regex or interpolation; failure is an ordinary ≤400-char step error, artifact
+  serving still maps through the allow-list + `ARTIFACT_CSP`.
+- `src/demo.js` (`e01aaa6`): `comparisonSides()` extracts the two comparison subjects for the
+  comparison reply; the prompt-shaped regexes are closing-anchored with lazy groups and no nested
+  unbounded quantifiers, run on the already-collapsed, lower-cased first question line, and the
+  result is only accepted when both sides match a fixed character class and are ≤44 characters /
+  ≤6 words (`cleanComparisonSide`, `COMPARISON_TAIL`); output is plain string text rendered by the
+  UI as text. Timed on Node 26 at 100k–132k character crafted comparison prompts: 8–48 ms per
+  call. `COMPARISON_QUESTION` adds one `[^?\n]*` alternative and the worth-pattern stays bounded.
+  Demo-only, no request, path, file or DOM surface.
+- `src/ui/app.js` (`5180c4f`, bundles rebuilt): the quick-run input becomes a two-row textarea
+  when the hint/placeholder is 36+ characters instead of 90+; same `mk("textarea", …)` helper,
+  `value`/`placeholder` set as properties, `maxlength="20000"` unchanged, no new sink.
+- `src/ui/index.html` (`a0a8636`) and `docs/DEMO.md`: static API reference wording only.
+- `47be0c4`: screenshots only. Tests only: `tests/demo.test.js`, `tests/engines-audio.test.js`.
+
+Re-verified at `b92d506`: `src/server.js:901-951` token gate (hashed `timingSafeEqual`, GET/HEAD
+only `?token=`, same-path 303, `HttpOnly; SameSite=Strict` HMAC cookie), Host guard, artifact
+allow-list + `ARTIFACT_CSP` + `nosniff` + `Cross-Origin-Resource-Policy: same-origin`, upload cap,
+`JSON_LIMIT` 512 KB, `MAX_SSE_CLIENTS = 24`, `MAX_RUNS_KEPT = 300`; `src/engines/http.js:58` is
+still the only `fetch(` call site in `src/` (`redirect: "error"`), discovery is still the fixed
+8-entry `127.0.0.1` list. Sink scan returns only `cli.js:9` (`spawn` require for `--open`) and
+`app.js:325` (same-origin `fetch` wrapper). `node scripts/build.mjs --check`: OK (17 modules).
+Full `node --test tests`: 578 tests, 575 pass, 0 fail, 3 skipped (POSIX-only on Windows), 0 todo.
+`docs/SECURITY.md` and root `SECURITY.md` re-read: unchanged and accurate. `SR-020` and `SR-021`
+remain informational for 0.1.x.
 
 ## 8. Reporting
 
