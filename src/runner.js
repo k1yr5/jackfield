@@ -571,13 +571,17 @@ function createRunner(options = {}) {
     if (configured && configured.toLowerCase() !== "auto") return configured;
 
     const demoPick = demoOn || (engine && engine.kind === "demo");
+    let lookupError = "";
+    const noteError = (err) => {
+      if (!lookupError && err !== null && err !== undefined && err !== "") lookupError = formatError(err);
+    };
     if (typeof reg.getModelIds === "function") {
       try {
         const ids = await reg.getModelIds(engine, capability, { demo: demoOn });
         const id = pickModel(ids, capability, demoPick);
         if (id) return id;
-      } catch {
-        // try the next source
+      } catch (err) {
+        noteError(err);
       }
     }
 
@@ -596,8 +600,9 @@ function createRunner(options = {}) {
         }
         const id = pickModel(models, capability, demoPick);
         if (id) return id;
-      } catch {
-        // try the next source
+        if (status && status.error) noteError(status.error);
+      } catch (err) {
+        noteError(err);
       }
     }
 
@@ -610,8 +615,8 @@ function createRunner(options = {}) {
           const result = await reg.listModels(...args);
           const id = pickModel(result && Array.isArray(result.models) ? result.models : result, capability, demoPick);
           if (id) return id;
-        } catch {
-          // try another call shape
+        } catch (err) {
+          noteError(err);
         }
       }
     }
@@ -621,21 +626,25 @@ function createRunner(options = {}) {
         const result = demoOn ? await adapter.listModels(capability) : await adapter.listModels(engine, capability);
         const id = pickModel(result && Array.isArray(result.models) ? result.models : result, capability, demoPick);
         if (id) return id;
-      } catch {
+      } catch (err) {
+        noteError(err);
         if (demoPick) {
           try {
             const result = await adapter.listModels(engine, capability);
             const id = pickModel(result && Array.isArray(result.models) ? result.models : result, capability, demoPick);
             if (id) return id;
-          } catch {
-            // fall through to the fixed demo model table
+          } catch (err2) {
+            noteError(err2);
           }
         }
       }
     }
 
     if (demoPick && DEMO_MODELS[capability]) return DEMO_MODELS[capability];
-    return "";
+    const label = engine && engine.name ? engine.name : engineLabel(engine);
+    let message = `No model is available for engine "${label}". Set a default model or choose one in the step.`;
+    if (lookupError) message += ` (${lookupError})`;
+    throw new Error(message);
   }
 
   // ----- run state helpers -----

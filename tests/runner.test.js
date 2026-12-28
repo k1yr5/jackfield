@@ -6,6 +6,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { createRunner } = require("../src/runner.js");
+const { createDemo } = require("../src/demo.js");
 
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 
@@ -1024,4 +1025,194 @@ test("a demo engine picked in live mode resolves the demo model for the step cap
   assert.equal(run.steps[0].engine, "demo");
   assert.equal(run.steps[0].model, "demo-canvas-1");
   assert.equal(run.output.kind, "image");
+});
+
+test("model lookup failure surfaces the underlying refresh error without stack frames", async () => {
+  const adapter = makeAdapter({ chat: () => ({ text: "never", model: "m" }) });
+  const registry = createFakeRegistry({ adapters: { ollama: adapter }, models: {} });
+  registry.refreshEngine = async () => ({
+    online: false,
+    models: [],
+    error: "connect ECONNREFUSED 127.0.0.1:11434\n    at TCPConnectWrap (/home/me/engine.js:10:3)",
+  });
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: {} })],
+    pipelines: [pipeline("pip_offline", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi" }])],
+  });
+  const runner = createRunner({ store, artifacts: createFakeArtifacts(), registry, demo: false, emit: () => {} });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_offline", inputs: {} }).id);
+
+  assert.equal(run.status, "failed");
+  assert.match(run.error, /^No model is available for engine "ollama engine"/);
+  assert.match(run.error, /ECONNREFUSED 127\.0\.0\.1:11434/);
+  assert.ok(!run.error.includes("TCPConnectWrap"), run.error);
+  assert.ok(!run.error.includes("\n"), run.error);
+  assert.ok(run.error.length <= 400);
+  assert.equal(run.steps[0].status, "failed");
+  assert.equal(run.steps[0].error, run.error);
+  assert.equal(adapter.calls.length, 0, "the engine must not be called without a model");
+});
+
+test("cancel while tts is in flight saves no artifact and marks the step cancelled", async () => {
+  let release = null;
+  const speakAdapter = makeAdapter({
+    speak: () =>
+      new Promise((resolve) => {
+        release = () => resolve({ audio: Buffer.from("RIFF-late-audio"), mime: "audio/wav", model: "voice-1" });
+      }),
+  });
+  const store = createFakeStore({
+    engines: [engine("eng_tts", "tts", { config: { defaultModel: "voice-1" } })],
+    pipelines: [
+      pipeline("pip_tts_cancel", [
+        { id: "voice", type: "tts", title: "Say", text: "hello there" },
+        { id: "after", type: "template", title: "After", template: "never" },
+      ]),
+    ],
+  });
+  const artifacts = createFakeArtifacts();
+  const emitted = [];
+  const runner = createRunner({
+    store,
+    artifacts,
+    registry: createFakeRegistry({ adapters: { tts: speakAdapter } }),
+    demo: false,
+    emit: (run) => emitted.push(run),
+  });
+  const started = runner.startRun({ pipelineId: "pip_tts_cancel", inputs: {} });
+  await waitFor(
+    store,
+    started.id,
+    (r) => r.status === "running" && r.steps[0].status === "running" && typeof release === "function"
+  );
+  assert.equal(runner.cancel(started.id), true);
+  release();
+  const run = await waitFor(store, started.id);
+
+  assert.equal(speakAdapter.calls.length, 1);
+  assert.equal(artifacts.saves.length, 0, "audio that arrived after cancel must be discarded");
+  assert.equal(run.status, "cancelled");
+  assert.equal(run.output, null);
+  assert.equal(run.error, null);
+  assert.deepEqual(run.steps.map((s) => s.status), ["cancelled", "cancelled"]);
+  assert.equal(run.steps[0].error, null);
+  assert.equal(run.steps[0].output, null);
+  assert.equal(run.steps[0].engine, "tts");
+  assert.equal(run.steps[0].model, "voice-1");
+  assert.equal(typeof run.steps[0].durationMs, "number");
+  assert.equal(run.steps[1].startedAt, null);
+  assert.equal(emitted[emitted.length - 1].status, "cancelled");
+});
+
+test("tts and image default text/prompt to {{prev}}, and output passes a whole step ref through", async () => {
+  const demoAdapter = makeDemoAdapter();
+  const store = createFakeStore({
+    pipelines: [
+      pipeline("pip_media_chain", [
+        { id: "note", type: "template", title: "Note", template: "a quiet bench" },
+        { id: "voice", type: "tts", title: "Read" },
+        { id: "poster", type: "image", title: "Paint" },
+        { id: "out", type: "output", title: "Out", value: "{{steps.poster}}" },
+      ]),
+    ],
+  });
+  const artifacts = createFakeArtifacts();
+  const runner = createRunner({
+    store,
+    artifacts,
+    registry: createFakeRegistry(),
+    demo: demoAdapter,
+    emit: () => {},
+  });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_media_chain", inputs: {} }).id);
+
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.equal(demoAdapter.calls.speak.length, 1);
+  assert.equal(demoAdapter.calls.speak[0].text, "a quiet bench");
+  assert.equal(demoAdapter.calls.generate.length, 1);
+  assert.equal(demoAdapter.calls.generate[0].prompt, "a quiet bench");
+  assert.equal(demoAdapter.calls.generate[0].width, 768);
+  assert.equal(demoAdapter.calls.generate[0].height, 512);
+
+  assert.equal(artifacts.saves.length, 2);
+  assert.equal(artifacts.saves[0].kind, "audio");
+  assert.equal(artifacts.saves[0].name, "voice.wav");
+  assert.equal(artifacts.saves[1].kind, "image");
+  assert.equal(artifacts.saves[1].name, "poster.svg");
+  assert.equal(artifacts.saves[1].width, 768);
+  assert.equal(artifacts.saves[1].height, 512);
+
+  const expected = { kind: "image", artifactId: artifacts.saves[1].id, mime: "image/svg+xml", name: "poster.svg" };
+  assert.deepEqual(run.steps[3].output, expected);
+  assert.deepEqual(run.output, expected);
+});
+
+test("the now option drives createdAt, timestamps and durationMs", async () => {
+  let clock = 1000000;
+  const at = (ms) => new Date(ms).toISOString();
+  const adapter = makeAdapter({
+    chat: async () => {
+      clock += 250;
+      return { text: "timed", model: "m" };
+    },
+  });
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: "m" } })],
+    pipelines: [
+      pipeline("pip_now", [
+        { id: "ask", type: "llm", title: "Ask", prompt: "hi" },
+        { id: "out", type: "output", title: "Out", value: "{{prev}}" },
+      ]),
+    ],
+  });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { ollama: adapter } }),
+    demo: false,
+    now: () => clock,
+    emit: () => {},
+  });
+  const started = runner.startRun({ pipelineId: "pip_now", inputs: {} });
+  assert.equal(started.createdAt, at(1000000));
+  const run = await waitFor(store, started.id);
+
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.equal(run.createdAt, at(1000000));
+  assert.equal(run.startedAt, at(1000000));
+  assert.equal(run.endedAt, at(1000250));
+  assert.equal(run.durationMs, 250);
+  assert.equal(run.steps[0].startedAt, at(1000000));
+  assert.equal(run.steps[0].endedAt, at(1000250));
+  assert.equal(run.steps[0].durationMs, 250);
+  assert.equal(run.steps[1].durationMs, 0);
+});
+
+test("demo stt reads an uploaded audio artifact and transcribes with the demo model", async () => {
+  const demoAdapter = createDemo();
+  const store = createFakeStore({
+    pipelines: [
+      pipeline("pip_demo_stt", [
+        { id: "hear", type: "stt", title: "Hear", audio: "{{inputs.memo}}" },
+        { id: "out", type: "output", title: "Out", value: "{{prev}}" },
+      ]),
+    ],
+  });
+  const artifacts = createFakeArtifacts({
+    art_memo0001: { buffer: Buffer.alloc(32000, 1), mime: "audio/wav", name: "voice_memo_team_sync.wav" },
+  });
+  const runner = createRunner({
+    store,
+    artifacts,
+    registry: createFakeRegistry(),
+    demo: demoAdapter,
+    emit: () => {},
+  });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_demo_stt", inputs: { memo: "art_memo0001" } }).id);
+
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.equal(run.steps[0].engine, "demo");
+  assert.equal(run.steps[0].model, "demo-whisper-1");
+  assert.match(run.steps[0].output.text, /Voice memo team sync/);
+  assert.deepEqual(run.output, { kind: "text", text: run.steps[0].output.text });
 });
