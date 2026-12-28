@@ -1934,3 +1934,70 @@ test("transcribe/speak/listModels clamp very large timeouts to a safe maximum in
     }
   );
 });
+
+test("buildMultipart: plain Uint8Array buffers and offset views are sent byte for byte", () => {
+  // A view that starts part-way into a larger backing buffer: only the view's bytes may be sent.
+  const backing = new Uint8Array(64);
+  for (let i = 0; i < backing.length; i++) backing[i] = (i * 7 + 3) & 0xff;
+  backing.set([0x0d, 0x0a, 0x2d, 0x2d, 0x0a, 0x0d], 12); // CRLF--CRLF inside the bytes
+  const view = backing.subarray(9, 41);
+  assert.equal(Buffer.isBuffer(view), false, "plain Uint8Array, not a Buffer");
+  const built = buildMultipart(
+    { model: "whisper-1" },
+    { fieldName: "file", buffer: view, filename: "raw.bin", mime: "application/octet-stream" }
+  );
+  const boundary = boundaryOf(built.contentType);
+  const parts = parseMultipart(built.body, boundary);
+  assert.equal(parts.length, 2);
+  assert.equal(parts[0].name, "model");
+  assert.equal(parts[0].text, "whisper-1");
+  assert.equal(parts[1].name, "file");
+  assert.equal(parts[1].filename, "raw.bin");
+  assert.equal(parts[1].headers["content-type"], "application/octet-stream");
+  assert.equal(parts[1].content.length, 32);
+  assert.ok(parts[1].content.equals(Buffer.from(view)), "view bytes arrive unchanged");
+  assert.ok(!parts[1].content.equals(Buffer.from(backing)), "bytes outside the view are not sent");
+  assert.equal(built.body.toString("latin1").endsWith("--" + boundary + "--\r\n"), true, "closing boundary intact");
+
+  // A plain Uint8Array view over a Node Buffer's pooled memory behaves the same.
+  const pool = Buffer.from("xxxxPAYLOAD-yyyy");
+  const pooled = new Uint8Array(pool.buffer, pool.byteOffset + 4, 8);
+  assert.equal(Buffer.isBuffer(pooled), false);
+  const second = buildMultipart(null, { buffer: pooled, mime: "audio/mpeg" });
+  const secondParts = parseMultipart(second.body, boundaryOf(second.contentType));
+  assert.equal(secondParts.length, 1);
+  assert.equal(secondParts[0].content.toString("utf8"), "PAYLOAD-");
+  assert.equal(secondParts[0].name, "file");
+  assert.equal(secondParts[0].filename, "audio.mp3");
+  assert.equal(secondParts[0].headers["content-type"], "audio/mpeg");
+});
+
+test("URL validation: URLs that fail to parse (bad port, broken host) reject as 'not a valid address'", async () => {
+  const file = { buffer: SAMPLE_WAV, filename: "clip.wav", mime: "audio/wav" };
+  const cases = [
+    "http://127.0.0.1:99999",
+    "http://127.0.0.1:notaport",
+    "http://127.0.0.1:8880:80",
+    "http://host%zz:8880/tts",
+    "http://[2001:db8::1:8880",
+    "http://exa%20mple.com:8880",
+    "http://[::1]x:8880",
+  ];
+  for (const url of cases) {
+    await assert.rejects(transcribe({ engine: { url }, model: "whisper-1", file }), (err) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message, "The audio engine URL is not a valid address.", "transcribe " + url);
+      return true;
+    });
+    await assert.rejects(speak({ engine: { url }, model: "tts-1", text: "hi" }), (err) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message, "The audio engine URL is not a valid address.", "speak " + url);
+      return true;
+    });
+    await assert.rejects(listModels({ url }, "tts"), (err) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message, "The audio engine URL is not a valid address.", "listModels " + url);
+      return true;
+    });
+  }
+});
