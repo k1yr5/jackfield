@@ -2226,6 +2226,108 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.equal(unnamed.json.artifact.name, "upload", "an unnamed upload falls back to the name upload");
     assert.equal(unnamed.json.artifact.kind, "upload");
   });
+
+  test("an upload that declares more than 20 MB is refused with 413 before any body is sent", { timeout: 20000 }, async () => {
+    const declared = 20 * 1024 * 1024 + 1;
+    const artifactsDir = path.join(srv.dataDir, "artifacts");
+    const before = fs.existsSync(artifactsDir) ? fs.readdirSync(artifactsDir).sort() : [];
+    const res = await rawRequest(srv.port, {
+      method: "POST",
+      path: "/api/uploads?name=declared-huge.wav",
+      headers: { host: `127.0.0.1:${srv.port}`, "content-type": "audio/wav", "content-length": String(declared) },
+    });
+    assert.equal(res.status, 413, `expected 413 from the declared Content-Length alone, got ${res.status}: ${res.text.slice(0, 200)}`);
+    const body = JSON.parse(res.text);
+    assert.match(body.error, /20 MB/);
+    const after = fs.existsSync(artifactsDir) ? fs.readdirSync(artifactsDir).sort() : [];
+    assert.deepEqual(after, before, "a refused upload must not leave a file behind");
+  });
+});
+
+// Run history pruning: keep the newest 300 runs and drop older finished ones with their artifacts.
+describe("run history retention", { skip }, () => {
+  test("starting a run beyond 300 stored runs prunes the oldest finished runs and their artifacts", { timeout: 25000 }, async (t) => {
+    const other = await startServer();
+    try {
+      if (skipWithoutRunner(t, other)) return;
+      const store = other.app.store;
+      const artifacts = other.app.artifacts;
+      assert.ok(store && typeof store.addRun === "function", "the app should expose its store");
+      assert.ok(artifacts && typeof artifacts.saveBuffer === "function", "the app should expose its artifact store");
+      const pipeline = store.listPipelines()[0];
+      assert.ok(pipeline, "expected a seeded pipeline");
+      for (const r of store.listRuns({ limit: 100 })) store.deleteRun(r.id);
+
+      const start = Date.now() - 3600 * 1000;
+      const seeded = [];
+      for (let i = 0; i < 302; i++) {
+        const id = `run_${i.toString(16).padStart(10, "0")}`;
+        store.addRun({
+          id,
+          pipelineId: pipeline.id,
+          pipelineName: pipeline.name,
+          status: "succeeded",
+          inputs: { n: i },
+          steps: [],
+          output: { kind: "text", text: `seeded run ${i}` },
+          createdAt: new Date(start + i * 1000).toISOString(),
+          startedAt: new Date(start + i * 1000).toISOString(),
+          endedAt: new Date(start + i * 1000 + 500).toISOString(),
+          durationMs: 500,
+        });
+        seeded.push(id);
+      }
+      // Give the two oldest runs an artifact each: pruning must remove those too.
+      const oldestArtifact = artifacts.saveBuffer({
+        buffer: Buffer.from("<svg xmlns=\"http://www.w3.org/2000/svg\"/>", "utf8"),
+        mime: "image/svg+xml",
+        kind: "image",
+        name: "oldest.svg",
+        runId: seeded[0],
+        stepId: "s1",
+      });
+      const keptArtifact = artifacts.saveBuffer({
+        buffer: Buffer.from("<svg xmlns=\"http://www.w3.org/2000/svg\"/>", "utf8"),
+        mime: "image/svg+xml",
+        kind: "image",
+        name: "kept.svg",
+        runId: seeded[301],
+        stepId: "s1",
+      });
+
+      const started = await post(other.base, "/api/runs", { pipelineId: pipeline.id, inputs: fillInputs(pipeline) });
+      assert.equal(started.status, 202, started.text.slice(0, 300));
+      const fresh = await pollRun(other.base, started.json.run.id, { timeout: 10000 });
+      assert.equal(fresh.status, "succeeded", `fresh run failed: ${fresh.error}`);
+
+      // 302 seeded + 1 fresh = 303 → the 3 oldest seeded runs are dropped.
+      for (const gone of seeded.slice(0, 3)) {
+        const res = await get(other.base, `/api/runs/${gone}`);
+        assert.equal(res.status, 404, `run ${gone} should have been pruned`);
+        assert.equal(store.getRun(gone), null);
+      }
+      const survivor = await get(other.base, `/api/runs/${seeded[3]}`);
+      assert.equal(survivor.status, 200, "runs inside the newest 300 must survive pruning");
+      const freshRes = await get(other.base, `/api/runs/${fresh.id}`);
+      assert.equal(freshRes.status, 200);
+
+      const remaining = store.listRuns({ limit: 500 });
+      assert.equal(remaining.length, 300, "history should be capped at 300 runs");
+      assert.equal(remaining[0].id, fresh.id, "the fresh run is the newest entry");
+      assert.equal(remaining[299].id, seeded[3], "the oldest surviving run is the 4th seeded one");
+      assert.ok(remaining.some((r) => r.id === seeded[301]));
+
+      const goneArt = await get(other.base, `/api/artifacts/${oldestArtifact.id}`);
+      assert.equal(goneArt.status, 404, "artifacts of pruned runs must be removed");
+      assert.equal(store.getArtifact(oldestArtifact.id), null);
+      const keptArt = await get(other.base, `/api/artifacts/${keptArtifact.id}`);
+      assert.equal(keptArt.status, 200, "artifacts of surviving runs must stay");
+      assert.match(keptArt.headers.get("content-type") || "", /^image\/svg\+xml/);
+      assert.ok(keptArt.text.includes("<svg"));
+    } finally {
+      await other.close();
+    }
+  });
 });
 
 // token mode suite: spans multiple tests
