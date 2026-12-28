@@ -29,6 +29,9 @@ were created for this project and are distributed under the same license.
 | `docs/assets/illustrations/clock.png` | 1200 x 900 | Mustard twin-bell alarm clock with a blank cream dial and two ink hands, beside one closed teal rolled cable coil |
 | `docs/assets/illustrations/camera.png` | 1200 x 900 | Teal rangefinder camera with a bold orange lens ring and muted-blue glass, beside one closed muted-blue rolled cable coil |
 | `docs/assets/illustrations/toaster.png` | 1200 x 900 | Signal-orange two-slot toaster with two cream toast slices and an ink lever, beside one closed mustard rolled cable coil |
+| `docs/assets/illustrations/armchair.png` | 1200 x 900 | Mustard mid-century lounge armchair with a teal seat cushion, cream seat rail and two ink legs, beside one closed muted-blue rolled cable coil |
+| `docs/assets/illustrations/fan.png` | 1200 x 900 | Teal mid-century desk fan with a round ink-spoked cage and a mustard base, beside one closed signal-orange rolled cable coil |
+| `docs/assets/illustrations/typewriter.png` | 1200 x 900 | Muted-blue portable typewriter with a cream platen roller, a blank cream paper sheet and ten blank round cream keys, beside one closed mustard rolled cable coil |
 
 Art direction palette: putty `#EFEAE1`, ink `#1C1B18`, signal orange `#E4572E`, teal `#1E7F78`,
 mustard `#D9A21B`, blue `#4C7FB8`.
