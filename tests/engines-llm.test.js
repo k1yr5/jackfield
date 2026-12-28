@@ -1516,3 +1516,39 @@ test("both adapters clamp very large timeouts to a safe maximum instead of faili
     }
   );
 });
+
+test("both adapters trim the outgoing model name, preserve prompt/system text and reject blank models", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/api/chat") return sendJson(res, 200, { message: { content: "ok" } });
+      return sendJson(res, 200, { choices: [{ message: { content: "ok" } }] });
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      const prompt = "  Line one\nLine two  ";
+      const system = "  Be exact.\n";
+      assert.deepEqual(
+        await ollama.chat({ engine, model: "  qwen2.5:7b  ", system, prompt }),
+        { text: "ok", model: "qwen2.5:7b" }
+      );
+      assert.deepEqual(
+        await openai.chat({ engine, model: "  llama3  ", system, prompt }),
+        { text: "ok", model: "llama3" }
+      );
+      assert.deepEqual(requests[0].json.model, "qwen2.5:7b");
+      assert.deepEqual(requests[0].json.messages, [
+        { role: "system", content: system },
+        { role: "user", content: prompt },
+      ]);
+      assert.deepEqual(requests[1].json.model, "llama3");
+      assert.deepEqual(requests[1].json.messages, [
+        { role: "system", content: system },
+        { role: "user", content: prompt },
+      ]);
+      // A whitespace-only model is rejected before any request is made.
+      await assert.rejects(ollama.chat({ engine, model: "   ", prompt: "hi" }), /Choose a model/);
+      await assert.rejects(openai.chat({ engine, model: "\t\n", prompt: "hi" }), /Choose a model/);
+      assert.equal(requests.length, 2);
+    }
+  );
+});
