@@ -1226,6 +1226,169 @@ describe("jackfield server (demo mode)", { skip }, () => {
     });
     assert.equal(evilPost.status, 403, "foreign Host must be refused before any route runs");
   });
+
+  // ---------- failure path & remaining route contracts ----------
+
+  test("a failing step marks the run failed, skips the rest and never leaks a stack", async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const created = await post(
+      srv.base,
+      "/api/pipelines",
+      samplePipeline({
+        name: "Silent bench",
+        description: "Speech with nothing to read fails cleanly.",
+        inputs: [],
+        steps: [
+          { id: "blank", type: "template", template: "   " },
+          { id: "speak", type: "tts", text: "{{prev}}" },
+          { id: "result", type: "output", value: "{{prev}}" },
+        ],
+      })
+    );
+    assert.equal(created.status, 201, created.text);
+    const pipeline = created.json.pipeline;
+    const sse = await openSse(srv.base);
+    try {
+      await sse.waitForEvent((e) => e.event === "hello", { timeout: 3000, label: "hello event" });
+      const started = await post(srv.base, "/api/runs", { pipelineId: pipeline.id, inputs: {} });
+      assert.equal(started.status, 202, started.text);
+      assert.equal(started.json.run.status, "queued");
+      const runId = started.json.run.id;
+      assert.match(runId, RUN_ID_RE);
+
+      const run = await pollRun(srv.base, runId, { timeout: 10000 });
+      assert.equal(run.status, "failed", `expected the run to fail, got ${run.status}`);
+      assert.equal(typeof run.error, "string");
+      assert.ok(run.error.length > 0 && run.error.length <= 400, `error must be short and present: ${run.error}`);
+      assert.ok(!/\n\s+at\s/.test(run.error), "error must not carry a stack trace");
+      assert.deepEqual(run.steps.map((s) => s.status), ["done", "failed", "skipped"]);
+      assert.equal(run.steps[0].output.text, "   ");
+      assert.equal(run.steps[1].type, "tts");
+      assert.equal(typeof run.steps[1].error, "string");
+      assert.ok(run.steps[1].error.length > 0 && run.steps[1].error.length <= 400);
+      assert.equal(run.steps[1].output, null, "a failed step must not report output");
+      assert.equal(run.steps[2].output, null);
+      assert.ok(run.steps[2].startedAt === null || typeof run.steps[2].startedAt === "string", "a skipped step may carry a timestamp or none");
+      assert.equal(run.output, null, "a failed run has no output");
+      assert.equal(typeof run.durationMs, "number");
+      assert.equal(typeof run.endedAt, "string");
+      assert.equal(run.steps[1].endedAt !== null, true);
+
+      // The failed run is persisted and listed as a summary with no output.
+      const fetched = await get(srv.base, `/api/runs/${runId}`);
+      assert.equal(fetched.status, 200);
+      assert.equal(fetched.json.run.status, "failed");
+      assert.equal(fetched.json.run.error, run.error);
+      const listed = await get(srv.base, `/api/runs?pipelineId=${pipeline.id}`);
+      assert.equal(listed.status, 200);
+      const summary = listed.json.runs.find((r) => r.id === runId);
+      assert.ok(summary, "failed run should be listed");
+      assert.equal(summary.status, "failed");
+      assert.equal(summary.outputKind, null);
+      assert.equal(summary.outputPreview, "");
+      assert.equal(typeof summary.durationMs, "number");
+      assert.equal(summary.steps, undefined);
+
+      // SSE carried the failed transition.
+      const failedEvent = await sse.waitForEvent(
+        (e) => e.event === "run" && e.data && e.data.id === runId && e.data.status === "failed",
+        { timeout: 5000, label: "run failed SSE event" }
+      );
+      assert.equal(failedEvent.data.error, run.error);
+      assert.deepEqual(failedEvent.data.steps.map((s) => s.status), ["done", "failed", "skipped"]);
+
+      // A failed run cannot be cancelled afterwards.
+      const cancel = await post(srv.base, `/api/runs/${runId}/cancel`, {});
+      assert.equal(cancel.status, 409, cancel.text);
+    } finally {
+      await sse.close();
+      const removed = await del(srv.base, `/api/pipelines/${pipeline.id}`);
+      assert.equal(removed.status, 200);
+    }
+  });
+
+  test("HEAD /api/stream answers 200 with an empty body; item routes enforce 405 + Allow", async (t) => {
+    const head = await request(srv.base, "HEAD", "/api/stream");
+    assert.equal(head.status, 200, `HEAD /api/stream should be 200, got ${head.status}`);
+    assert.match(head.headers.get("content-type") || "", /text\/event-stream/);
+    assert.equal(head.buf.length, 0, "HEAD must not send a body");
+
+    const cases = [
+      ["GET", "/api/engines/discover", /POST/],
+      ["PATCH", "/api/engines/discover", /POST/],
+      ["DELETE", "/api/engines/discover", /POST/],
+      ["PUT", "/api/engines/eng_0000000000", /GET/],
+      ["POST", "/api/engines/eng_0000000000", /PATCH/],
+      ["GET", "/api/engines/eng_0000000000/refresh", /POST/],
+      ["DELETE", "/api/pipelines/pip_0000000000/duplicate", /POST/],
+      ["GET", "/api/runs/run_0000000000/cancel", /POST/],
+      ["POST", "/api/runs/run_0000000000/cancel/extra", null],
+    ];
+    for (const [method, pathname, allowPattern] of cases) {
+      const res = await request(srv.base, method, pathname, method === "GET" || method === "DELETE" ? {} : { body: {} });
+      if (allowPattern) {
+        assert.equal(res.status, 405, `${method} ${pathname}: expected 405, got ${res.status} ${res.text.slice(0, 120)}`);
+        assert.match(res.headers.get("content-type") || "", /application\/json/);
+        assert.equal(typeof res.json.error, "string");
+        assert.match(res.headers.get("allow") || "", allowPattern, `${method} ${pathname}: unexpected Allow header`);
+      } else {
+        assert.equal(res.status, 404, `${method} ${pathname}: expected 404, got ${res.status}`);
+        assert.equal(typeof res.json.error, "string");
+      }
+    }
+
+    t.after(async () => {
+      if (ctx.extraRunId) await del(srv.base, `/api/runs/${ctx.extraRunId}`);
+    });
+    const started = await post(srv.base, "/api/runs", {
+      pipelineId: ctx.quickPipeline.id,
+      inputs: fillInputs(ctx.quickPipeline, QUESTION),
+    });
+    assert.equal(started.status, 202, started.text);
+    ctx.extraRunId = started.json.run.id;
+    const done = await pollRun(srv.base, ctx.extraRunId, { timeout: 10000 });
+    assert.equal(done.status, "succeeded", `run failed: ${done.error}`);
+    const wrongMethod = await post(srv.base, `/api/runs/${ctx.extraRunId}`, {});
+    assert.equal(wrongMethod.status, 405, `POST on an existing run should be 405, got ${wrongMethod.status}`);
+    assert.match(wrongMethod.headers.get("allow") || "", /GET/);
+    assert.match(wrongMethod.headers.get("allow") || "", /DELETE/);
+    assert.match(wrongMethod.headers.get("content-type") || "", /application\/json/);
+    const putCancel = await put(srv.base, `/api/runs/${ctx.extraRunId}/cancel`, {});
+    assert.equal(putCancel.status, 405, "cancel only accepts POST");
+    assert.match(putCancel.headers.get("allow") || "", /POST/);
+  });
+
+  test("POST /api/engines rejects bad kind, scheme, name and oversized workflowJson with 400", async () => {
+    const cases = [
+      ["unknown kind", { kind: "not-a-kind" }, /kind/i],
+      ["non-http url", { kind: "ollama", url: "ftp://127.0.0.1:11434" }, /url|http/i],
+      ["name over 60 chars", { kind: "ollama", name: "n".repeat(61) }, /name/i],
+      ["workflowJson over 60000 chars", { kind: "comfyui", config: { workflowJson: "w".repeat(60001) } }, /workflowJson/i],
+    ];
+    const before = (await get(srv.base, "/api/engines")).json.engines.map((e) => e.id);
+    for (const [label, body, pattern] of cases) {
+      const res = await post(srv.base, "/api/engines", body);
+      assert.equal(res.status, 400, `${label}: expected 400, got ${res.status} ${res.text.slice(0, 160)}`);
+      assert.equal(typeof res.json.error, "string", `${label}: expected a JSON error`);
+      assert.match(res.json.error, pattern, `${label}: unexpected message "${res.json.error}"`);
+    }
+    const after = (await get(srv.base, "/api/engines")).json.engines.map((e) => e.id);
+    assert.deepEqual(after, before, "rejected engines must not be stored");
+  });
+
+  test("GET /api/state keeps the data directory private and reports the package version", async () => {
+    const pkg = require("../package.json");
+    const res = await get(srv.base, "/api/state");
+    assert.equal(res.status, 200);
+    const meta = res.json.meta;
+    assert.equal(meta.name, "jackfield");
+    assert.equal(meta.version, pkg.version);
+    assert.equal(meta.mode, "demo");
+    assert.equal(meta.demo, true);
+    assert.equal(meta.dataDir, undefined, "meta must not expose the data directory");
+    assert.ok(!res.text.includes(srv.dataDir), "state must not leak the absolute dataDir path");
+    assert.ok(!res.text.includes(srv.dataDir.replace(/\\/g, "\\\\")), "state must not leak the escaped dataDir path");
+  });
 });
 
 // token mode suite: spans multiple tests
@@ -1374,5 +1537,45 @@ describe("jackfield server (token mode)", { skip }, () => {
     assert.ok(names.includes("Header wins"));
     assert.ok(!names.includes("Should not exist"), "the refused POST must not have created a pipeline");
     assert.equal((await del(srv.base, `/api/pipelines/${allowedPost.json.pipeline.id}`, { headers: authHeaders })).status, 200);
+  });
+
+  test("SSE stream needs a valid token, then delivers hello and run events", async () => {
+    const denied = await get(srv.base, "/api/stream");
+    assert.equal(denied.status, 401, "stream without a token must be 401");
+    assert.equal(typeof denied.json.error, "string");
+    const deniedSse = await openSse(srv.base);
+    try {
+      assert.equal(deniedSse.res.status, 401);
+    } finally {
+      await deniedSse.close();
+    }
+
+    const authHeaders = { "x-jackfield-token": TOKEN };
+    const created = await post(srv.base, "/api/pipelines", quickLlmPipeline({ name: "Token stream bench" }), { headers: authHeaders });
+    assert.equal(created.status, 201, created.text);
+    const pipeline = created.json.pipeline;
+    const sse = await openSse(srv.base, { headers: authHeaders });
+    try {
+      assert.equal(sse.res.status, 200);
+      assert.match(sse.res.headers.get("content-type") || "", /text\/event-stream/);
+      const hello = await sse.waitForEvent((e) => e.event === "hello", { timeout: 3000, label: "hello event" });
+      assert.equal(hello.data.mode, "demo");
+      assert.equal(typeof hello.data.version, "string");
+
+      const started = await post(srv.base, "/api/runs", { pipelineId: pipeline.id, inputs: { question: "How quiet is the bench?" } }, { headers: authHeaders });
+      assert.equal(started.status, 202, started.text);
+      const runId = started.json.run.id;
+      const done = await pollRun(srv.base, runId, { timeout: 10000, headers: authHeaders });
+      assert.equal(done.status, "succeeded", `run failed: ${done.error}`);
+      const finalEvent = await sse.waitForEvent(
+        (e) => e.event === "run" && e.data && e.data.id === runId && e.data.status === "succeeded",
+        { timeout: 5000, label: "run succeeded SSE event" }
+      );
+      assert.equal(finalEvent.data.output.kind, "text");
+      assert.ok(finalEvent.data.output.text.trim().length > 0);
+    } finally {
+      await sse.close();
+      assert.equal((await del(srv.base, `/api/pipelines/${pipeline.id}`, { headers: authHeaders })).status, 200);
+    }
   });
 });
