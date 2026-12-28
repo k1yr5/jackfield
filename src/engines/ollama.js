@@ -89,6 +89,24 @@ function optionNumber(value, fallback, name) {
   return n;
 }
 
+// Reasoning models (gpt-oss, qwen3, deepseek-r1, ...) may spend a long time thinking before
+// they answer, which is rarely wanted in a short pipeline step. Ollama takes a top-level `think`
+// field on /api/chat: true or false, and (for gpt-oss) "low" / "medium" / "high". The field is
+// left out unless the caller passes `think` or the engine config sets `think`, so other models
+// and servers see exactly the documented request body. An explicit `think` argument wins over
+// engine.config.think. Booleans pass through; level names are trimmed and lowercased. Anything
+// else is a clear Error instead of a silently ignored typo or a confusing 400 from Ollama.
+const THINK_LEVELS = new Set(["low", "medium", "high"]);
+
+function thinkOption(value, source) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string" && THINK_LEVELS.has(value.trim().toLowerCase())) {
+    return value.trim().toLowerCase();
+  }
+  throw new Error(`Ollama chat option ${source} must be true, false, "low", "medium" or "high".`);
+}
+
 // GET /api/tags -> { models: [{ id, name, sizeBytes? }] }
 async function listModels(engine, options = {}) {
   const base = apiBase(engine);
@@ -123,7 +141,8 @@ async function listModels(engine, options = {}) {
 
 // POST /api/chat -> { text, model }
 async function chat(input) {
-  const { engine, model, system, prompt, temperature, maxTokens, timeoutMs } = input && typeof input === "object" ? input : {};
+  const { engine, model, system, prompt, temperature, maxTokens, timeoutMs, think } =
+    input && typeof input === "object" ? input : {};
   const base = apiBase(engine);
   const modelName = typeof model === "string" ? model.trim() : "";
   if (!modelName) throw new Error("Choose a model before sending a chat request to Ollama.");
@@ -138,12 +157,17 @@ async function chat(input) {
   const max = Math.floor(optionNumber(maxTokens, DEFAULT_MAX_TOKENS, "maxTokens"));
   if (max <= 0) throw new Error("Ollama chat option maxTokens must be greater than zero.");
 
+  const configuredThink = engine && engine.config && typeof engine.config === "object" ? engine.config.think : undefined;
+  const thinkValue = think !== undefined ? think : configuredThink;
+  const thinkField = thinkOption(thinkValue, think !== undefined ? "think" : "config.think");
+
   const body = {
     model: modelName,
     stream: false,
     messages,
     options: { temperature: temp, num_predict: max },
   };
+  if (thinkField !== undefined) body.think = thinkField;
 
   const { json, text: replyText } = await fetchJson(joinUrl(base, "/api/chat"), {
     method: "POST",

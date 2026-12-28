@@ -1597,3 +1597,108 @@ test("ollama tolerates an OpenAI-compatible /v1 suffix on engine.url and keeps o
     }
   );
 });
+
+test("ollama.chat omits think by default and forwards engine.config.think as a top-level field", async () => {
+  await withServer(
+    (req, res) => sendJson(res, 200, { model: "qwen3:8b", message: { role: "assistant", content: "ok" } }),
+    async (origin, requests) => {
+      // Default: the documented body only - no think field at all.
+      const plain = await ollama.chat({ engine: { url: origin, config: {} }, model: "qwen3:8b", prompt: "hi" });
+      assert.deepEqual(plain, { text: "ok", model: "qwen3:8b" });
+      assert.deepEqual(Object.keys(requests[0].json), ["model", "stream", "messages", "options"]);
+      assert.equal("think" in requests[0].json, false);
+
+      // engine.config.think: booleans pass through, gpt-oss levels are trimmed and lowercased.
+      const cases = [
+        [false, false],
+        [true, true],
+        ["low", "low"],
+        [" HIGH ", "high"],
+        ["Medium", "medium"],
+      ];
+      for (const [configured, expected] of cases) {
+        const engine = { url: origin, config: { think: configured } };
+        const result = await ollama.chat({ engine, model: "qwen3:8b", prompt: "hi" });
+        assert.deepEqual(result, { text: "ok", model: "qwen3:8b" });
+        const sent = requests[requests.length - 1].json;
+        assert.equal(sent.think, expected, `think for config ${JSON.stringify(configured)}`);
+        assert.deepEqual(Object.keys(sent), ["model", "stream", "messages", "options", "think"]);
+        assert.deepEqual(sent.options, { temperature: 0.7, num_predict: 1024 });
+        assert.deepEqual(sent.messages, [{ role: "user", content: "hi" }]);
+      }
+
+      // The toggle belongs to Ollama's native API; the OpenAI-compatible adapter ignores
+      // engine.config.think and keeps sending only the documented chat-completions body.
+      await openai
+        .chat({ engine: { url: origin, config: { think: false } }, model: "qwen3:8b", prompt: "hi" })
+        .then(
+          () => assert.fail("openai.chat must not accept Ollama's message.content reply shape"),
+          (err) => assert.match(err.message, /replied without choices/)
+        );
+      assert.equal(requests.length, 7);
+      assert.deepEqual(Object.keys(requests[6].json), ["model", "messages", "temperature", "max_tokens"]);
+      assert.equal("think" in requests[6].json, false);
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
+
+test("ollama.chat lets an explicit think argument override engine.config.think (null clears it)", async () => {
+  await withServer(
+    (req, res) => sendJson(res, 200, { message: { content: "ok" } }),
+    async (origin, requests) => {
+      const off = { url: origin, config: { think: false } };
+      const on = { url: origin, config: { think: true } };
+
+      // Explicit value wins in either direction; the reply falls back to the requested model.
+      assert.deepEqual(await ollama.chat({ engine: off, model: "m", prompt: "hi", think: true }), { text: "ok", model: "m" });
+      assert.equal(requests[0].json.think, true);
+      assert.equal(requests[0].json.model, "m");
+
+      await ollama.chat({ engine: on, model: "m", prompt: "hi", think: false });
+      assert.equal(requests[1].json.think, false);
+
+      await ollama.chat({ engine: on, model: "m", prompt: "hi", think: "Low" });
+      assert.equal(requests[2].json.think, "low");
+
+      // undefined falls back to config; null explicitly clears it and omits the field.
+      await ollama.chat({ engine: on, model: "m", prompt: "hi", think: undefined });
+      assert.equal(requests[3].json.think, true);
+      await ollama.chat({ engine: on, model: "m", prompt: "hi", think: null });
+      assert.equal("think" in requests[4].json, false);
+      assert.deepEqual(Object.keys(requests[4].json), ["model", "stream", "messages", "options"]);
+
+      assert.equal(requests.length, 5);
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
+
+test("ollama.chat rejects unusable think values with a clear message before sending anything", async () => {
+  await withServer(
+    (req, res) => sendJson(res, 200, { message: { content: "ok" } }),
+    async (origin, requests) => {
+      const badConfigs = ["maybe", "highish", "", 1, 0, {}, [], ["high"]];
+      for (const think of badConfigs) {
+        const engine = { url: origin, config: { think } };
+        await assert.rejects(
+          ollama.chat({ engine, model: "m", prompt: "hi" }),
+          /Ollama chat option config\.think must be true, false, "low", "medium" or "high"\./,
+          `config think ${JSON.stringify(think)}`
+        );
+      }
+      for (const think of ["extreme", "", 1, {}, []]) {
+        await assert.rejects(
+          ollama.chat({ engine: { url: origin, config: { think: false } }, model: "m", prompt: "hi", think }),
+          /Ollama chat option think must be true, false, "low", "medium" or "high"\./,
+          `explicit think ${JSON.stringify(think)}`
+        );
+      }
+      // A bad config value still yields to a valid explicit one.
+      const ok = await ollama.chat({ engine: { url: origin, config: { think: "nope" } }, model: "m", prompt: "hi", think: false });
+      assert.deepEqual(ok, { text: "ok", model: "m" });
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].json.think, false);
+    }
+  );
+});
