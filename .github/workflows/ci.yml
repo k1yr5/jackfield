@@ -14,7 +14,10 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Superseded branch and pull-request runs are cancelled to save runners, but runs on main are
+  # always finished: cancelling them would leave recent commits on the default branch without a
+  # complete CI verdict (tests, single-file smoke, container and Compose checks).
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
