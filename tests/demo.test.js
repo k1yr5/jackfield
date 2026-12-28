@@ -259,6 +259,59 @@ test("chat does not treat every instruction that starts with write, make, give, 
   assert.match(systemLed.text, /^Summary\n/);
 });
 
+test("chat ignores generic respond/response wording in the system prompt", async () => {
+  const systems = [
+    "Respond in plain language and keep answers concise.",
+    "Answer questions clearly. Format your response as a short paragraph.",
+    "You are a careful, concise assistant. Answer in plain language.",
+  ];
+  for (const system of systems) {
+    const res = await demo.chat({ system, prompt: "What is a patch panel?" });
+    assert.match(res.text, /^Your question touches on /, system);
+    assert.ok(res.text.includes("patch"));
+    assert.ok(res.text.includes("panel"));
+    assert.ok(!res.text.startsWith("Draft reply"), system);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, system);
+  }
+
+  const aboutEmail = await demo.chat({
+    system: "You are a concise assistant.",
+    prompt: "Explain how to write an email that gets a reply.",
+  });
+  assert.match(aboutEmail.text, /^Your question touches on /);
+  assert.ok(!aboutEmail.text.startsWith("Draft reply"));
+
+  // Systems that really describe reply drafting still reach the reply branch.
+  for (const system of [
+    "You draft helpful responses for customers.",
+    "You write short, calm replies to customers.",
+    "You respond to customer emails in a warm tone.",
+    "Write a calm, short, friendly reply to the message.",
+  ]) {
+    const res = await demo.chat({ system, prompt: "The lamp arrived broken." });
+    assert.match(res.text, /^Draft reply\n/, system);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, system);
+  }
+});
+
+test("chat, transcribe and speak echo a supplied model name and fall back to the demo id", async () => {
+  const custom = "my-local-model";
+  assert.equal((await demo.chat({ model: custom, prompt: "What is a patch panel?" })).model, custom);
+  const heard = await demo.transcribe({ model: custom, file: { buffer: Buffer.alloc(32000), filename: "voice-memo-2.wav" } });
+  assert.equal(heard.model, custom);
+  const spoken = await demo.speak({ model: custom, text: "Hello" });
+  assert.equal(spoken.model, custom);
+
+  for (const blank of [undefined, null, "", "   "]) {
+    assert.equal((await demo.chat({ model: blank, prompt: "Hello" })).model, "demo-text-1");
+    assert.equal(
+      (await demo.transcribe({ model: blank, file: { buffer: Buffer.alloc(32000), filename: "memo.wav" } })).model,
+      "demo-whisper-1"
+    );
+    assert.equal((await demo.speak({ model: blank, text: "Hello" })).model, "demo-speech-1");
+  }
+});
+
 // ---------------------------------------------------------------------------
 // chat: summary
 // ---------------------------------------------------------------------------

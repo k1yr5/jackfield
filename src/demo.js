@@ -159,7 +159,7 @@ const DEMO_NOTE_GENERAL =
 const WANTS_ACTIONS =
   /\b(action items?|action points?|task list|to-?do list|(?:extract|list|pull out|find|identify|collect|give me|create|make|turn)\b[^.\n]{0,48}\b(?:tasks?|todos?|to-dos?|action items?|next steps?))\b/i;
 const WANTS_REPLY_SYSTEM =
-  /\b(repl(?:y|ies|ying)|respond(?:ing)?|response|write back|draft(?:ing)? (?:a |an |the )?(?:reply|response|email|message))\b/i;
+  /\brepl(?:y|ies|ying)\b|\bwrite back\b|\b(?:draft|write|compose|craft|prepare)\s+(?:me\s+|us\s+)?(?:a\s+|an\s+|the\s+)?(?:\w+\s+){0,3}(?:responses?|emails?|messages?)\b|\bcreate\s+(?:me\s+)?(?:a\s+|an\s+|the\s+)?(?:\w+\s+){0,2}(?:reply|response)\b|\brespond(?:s|ing)?\s+to\s+(?:[\w-]+\s+){0,2}(?:emails?|messages?|replies?|customers?|clients?)\b/i;
 // A prompt asks for a reply only when it actually names a reply, email or message
 // ("Reply to Sam: …", "Write a short, calm reply to …", "Help me draft an email to …").
 // Bare instruction verbs ("Write a haiku", "Give me ideas", "Help me understand") must fall

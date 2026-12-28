@@ -87,7 +87,9 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    suggested next step.
 
 Every branch closes with one short line naming the built-in demo engine, and no input (including
-an empty prompt) ever produces empty text. The demo engine always reports `model: "demo-text-1"`.
+an empty prompt) ever produces empty text. `chat` reports `demo-text-1` unless a model name is
+supplied, in which case that name is echoed back. A system prompt that merely says "respond in
+plain language" or "format your response as a paragraph" is not treated as a reply request.
 
 ### `transcribe({ model, file, language }) → { text, model, durationSec }`
 
@@ -99,6 +101,7 @@ an empty prompt) ever produces empty text. The demo engine always reports `model
   adds two sentences about the memo topic using keywords from the filename. Generic names like
   `voice-memo-2` get a neutral recap instead.
 - `language` is accepted for signature parity and does not change the output.
+- `model` defaults to `demo-whisper-1`; a supplied model name is echoed back.
 
 ### `speak({ model, text, voice }) → { audio, mime, durationSec, model }`
 
@@ -112,8 +115,8 @@ an empty prompt) ever produces empty text. The demo engine always reports `model
   on every note plus a short fade in and out. The melody, register and note length are chosen
   from a hash of the text, so the same text always yields identical bytes and a different text
   yields different audio.
-- `mime` is `"audio/wav"`, `model` is `"demo-speech-1"`. `voice` is accepted for parity and does
-  not change the audio.
+- `mime` is `"audio/wav"`, `model` defaults to `"demo-speech-1"` (a supplied model name is
+  echoed back). `voice` is accepted for parity and does not change the audio.
 
 ### `generate({ model, prompt, negative, width, height, seed }) → { image, mime, width, height, seed }`
 
