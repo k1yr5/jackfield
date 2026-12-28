@@ -8,8 +8,8 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `eec24ae`, sixteenth review pass; deltas re-checked at
-`1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (commit `274f01a`, seventeenth review pass; deltas re-checked at
+`eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -300,6 +300,32 @@ Addendum (same sixteenth pass, late deltas `6297de4`, `bb63de8`): `6297de4` touc
 repetition (`{0,24}?`, `{0,40}?`, `(?!\bbut\b)`) on user-authored system-prompt text in demo
 mode only; no network, filesystem, token, DOM or command surface is involved. Demo output is
 still rendered as text by the UI. No new exposure.
+
+Re-checked at `274f01a` (seventeenth pass; commits `883531c`..`274f01a`): **no open finding.**
+- `scripts/install.sh` (`274f01a`): new `quote_target()` wraps the installed path in double
+  quotes when it contains anything outside `[A-Za-z0-9._/@:+,=-]` and backslash-escapes `\`, `"`,
+  `$` and backtick first (`sed -e 's/[\\"$`]/\\&/g'`), which is exactly the set POSIX sh treats
+  specially inside double quotes, so a path with spaces, `$(...)`, backticks or newlines prints
+  as inert literal text in the next-steps hints. It is display-only; nothing printed is executed
+  by the installer, and download, checksum, target resolution and `chmod` are unchanged. The
+  final hint now prints the repository URL for the service unit instead of a relative file path.
+- `.github/workflows/ci.yml` (`274f01a`): two `need()` assertions on the new helper text plus a
+  packaging job check that runs the installer into a path with a space and a path with `$` and
+  asserts the printed lines are quoted; no new secrets, permissions, triggers or actions.
+- `src/ui/app.js` (`6861d72`, rebuilt `src/ui/bundle.js` + `jackfield.js` in sync,
+  `build.mjs --check` OK, 17 modules): SSE events for a tracked run now refresh
+  `editor.lastRun` on any route, and returning to the editor reconciles `editor.lastRun` from
+  `runCache` before `renderRunStatus()`. `renderRunStatus()` (`:2153-2177`) only appends nodes
+  built with `mk()` / `textContent` (status class from the fixed `RUN_STATUS` map, run id
+  through `encodeURIComponent`); the sink scan over `src/ui/app.js` still returns zero matches.
+  No token, URL, storage or network change.
+- `tests/qa-api.test.js` (`9760f27`): test file and comments only (adds a skipped regression test
+  for the demo discover `added` field, QA finding F-15, which is a response-shape gap, not a
+  security issue).
+- `src/server.js`, `src/cli.js`, `src/engines/*`, `src/runner.js`, `src/store.js`,
+  `src/artifacts.js`, `src/template.js`, `src/demo.js`, the container files and the service unit
+  are unchanged since the sixteenth pass (`git diff --stat eec24ae..274f01a` lists only
+  `scripts/install.sh`, `src/demo.js`, `src/ui/app.js`, the two bundles, CI, tests and docs).
 
 ## 1. What jackfield is (and is not)
 
