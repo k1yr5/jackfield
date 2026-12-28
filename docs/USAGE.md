@@ -477,6 +477,8 @@ Limits and errors:
 - The filename comes from `?name=`, or the `X-Filename` header, and defaults to `upload`.
 - Uploads live in the data directory alongside other artifacts and stay there until removed with the rest of the data directory; no run is required.
 
+What the two upload kinds can do in v0.1: an audio upload is transcribed when an `stt` step's `audio` field resolves to its artifact id. An image upload is stored, previewed in the editor's run form and passed to later steps as its artifact id, but image steps (`comfyui`, `a1111`) are prompt-to-image only and do not receive the uploaded file. See [FAQ.md](FAQ.md#can-i-use-an-uploaded-image-as-the-starting-image-for-comfyui-or-automatic1111).
+
 Pass the artifact id as the value of an audio or image input. The starter pipeline "Voice memo → summary" has an audio input with the key `memo` and an STT step with `"audio": "{{inputs.memo}}"`:
 
 ```bash

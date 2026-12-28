@@ -74,6 +74,14 @@ in, and paste it into the engine's `workflowJson` config or an image step's `wor
 String tokens go inside JSON quotes; numeric tokens are written without quotes (`"seed": {{SEED}}`).
 [ENGINES.md](ENGINES.md#comfyui--comfyui) has the full rules.
 
+### Can I use an uploaded image as the starting image for ComfyUI or AUTOMATIC1111?
+
+No, not in v0.1. Image steps are prompt-to-image: jackfield sends the rendered prompt (and
+negative prompt, size, steps and seed) as text, and neither the ComfyUI nor the AUTOMATIC1111
+adapter has an image-to-image or inpainting path. An image input is still stored and available to
+later steps as an artifact id, but it is not sent to an image engine. See
+[ENGINES.md](ENGINES.md#comfyui--comfyui).
+
 ### Does jackfield need Python, CUDA or Docker?
 
 No. It needs Node.js 22.5 or newer and nothing else: no npm install, no Python environment, no

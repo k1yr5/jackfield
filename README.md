@@ -39,8 +39,10 @@ a product instead of a script folder.
   is a real SVG.
 - **Live run view.** Watch each step turn over as it runs, with the text it produced and any
   audio or image artifact ready to play or download.
-- **Uploads for audio and image inputs.** Drop in a clip or a photo, then pass it to a pipeline
-  by artifact id (the page does this for you).
+- **Uploads for audio and image inputs.** Drop in a clip or a photo and pass it to a pipeline as
+  an artifact id (the page does this for you). Audio uploads are what `stt` steps transcribe;
+  image uploads are stored and passed along as artifact references. Image steps are
+  prompt-to-image in v0.1, so an uploaded picture is not sent to ComfyUI or AUTOMATIC1111.
 - **Runs history.** Every run is stored in SQLite — pipeline, inputs, step timings, errors and
   output — and stays there across restarts.
 - **HTTP API and SSE.** Every action on the page has a small JSON endpoint behind it, and
@@ -124,7 +126,7 @@ Exact requests, response fields and engine quirks are in [docs/ENGINES.md](docs/
 ## Run a pipeline from the API
 
 Every instance seeds a few starter pipelines on first run. List them, then start a run with
-`POST /api/runs`:
+`POST /api/runs`. The starter *Ask a local model* takes one text input, `question`:
 
 ```bash
 curl -s http://127.0.0.1:4340/api/pipelines
