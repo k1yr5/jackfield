@@ -3734,6 +3734,29 @@
     }
     if (els.engineList) els.engineList.addEventListener("click", onEngineListClick);
     if (els.btnDiscover) els.btnDiscover.addEventListener("click", onDiscoverClick);
+    // The skip link must not write "#main" into the hash: the router would ignore it now
+    // and reopen Desk on the next reload. Move focus and scroll, keep the route hash.
+    var skipLink = document.querySelector(".skip-link");
+    if (skipLink) {
+      skipLink.addEventListener("click", function (ev) {
+        if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+        var main = document.getElementById("main");
+        if (!main) return;
+        ev.preventDefault();
+        try {
+          main.focus({ preventScroll: true });
+        } catch (e) {
+          main.focus();
+        }
+        if (typeof main.scrollIntoView === "function") {
+          try {
+            main.scrollIntoView({ block: "start" });
+          } catch (e) {
+            /* ignore */
+          }
+        }
+      });
+    }
     window.addEventListener("hashchange", function () {
       handleRoute(false);
     });
