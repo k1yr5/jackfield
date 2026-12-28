@@ -1494,6 +1494,113 @@ test("model resolution caps explicit, configured and listed model ids at 80 char
   assert.equal(listed.run.steps[0].model, cappedId);
 });
 
+test("demo mode can come from the registry alone: useDemo flag, useDemo factory or mode string", async () => {
+  const demoIds = ["demo-text-1", "demo-whisper-1", "demo-speech-1", "demo-canvas-1"];
+  const steps = [
+    { id: "ask", type: "llm", title: "Ask", prompt: "Summarize {{inputs.note}}" },
+    { id: "voice", type: "tts", title: "Say", text: "{{prev}}" },
+    { id: "out", type: "output", title: "Out", value: "{{steps.voice.artifact}}" },
+  ];
+  const variants = [
+    { opts: { adapters: { demo: createDemo() } }, extra: { useDemo: true } },
+    { opts: {}, extra: { useDemo: () => createDemo() } },
+    { opts: { adapters: { demo: createDemo() } }, extra: { mode: "demo" } },
+    // A union model list in a different order still resolves the demo model for each capability.
+    { opts: { adapters: { demo: createDemo() }, models: { demo: demoIds.slice().reverse() } }, extra: { mode: "demo" } },
+  ];
+  for (const { opts, extra } of variants) {
+    const store = createFakeStore({ pipelines: [pipeline("pip_flag", steps)] });
+    const artifacts = createFakeArtifacts();
+    const registry = Object.assign(createFakeRegistry(opts), extra);
+    const runner = createRunner({ store, artifacts, registry, emit: () => {} });
+    const run = await waitFor(store, runner.startRun({ pipelineId: "pip_flag", inputs: { note: "the bench is tidy" } }).id);
+    assert.equal(run.status, "succeeded", run.error || "");
+    assert.equal(run.steps[0].engine, "demo");
+    assert.equal(run.steps[0].model, "demo-text-1");
+    assert.equal(run.steps[1].engine, "demo");
+    assert.equal(run.steps[1].model, "demo-speech-1");
+    assert.equal(run.steps[1].output.kind, "audio");
+    assert.equal(run.output.kind, "audio");
+    assert.equal(run.output.artifactId, artifacts.saves[0].id);
+  }
+});
+
+test("model fallback order: registry.getModelIds, then registry.listModels, then adapter.listModels", async () => {
+  const runWith = async (registry) => {
+    const store = createFakeStore({
+      engines: [engine("eng_llm", "ollama")],
+      pipelines: [pipeline("pip_m", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi" }])],
+    });
+    const runner = createRunner({ store, artifacts: createFakeArtifacts(), registry, demo: false, emit: () => {} });
+    return waitFor(store, runner.startRun({ pipelineId: "pip_m", inputs: {} }).id);
+  };
+
+  // 1. A registry model cache is asked first and skips refreshEngine entirely.
+  const cachedAdapter = makeAdapter({ chat: (args) => ({ text: "ok", model: args.model }) });
+  const cached = createFakeRegistry({ adapters: { ollama: cachedAdapter }, models: { ollama: ["from-refresh"] } });
+  const cacheCalls = [];
+  cached.getModelIds = async (eng, capability) => {
+    cacheCalls.push([eng.id, capability]);
+    return ["from-cache", "second-choice"];
+  };
+  cached.listModels = async () => {
+    throw new Error("listModels should not be called when the cache answers");
+  };
+  const fromCache = await runWith(cached);
+  assert.equal(fromCache.status, "succeeded", fromCache.error || "");
+  assert.equal(cachedAdapter.calls[0].model, "from-cache");
+  assert.equal(fromCache.steps[0].model, "from-cache");
+  assert.deepEqual(cacheCalls, [["eng_llm", "llm"]]);
+  assert.equal(cached.refreshCalls.length, 0);
+
+  // 2. A failing cache lookup falls through; registry.listModels answers when refresh has nothing.
+  const listedAdapter = makeAdapter({ chat: (args) => ({ text: "ok", model: args.model }) });
+  const listed = createFakeRegistry({ adapters: { ollama: listedAdapter }, models: {} });
+  listed.getModelIds = async () => {
+    throw new Error("cache unavailable");
+  };
+  const listCalls = [];
+  listed.listModels = async (eng, capability) => {
+    listCalls.push([eng.id, capability]);
+    return { models: [{ id: "from-registry-list" }] };
+  };
+  const fromList = await runWith(listed);
+  assert.equal(fromList.status, "succeeded", fromList.error || "");
+  assert.equal(listedAdapter.calls[0].model, "from-registry-list");
+  assert.equal(fromList.steps[0].model, "from-registry-list");
+  assert.equal(listed.refreshCalls.length, 1);
+  assert.deepEqual(listCalls, [["eng_llm", "llm"]]);
+
+  // 3. Without registry lookups the adapter's own listModels is the last resort.
+  const directAdapter = makeAdapter({ chat: (args) => ({ text: "ok", model: args.model }) });
+  const directCalls = [];
+  directAdapter.listModels = async (eng, capability) => {
+    directCalls.push([eng.id, capability]);
+    return { models: ["from-adapter-list"] };
+  };
+  const direct = createFakeRegistry({ adapters: { ollama: directAdapter }, models: {} });
+  const fromAdapter = await runWith(direct);
+  assert.equal(fromAdapter.status, "succeeded", fromAdapter.error || "");
+  assert.equal(directAdapter.calls[0].model, "from-adapter-list");
+  assert.equal(direct.refreshCalls.length, 1);
+  assert.deepEqual(directCalls, [["eng_llm", "llm"]]);
+
+  // 4. When every lookup comes up empty the cache error is surfaced without a stack.
+  const emptyAdapter = makeAdapter({ chat: () => ({ text: "never", model: "never" }) });
+  const empty = createFakeRegistry({ adapters: { ollama: emptyAdapter }, models: {} });
+  empty.getModelIds = async () => {
+    throw new Error("cache unavailable");
+  };
+  const nothing = await runWith(empty);
+  assert.equal(nothing.status, "failed");
+  assert.match(nothing.error, /no model/i);
+  assert.match(nothing.error, /cache unavailable/);
+  assert.doesNotMatch(nothing.error, /\n\s+at\s/);
+  assert.equal(emptyAdapter.calls.length, 0);
+  assert.equal(nothing.steps[0].status, "failed");
+  assert.equal(nothing.steps[0].error, nothing.error);
+});
+
 test("real store, artifacts, registry and starters: every starter runs to completion in demo mode", async (t) => {
   let createStore;
   try {
