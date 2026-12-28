@@ -155,7 +155,20 @@ jobs:
 
           cat >"$bin/node" <<'STUB'
           #!/bin/sh
-          if [ "$1" = "-v" ]; then printf '%s\n' "${FAKE_NODE_VERSION:-v22.5.0}"; fi
+          [ -z "${FAKE_NODE_LOG:-}" ] || printf '%s\n' "$*" >>"$FAKE_NODE_LOG"
+          if [ "$1" = "-v" ]; then printf '%s\n' "${FAKE_NODE_VERSION:-v22.5.0}"; exit 0; fi
+          if [ "$1" = "--experimental-sqlite" ]; then shift; fi
+          # The installer runs the freshly downloaded bundle with "--version" to prove it starts.
+          # FAKE_BUNDLE_RUN=blank mimics a file that runs but prints nothing useful; any other
+          # value besides "ok" mimics a truncated or corrupt file that crashes on startup.
+          if [ "${2:-}" = "--version" ]; then
+            case "${FAKE_BUNDLE_RUN:-ok}" in
+              ok) printf '%s\n' 'jackfield 0.1.0' ;;
+              blank) ;;
+              *) exit 1 ;;
+            esac
+          fi
+          exit 0
           STUB
           cat >"$bin/curl" <<'STUB'
           #!/bin/sh
@@ -211,6 +224,45 @@ jobs:
           # The download is written to an unpredictable mktemp file beside the destination, not
           # to a predictable <target>.tmp.<pid> name in a possibly shared directory.
           grep -Eq -- '-o [^ ]+\.tmp\.[A-Za-z0-9]{6,}( |$)' "$tmp/curl.log"
+
+          # Before anything is replaced, the installer runs the downloaded file with --version on
+          # the Node.js it found. On v22.5.0 that check carries --experimental-sqlite; on
+          # v22.13.0 it must not, because those versions load node:sqlite without a flag.
+          PATH="$stub_path" FAKE_NODE_VERSION=v22.5.0 FAKE_NODE_LOG="$tmp/node225.log" \
+            DEST="$tmp/verify225/jackfield" sh "$inst" >"$tmp/verify225.out"
+          grep -Eq -- '^--experimental-sqlite [^ ]+\.tmp\.[A-Za-z0-9]+ --version$' "$tmp/node225.log"
+          grep -qF 'Verified bundle: jackfield 0.1.0' "$tmp/verify225.out"
+          PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 FAKE_NODE_LOG="$tmp/node2213.log" \
+            DEST="$tmp/verify2213/jackfield" sh "$inst" >"$tmp/verify2213.out"
+          grep -Eq -- '^[^ ]+\.tmp\.[A-Za-z0-9]+ --version$' "$tmp/node2213.log"
+          if grep -qF -- '--experimental-sqlite' "$tmp/node2213.log"; then
+            echo "::error::installer passed --experimental-sqlite to Node 22.13.0 while verifying the bundle"
+            exit 1
+          fi
+          grep -qF 'Verified bundle: jackfield 0.1.0' "$tmp/verify2213.out"
+          test -x "$tmp/verify225/jackfield" && test -x "$tmp/verify2213/jackfield"
+          test -z "$(find "$tmp/verify225" "$tmp/verify2213" -name '*.tmp.*' -print)"
+
+          # A download that crashes on startup, or runs but does not report a jackfield version,
+          # is refused before it can replace an existing install, and leaves no temp file behind.
+          cp "$tmp/out/jackfield" "$tmp/keep"
+          if PATH="$stub_path" FAKE_BUNDLE_RUN=crash DEST="$tmp/keep" \
+            sh "$inst" >"$tmp/crash.log" 2>&1; then
+            echo "::error::installer accepted a download that crashes on startup"
+            exit 1
+          fi
+          grep -qF 'did not start on Node.js' "$tmp/crash.log"
+          cmp "$tmp/out/jackfield" "$tmp/keep"
+          if PATH="$stub_path" FAKE_BUNDLE_RUN=blank DEST="$tmp/blank" \
+            sh "$inst" >"$tmp/blank.log" 2>&1; then
+            echo "::error::installer accepted a download that does not report a jackfield version"
+            exit 1
+          fi
+          grep -qF 'did not start on Node.js' "$tmp/blank.log"
+          grep -qF "got 'nothing'" "$tmp/blank.log"
+          test ! -e "$tmp/blank"
+          test -z "$(find "$tmp" -maxdepth 1 -name 'keep.tmp.*' -print)"
+          test -z "$(find "$tmp" -maxdepth 1 -name 'blank.tmp.*' -print)"
 
           # The default stub reports v22.5.0. node:sqlite only loads with --experimental-sqlite
           # through Node 22.12 (and 23.3 on the 23.x line), so the printed next steps must include
@@ -396,7 +448,11 @@ jobs:
           done
           cat >"$bin/node" <<'STUB'
           #!/bin/sh
-          if [ "$1" = "-v" ]; then printf '%s\n' "v22.13.0"; fi
+          if [ "$1" = "-v" ]; then printf '%s\n' "v22.13.0"; exit 0; fi
+          if [ "$1" = "--experimental-sqlite" ]; then shift; fi
+          # The installer runs the downloaded bundle with "--version" before installing it.
+          if [ "${2:-}" = "--version" ]; then printf '%s\n' 'jackfield 0.1.0'; fi
+          exit 0
           STUB
           cat >"$bin/wget" <<'STUB'
           #!/bin/sh

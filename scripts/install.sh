@@ -29,7 +29,10 @@
 # Requires Node.js 22.5 or newer on PATH and curl or wget. Only jackfield.js is downloaded; there
 # is no npm install and no build step. Transient network failures are retried a few times before
 # giving up (curl: --retry 3; GNU wget: --tries=3); a failed download never replaces an existing
-# install. On Node 22.5-22.12 and 23.0-23.3, node:sqlite still needs the
+# install. A truncated or corrupt download that does not start on this Node.js is refused before
+# anything is written: the verified file is run with "--version" and must report "jackfield x.y.z"
+# (with --experimental-sqlite added on Node versions that still need it for node:sqlite).
+# On Node 22.5-22.12 and 23.0-23.3, node:sqlite still needs the
 # --experimental-sqlite flag, so the next-steps output below includes it for those versions
 # (Node 22.13+, 23.4+ and 24+ need no flag). In those hints the installed path is shell-quoted
 # when it contains whitespace, characters a shell would expand, or "=" (which would turn a bare
@@ -228,6 +231,22 @@ fi
 
 [ -s "$tmp" ] || fail "the downloaded file is empty."
 head -n 1 "$tmp" | grep -q '^#!.*node' || fail "the downloaded file does not look like jackfield.js (missing node shebang)."
+
+# Run the downloaded bundle before installing it. A truncated, corrupt or otherwise unusable file
+# is refused here, so it can never replace a working install. Versions of Node that still gate
+# node:sqlite behind a flag get that flag so a valid bundle is not rejected there.
+if [ "$node_needs_sqlite_flag" -eq 1 ]; then
+	bundle_version="$(node --experimental-sqlite "$tmp" --version 2>/dev/null || true)"
+else
+	bundle_version="$(node "$tmp" --version 2>/dev/null || true)"
+fi
+case "$bundle_version" in
+	'jackfield '[0-9]*.[0-9]*.[0-9]*) ;;
+	*)
+		fail "the downloaded file did not start on Node.js v$node_version (expected 'jackfield x.y.z' from --version, got '$(printf '%.80s' "${bundle_version:-nothing}")'); nothing was installed."
+		;;
+esac
+say "Verified bundle: $bundle_version"
 
 if [ -n "${sha_expected:-}" ]; then
 	if command -v sha256sum >/dev/null 2>&1; then
