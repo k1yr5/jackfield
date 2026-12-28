@@ -20,8 +20,10 @@
 #   install -d -m 0755 /etc/jackfield
 #   printf 'JACKFIELD_TOKEN=%s\n' "$(openssl rand -hex 24)" > /etc/jackfield/jackfield.env
 #   chown root:root /etc/jackfield/jackfield.env && chmod 600 /etc/jackfield/jackfield.env
-# The same file may override JACKFIELD_HOST, JACKFIELD_PORT or JACKFIELD_DATA. Keep the token
-# there, never on ExecStart's command line where other local users could read it from `ps`.
+# The same file may override JACKFIELD_HOST or JACKFIELD_PORT. Keep the token there, never on
+# ExecStart's command line where other local users could read it from `ps`. JACKFIELD_DATA cannot
+# override --data below because command-line flags win over the environment; to move the data
+# directory, change --data in ExecStart and ReadWritePaths together.
 # If JACKFIELD_HOST is set to a non-loopback address with no token, the CLI creates one at startup
 # and prints the full login URL (with ?token=...) once in `journalctl -u jackfield`.
 
@@ -42,8 +44,8 @@ Environment=JACKFIELD_PORT=4340
 # JACKFIELD_TOKEN is empty unless the root-readable file below sets it. EnvironmentFile values
 # override Environment=, so /etc/jackfield/jackfield.env is the safe place for the shared secret;
 # keeping it out of this unit avoids leaking the token to everyone who can read the unit file.
-# The same file may override JACKFIELD_HOST, JACKFIELD_PORT or JACKFIELD_DATA. Never put the
-# token on ExecStart's command line, where other local users could read it from `ps`.
+# The same file may override JACKFIELD_HOST or JACKFIELD_PORT. Never put the token on ExecStart's
+# command line, where other local users could read it from `ps`.
 Environment=JACKFIELD_TOKEN=
 EnvironmentFile=-/etc/jackfield/jackfield.env
 

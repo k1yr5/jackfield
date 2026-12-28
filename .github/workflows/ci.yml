@@ -80,6 +80,10 @@ jobs:
           need(compose, /^\s+cap_drop:\s*\n\s+-\s+ALL\s*$/m, 'compose: cap_drop ALL');
           need(compose, /^\s+restart:\s+unless-stopped\s*$/m, 'compose: restart unless-stopped');
           need(compose, /^\s+read_only:\s+true\s*$/m, 'compose: read-only root filesystem');
+          need(compose, /^\s+logging:\s*$/m, 'compose: logging block');
+          need(compose, /^\s+driver:\s+json-file\s*$/m, 'compose: json-file log driver');
+          need(compose, /^\s+max-size:\s+"?10m"?\s*$/m, 'compose: log max-size 10m');
+          need(compose, /^\s+max-file:\s+"?3"?\s*$/m, 'compose: log max-file 3');
           need(composeRaw, /^\s+#\s+-\s+"?host\.docker\.internal:host-gateway"?\s*$/m, 'compose: documented extra_hosts example');
           need(composeRaw, /host\.docker\.internal/, 'compose: host engine URL example');
 

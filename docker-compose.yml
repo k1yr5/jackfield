@@ -14,7 +14,7 @@
 # tunnel or a TLS reverse proxy for remote access. The container runs as the unprivileged node
 # user with a read-only root filesystem, all capabilities dropped and no privilege escalation,
 # and keeps its SQLite database and artifacts in the jackfield-data named volume (the only
-# persistent writable path).
+# persistent writable path). Container logs are rotated at 3 files of 10 MB each.
 
 services:
   jackfield:
@@ -40,6 +40,12 @@ services:
     restart: unless-stopped
     init: true
     stop_grace_period: 10s
+    # Keep container logs bounded so a long-running instance cannot fill the disk with them.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
     # Optional: reach engines running on the host (Ollama, llama.cpp, ComfyUI, A1111, ...).
     # Inside the container, localhost is the container itself; the host is reachable under the
