@@ -170,9 +170,9 @@
             <p id="editor-meta" class="meta">Draft — not saved yet</p>
           </div>
           <div class="view-actions editor-actions" role="group" aria-label="Pipeline actions">
-            <button type="button" id="btn-save-pipeline" class="btn btn-primary">Save pipeline</button>
-            <button type="button" id="btn-duplicate-pipeline" class="btn">Duplicate</button>
-            <button type="button" id="btn-delete-pipeline" class="btn btn-danger">Delete</button>
+            <button type="button" id="btn-save-pipeline" class="btn btn-primary" disabled>Save pipeline</button>
+            <button type="button" id="btn-duplicate-pipeline" class="btn" disabled>Duplicate</button>
+            <button type="button" id="btn-delete-pipeline" class="btn btn-danger" disabled>Delete</button>
           </div>
         </header>
 
@@ -217,7 +217,7 @@
                   <h3 id="editor-steps-heading">Steps</h3>
                   <p class="hint">Steps run from top to bottom. Each one can use the inputs and the result of the step before it as <code>{{prev}}</code>.</p>
                 </div>
-                <button type="button" id="btn-add-step" class="btn btn-primary" aria-controls="step-palette pipeline-steps" aria-expanded="false">Add step</button>
+                <button type="button" id="btn-add-step" class="btn btn-primary" aria-controls="step-palette" aria-expanded="false">Add step</button>
               </header>
               <div id="step-palette" class="step-palette is-open" role="group" aria-label="Add a step by type" hidden>
                 <button type="button" class="palette-btn" data-step-type="llm" aria-controls="pipeline-steps" aria-label="Add LLM step" title="LLM — ask a language model">
@@ -240,7 +240,7 @@
                 </button>
               </div>
               <div id="pipeline-steps" class="pipeline-steps">
-                <p class="placeholder">No steps yet. Use the palette above or press “Add step” to start the chain.</p>
+                <p class="placeholder">No steps yet. Press “Add step” and pick a type from the palette.</p>
               </div>
             </section>
           </div>
@@ -258,7 +258,7 @@
                   <p class="placeholder">Save the pipeline first. Its inputs appear here when it is ready to run.</p>
                 </div>
                 <div class="run-actions">
-                  <button type="submit" id="btn-run" class="btn btn-primary btn-run" aria-controls="run-status" aria-describedby="editor-run-hint">Run pipeline</button>
+                  <button type="submit" id="btn-run" class="btn btn-primary btn-run" aria-controls="run-status" aria-describedby="editor-run-hint" disabled>Run pipeline</button>
                   <p id="editor-run-hint" class="hint">Every run also gets its own page under <a href="#/runs">Runs</a>.</p>
                 </div>
               </form>
