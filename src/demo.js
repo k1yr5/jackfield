@@ -844,8 +844,28 @@ const LIVE_QUESTION = new RegExp(
   ].join("|"),
   "i"
 );
-const COMPARISON_QUESTION =
-  /\b(?:difference between|differences?|differ|compare|comparison|versus|vs\.?|better than|worse than|which is (?:better|faster|cheaper|safer|easier|more))\b|\bis\s+(?:it|this|that)\s+better\s+to\b[^?\n]*\bor\b|\bwhat(?:'s|\s+is)\s+better\b[^?\n]*\bor\b/;
+// Choice questions ("Should I learn Rust or Go?", "How do I choose between a laptop and a
+// tablet?", "Which should I pick, Rust or Go?") compare two options just like "X vs Y" does.
+const CHOICE_VERBS =
+  "(?:choose|pick|get|buy|learn|use|take|study|try|go\\s+with|opt\\s+for|start\\s+with|invest\\s+in|hire|rent|build|book|watch|read|play|visit|switch\\s+to|stick\\s+with)";
+// "… or is there a CLI?", "… or not": an or-clause asks a separate question instead of naming
+// a second option, so it does not turn a should-question into a comparison.
+const OPTION_OR =
+  "\\bor\\b(?!\\s+(?:is|are|was|were|do|does|did|can|could|should|would|will|what|how|why|when|where|who|which|not|no)\\b)";
+const COMPARISON_QUESTION = new RegExp(
+  [
+    "\\b(?:difference between|differences?|differ|compare|comparison|versus|vs\\.?|better than|worse than|which is (?:better|faster|cheaper|safer|easier|more))\\b",
+    "\\bis\\s+(?:it|this|that)\\s+better\\s+to\\b[^?\\n]*\\bor\\b",
+    "\\bwhat(?:'s|\\s+is)\\s+better\\b[^?\\n]*\\bor\\b",
+    "\\b(?:choos(?:e|ing)|decid(?:e|ing)|pick(?:ing)?|select(?:ing)?|opt(?:ing)?|torn)\\s+between\\b",
+    `\\bshould\\s+(?:i|we)\\s+${CHOICE_VERBS}\\b[^?\\n]*${OPTION_OR}`,
+    `\\b(?:which|what)\\s+(?:one\\s+)?should\\s+(?:i|we)\\s+(?:choose|pick|get|buy|use|take)\\b[^?\\n]*${OPTION_OR}`,
+  ].join("|"),
+  "i"
+);
+// A side that opens like a clause ("… or is there a CLI?", "… or not") is not an option.
+const NON_OPTION_LEAD =
+  /^(?:is|are|was|were|do|does|did|can|could|should|would|will|what|how|why|when|where|who|which|if|whether|not|no)\b/;
 
 function questionShape(prompt) {
   const first = questionCandidate(prompt);
@@ -895,10 +915,19 @@ const QUESTION_LEAD_VERBS = new Set(
     "solve save lose gain look buy prepare clean stop quit try include"
   ).split(" ")
 );
+// "How do I choose between…", "Should I pick…", "Torn between…": only the act of deciding is
+// skipped when picking keywords for a comparison, so real options like "rent or buy" stay listed.
+const DECISION_VERBS = new Set("choose choosing pick picking decide deciding select selecting opt opting torn hire hiring".split(" "));
+const CHOICE_VERB_WORDS = new Set(
+  "choose pick get buy learn use take study try go opt start invest hire rent build book watch read play visit switch stick".split(" ")
+);
 
 function questionKeywords(prompt, limit, shape) {
   const list = keywords(prompt, limit + 1);
+  // "How do I choose between…" / "Should I pick…": the opening verb names the act of deciding,
+  // not the topic, so it is skipped. Real options ("rent or buy") stay listed.
   if (shape === "advice" && list.length && QUESTION_LEAD_VERBS.has(list[0])) list.shift();
+  if (shape === "comparison" && list.length && DECISION_VERBS.has(list[0])) list.shift();
   return list.slice(0, limit);
 }
 
@@ -911,7 +940,10 @@ function cleanComparisonSide(raw) {
   return collapse(raw || "")
     .toLowerCase()
     .replace(/^[\s"'“”‘’(]+|[\s"'“”‘’().,!?:;]+$/g, "")
+    .replace(/[,\s]+(?:please|thanks|thank you)$/i, "")
+    .replace(/^[\s"'“”‘’(]+|[\s"'“”‘’().,!?:;]+$/g, "")
     .replace(/^(?:the|a|an)\s+/, "")
+    .replace(/^to\s+/, "")
     .trim();
 }
 
@@ -933,6 +965,9 @@ function comparisonSides(prompt) {
     /\bwhich\s+(?:is|are|one\s+is|of\s+these\s+is)\s+(?:\w+\s+)?better\s*[:,]?\s*(?:for\s+.+?,\s*)?(.+?)\s+(?:or|vs\.?|versus)\s+(.+)$/,
     /\bwhat(?:'s|\s+is)\s+better\s*[:,]?\s*(?:for\s+.+?,\s*)?(.+?)\s+(?:or|vs\.?|versus)\s+(.+)$/,
     /\bis\s+(?:it|this|that)\s+better\s+to\s+(.+?)\s+(?:or|than)\s+(.+)$/,
+    /\b(?:choos(?:e|ing)|decid(?:e|ing)|pick(?:ing)?|select(?:ing)?|opt(?:ing)?|torn)\s+between\s+(.+?)\s+(?:and|or|vs\.?|versus)\s+(.+)$/,
+    new RegExp(`\\bshould\\s+(?:i|we)\\s+${CHOICE_VERBS}\\s+(.+?)\\s+(?:or|vs\\.?|versus)\\s+(.+)$`),
+    /\b(?:which|what)\s+(?:one\s+)?should\s+(?:i|we)\s+(?:choose|pick|get|buy|use|take)\s*,?\s*(.+?)\s+(?:or|vs\.?|versus)\s+(.+)$/,
     /^(.+?)\s+(?:vs\.?|versus|compared\s+(?:to|with))\s+(.+)$/,
   ];
   for (const re of patterns) {
@@ -942,6 +977,7 @@ function comparisonSides(prompt) {
     const b = cleanComparisonSide(m[2].replace(COMPARISON_TAIL, ""));
     if (!a || !b || a === b) continue;
     if (!/^[a-z0-9][a-z0-9 '’/&+.-]*$/.test(a) || !/^[a-z0-9][a-z0-9 '’/&+.-]*$/.test(b)) continue;
+    if (NON_OPTION_LEAD.test(a) || NON_OPTION_LEAD.test(b)) continue;
     if (a.length > 44 || b.length > 44 || countWords(a) > 6 || countWords(b) > 6) continue;
     return [a, b];
   }
@@ -992,7 +1028,7 @@ function questionReply(prompt) {
     const a = sides ? sides[0] : k1;
     const b = sides ? sides[1] : k2;
     const sideWords = new Set(`${a} ${b}`.split(/[^a-z0-9]+/).filter(Boolean));
-    const third = kws.find((k) => !sideWords.has(k)) || "the trade-offs";
+    const third = kws.find((k) => !sideWords.has(k) && !CHOICE_VERB_WORDS.has(k)) || "the trade-offs";
     s2 =
       sides !== null || kws.length >= 2
         ? `Since this is a comparison, judge ${a} and ${b} against the same few criteria instead of each one on its own.`

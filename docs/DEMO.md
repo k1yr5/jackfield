@@ -178,16 +178,27 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    `leaking` and `tap`); comparison subjects are left untouched.
    The three structured thoughts follow the shape of the opening line: a comparison ("difference
    between X and Y", "compare X vs Y", "how do X and Y differ", "how does X compare to Y",
-   "which is better", "what is better: X or Y", "X vs Y") judges both
+   "which is better", "what is better: X or Y", "X vs Y", and choice questions such as "Should I
+   learn Rust or Go?", "Should I buy or rent a car?", "How do I choose between X and Y?",
+   "Which should I pick, X or Y?", "Torn between X and Y?") judges both
    sides against the same criteria ("judge sqlite and postgresql against the same few criteria").
-   The two sides are kept as whole phrases, so multi-word subjects stay together and a trailing
-   qualifier is dropped: "What is the difference between a hash map and a balanced tree?" judges
+   The two sides are kept as whole phrases, so multi-word subjects stay together, a trailing
+   qualifier is dropped and a trailing "please"/"thanks" is trimmed: "What is the difference
+   between a hash map and a balanced tree?" judges
    `hash map` and `balanced tree`, "Compare a sourdough starter versus a poolish for pizza
    dough" judges `sourdough starter` and `poolish`, "Is it better to rent or buy a car?" judges
-   `rent` and `buy a car`, and "React vs Vue for a small app?" judges `react` and `vue`. When
+   `rent` and `buy a car`, "Should I buy or rent a car?" judges `buy` and `rent`, "Should we
+   hire a designer or an agency, please?" judges `designer` and `agency`, "Torn between
+   renovating the kitchen and moving house?" judges `renovating the kitchen` and `moving
+   house`, and "React vs Vue for a small app?" judges `react` and `vue`. When
    the question does not name two clean sides, the first two keywords stand in. The third
    bullet names the first keyword that is not part of either side, or `The trade-offs` when
-   every keyword is already covered. A
+   every keyword is already covered; verbs that name the act of deciding (`choose`, `pick`,
+   `decide`, `hire`) are skipped as opening keywords for comparisons while real options
+   (`rent`, `buy`) stay. A question whose "or" opens a clause instead of naming an option
+   ("Should I use the API or is there a CLI?", "Should I stay or should I go?") and an
+   open-ended single-item question ("How do I choose a laptop for photo editing?") use the
+   advice structure, not the comparison one. A
    factual prompt ("Why is the sky blue?", "How does a heat pump work?", "How much does a
    Tesla cost?", "How many legs does a spider have?", "How far is the moon?", "How long does it
    take to boil an egg?", "When does the workshop open?", "What's the capital of France?",

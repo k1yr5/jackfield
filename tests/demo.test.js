@@ -2443,3 +2443,111 @@ test("chat factual questions keep factual fallback wording when keywords run out
   assert.ok(advice.text.includes("- The options in front of you: start with the simplest approach"));
   assert.ok(advice.text.includes("- The trade-offs: keep the real constraints"));
 });
+
+test("chat reads choice questions as comparisons between the named options", async () => {
+  const cases = [
+    [
+      "Should I learn Rust or Go?",
+      [
+        "judge rust and go against the same few criteria",
+        "- Rust: note what it is best at",
+        "- Go: ask the same two questions",
+        "- The trade-offs: decide which of those differences",
+        "weigh rust and go against each point",
+      ],
+    ],
+    [
+      "Should I choose a laptop or a tablet for photo editing?",
+      [
+        "judge laptop and tablet against the same few criteria",
+        "- Laptop: note what it is best at",
+        "- Tablet: ask the same two questions",
+        "- Photo: decide which of those differences",
+        "weigh laptop and tablet against each point",
+      ],
+    ],
+    [
+      "How do I choose between a laptop and a tablet?",
+      [
+        "judge laptop and tablet against the same few criteria",
+        "- Laptop: note what it is best at",
+        "- Tablet: ask the same two questions",
+        "- The trade-offs: decide which of those differences",
+      ],
+    ],
+    [
+      "Which should I pick, Rust or Go?",
+      [
+        "judge rust and go against the same few criteria",
+        "- Rust: note what it is best at",
+        "- Go: ask the same two questions",
+      ],
+    ],
+    [
+      "Should we hire a designer or an agency, please?",
+      [
+        "judge designer and agency against the same few criteria",
+        "- Designer: note what it is best at",
+        "- Agency: ask the same two questions",
+        "- The trade-offs: decide which of those differences",
+      ],
+    ],
+    [
+      "How do I decide between a monolith and microservices?",
+      [
+        "judge monolith and microservices against the same few criteria",
+        "- Monolith: note what it is best at",
+        "- Microservices: ask the same two questions",
+      ],
+    ],
+    [
+      "Should I buy or rent a car?",
+      [
+        "judge buy and rent against the same few criteria",
+        "- Buy: note what it is best at",
+        "- Rent: ask the same two questions",
+        "- Car: decide which of those differences",
+      ],
+    ],
+    [
+      "Torn between renovating the kitchen and moving house?",
+      [
+        "judge renovating the kitchen and moving house against the same few criteria",
+        "- Renovating the kitchen: note what it is best at",
+        "- Moving house: ask the same two questions",
+        "- The trade-offs: decide which of those differences",
+      ],
+    ],
+  ];
+  for (const [prompt, expected] of cases) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Your question touches on /, prompt);
+    assert.ok(res.text.includes("Since this is a comparison"), prompt);
+    for (const piece of expected) assert.ok(res.text.includes(piece), `${prompt} -> ${piece}\n${res.text}`);
+    assert.ok(!/\b(?:between|versus|vs)\b/i.test(res.text.split("\n")[0]), prompt);
+    assert.ok(!res.text.includes("A useful way to approach it"), prompt);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+
+  // The verbs that name the act of deciding do not leak into the opening topics.
+  const designer = await demo.chat({ prompt: "Should we hire a designer or an agency, please?" });
+  assert.match(designer.text, /^Your question touches on designer and agency, /);
+  assert.ok(!/\b(?:hire|please|between)\b/i.test(designer.text.split("\n")[0]));
+
+  const choose = await demo.chat({ prompt: "How do I choose between a laptop and a tablet?" });
+  assert.match(choose.text, /^Your question touches on laptop and tablet, /);
+  assert.ok(!/\b(?:choose|between)\b/i.test(choose.text.split("\n")[0]));
+
+  // An "or" clause that asks something else, an open choice and a single-item question stay advice.
+  for (const prompt of [
+    "Should I use the API or is there a CLI?",
+    "Should I stay or should I go?",
+    "How do I choose a laptop for photo editing?",
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.ok(res.text.includes("A useful way to approach it is to name the goal first"), `${prompt}\n${res.text}`);
+    assert.ok(!res.text.includes("Since this is a comparison"), prompt);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+  }
+});
