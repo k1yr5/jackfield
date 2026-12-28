@@ -2280,6 +2280,64 @@ test("URL validation: URLs that fail to parse (bad port, broken host) reject as 
   }
 });
 
+test("speak: tiny printable error bodies under an unrecognised audio/* type are rejected, not saved as audio", async () => {
+  let contentType = null;
+  let body = Buffer.alloc(0);
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": contentType });
+      res.end(body);
+    },
+    async (origin) => {
+      const engine = { url: origin };
+      // Unknown audio labels get the same tiny-text protection as known container types:
+      // "{}", "no" and a single token are error replies, never one-to-three byte clips.
+      const cases = [
+        ["audio/x-made-up", "{}"],
+        ["audio/x-made-up", "[]"],
+        ["audio/x-made-up", "x"],
+        ["audio/x-made-up; charset=binary", "no\n"],
+        ["AUDIO/X-UNKNOWN", "{}\n"],
+        ["audio/x-custom; codecs=opus", "no"],
+      ];
+      for (const [type, text] of cases) {
+        contentType = type;
+        body = Buffer.from(text, "utf8");
+        await assert.rejects(speak({ engine, model: "tts-1", text: "hi" }), (err) => {
+          assert.ok(err instanceof Error);
+          assert.match(err.message, /replied with audio\/x-[a-z-]+ instead of audio: /, JSON.stringify(text));
+          const preview = err.message.split("instead of audio: ")[1] || "";
+          assert.ok(preview.length > 0 && preview.length <= 200, "bounded preview present");
+          return true;
+        });
+      }
+
+      // Short non-printable bytes under an unknown audio type are still treated as audio.
+      contentType = "audio/x-made-up";
+      body = Buffer.from([0x01, 0x02, 0x03]);
+      const short = await speak({ engine, model: "tts-1", text: "hi" });
+      assert.equal(short.mime, "audio/wav");
+      assert.ok(short.audio.equals(body));
+
+      // Generic/missing declarations keep the 4-byte sniff floor for one-to-three byte bodies.
+      for (const type of [null, "application/octet-stream"]) {
+        await withServer(
+          (req, res) => {
+            if (type === null) res.writeHead(200);
+            else res.writeHead(200, { "Content-Type": type });
+            res.end(Buffer.from([0x78, 0x79, 0x7a]));
+          },
+          async (genericOrigin) => {
+            const out = await speak({ engine: { url: genericOrigin }, model: "tts-1", text: "hi" });
+            assert.equal(out.mime, "audio/wav", "short body for " + type);
+            assert.equal(out.audio.toString("latin1"), "xyz");
+          }
+        );
+      }
+    }
+  );
+});
+
 test("speak: legacy-encoded (Latin-1/Windows-1252 and UTF-16) error pages are rejected, not saved as audio", async () => {
   let contentType = null;
   let body = Buffer.alloc(0);

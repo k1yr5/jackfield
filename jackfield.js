@@ -3218,10 +3218,20 @@ function resolveSpeakMime(rawContentType, audio) {
     if (isPrintableTextReply(audio)) return "";
     return canonical;
   }
-  if (!type || GENERIC_BINARY_MIMES.has(type) || type.startsWith("audio/")) {
+  if (!type || GENERIC_BINARY_MIMES.has(type)) {
     const sniffed = sniffAudioMime(audio);
     if (sniffed) return sniffed;
+    // Generic/missing declarations keep the 4-byte sniff floor: a one-to-three byte body
+    // carries no container signature and may be a tiny raw clip, so it defaults to audio/wav.
     if (looksLikeTextReply(audio)) return "";
+    return "audio/wav";
+  }
+  if (type.startsWith("audio/")) {
+    const sniffed = sniffAudioMime(audio);
+    if (sniffed) return sniffed;
+    // An unrecognised audio/* label is still an audio declaration, so every printable body
+    // counts as text (even "{}" or "no"): such short error tokens are never saved as audio.
+    if (isPrintableTextReply(audio)) return "";
     return "audio/wav";
   }
   return "";
