@@ -433,6 +433,12 @@ textarea.code, input.code, .code-input { font-family: var(--font-mono); font-siz
   .input-row { grid-template-columns: 1fr; }
 }
 
+/* Run detail: long engine output and task lists wrap inside the step card instead of widening the page */
+.timeline-step, .run-step { min-width: 0; max-width: 100%; overflow-x: auto; }
+.timeline-output { min-width: 0; max-width: 100%; }
+pre.timeline-text { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.timeline-step .task-list, .task-list li { overflow-wrap: anywhere; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
   .led-on, .status-running::before { animation: none; }
