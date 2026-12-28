@@ -113,6 +113,20 @@ describe("jackfield server (demo mode)", { skip }, () => {
     const modelIds = demo.status.models.map((m) => m && m.id).filter(Boolean);
     for (const m of DEMO_MODELS) assert.ok(modelIds.includes(m), `demo engine is missing model ${m}`);
     assert.equal(typeof demo.status.checkedAt, "string");
+    assert.equal(demo.name, "Demo engines", "the seeded demo engine keeps its starter name");
+    assert.equal(demo.url, "", "demo engines never carry a URL");
+    assert.deepEqual(demo.config, { defaultModel: "" }, "the seeded demo engine config matches the contract");
+    assert.deepEqual(
+      Object.keys(demo).sort(),
+      ["config", "enabled", "id", "kind", "name", "status", "url"],
+      "engine views expose exactly the EngineWithStatus keys"
+    );
+    assert.deepEqual(
+      Object.keys(demo.status).sort(),
+      ["checkedAt", "error", "models", "online"],
+      "engine status exposes exactly online, models, checkedAt and error"
+    );
+    assert.ok(!res.text.includes("dataDir") && !res.text.includes(srv.dataDir), "state must not leak the data directory path");
 
     assert.ok(Array.isArray(s.pipelines), "pipelines must be an array");
     assert.ok(s.pipelines.length >= 5, `expected at least 5 starter pipelines, got ${s.pipelines.length}`);

@@ -220,6 +220,76 @@ describe("single-file bundle jackfield.js", { skip }, () => {
     assert.ok(state.exited, "server process should exit after being stopped");
   });
 
+  test("the standalone bundle runs a seeded starter end to end", { timeout: 30000 }, async () => {
+    const dataDir = path.join(workDir, "data-run");
+    const { child, state } = launchBundle(bundleFile, ["--demo", "--no-open", "--port", "0", "--data", dataDir], { cwd: workDir });
+    try {
+      const { url } = await waitForUrl(state);
+      await waitForHealth(url);
+
+      const snapshot = await (await fetch(`${url}/api/state`)).json();
+      const starter = snapshot.pipelines.find(
+        (p) =>
+          Array.isArray(p.inputs) &&
+          p.inputs.length > 0 &&
+          p.inputs.every((i) => i.type === "text" && i.required) &&
+          Array.isArray(p.steps) &&
+          p.steps[0] &&
+          p.steps[0].type === "llm"
+      );
+      assert.ok(starter, "expected a seeded text-in, llm-first starter pipeline");
+      const inputs = {};
+      for (const input of starter.inputs) inputs[input.key] = "Explain what a patch cable does in one calm sentence.";
+
+      const started = await fetch(`${url}/api/runs`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ pipelineId: starter.id, inputs }),
+      });
+      assert.equal(started.status, 202, `POST /api/runs returned ${started.status}`);
+      const queued = await started.json();
+      assert.equal(queued.run.status, "queued");
+      const runId = queued.run.id;
+
+      let run = null;
+      await waitFor(
+        async () => {
+          try {
+            const res = await fetch(`${url}/api/runs/${runId}`);
+            if (!res.ok) return false;
+            run = (await res.json()).run;
+            return ["succeeded", "failed", "cancelled"].includes(run.status);
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 12000, interval: 60, label: "bundled run to reach a terminal status" }
+      );
+      assert.equal(run.status, "succeeded", `bundled run failed: ${run.error}`);
+      assert.equal(run.pipelineId, starter.id);
+      assert.equal(run.steps[0].status, "done");
+      assert.equal(run.steps[0].type, "llm");
+      assert.equal(run.steps[0].engine, "demo", "a bundled demo run should use the built-in demo engine");
+      assert.ok(run.steps[0].output && typeof run.steps[0].output.text === "string" && run.steps[0].output.text.trim().length > 0);
+      assert.equal(run.output.kind, "text", "the starter's output step should yield text");
+      assert.ok(typeof run.output.text === "string" && run.output.text.trim().length > 0, "bundled demo output should not be empty");
+      assert.equal(run.output.text.trim(), run.steps[0].output.text.trim(), "{{prev}} should pass the model reply through");
+
+      const after = await (await fetch(`${url}/api/state`)).json();
+      assert.ok(
+        after.runs.some((r) => r.id === runId && r.status === "succeeded" && r.outputKind === "text"),
+        "the finished run should be listed in state as a summary"
+      );
+
+      const page = await fetch(`${url}/page-that-does-not-exist`);
+      assert.equal(page.status, 404);
+      await page.arrayBuffer();
+    } finally {
+      await killChild(child);
+    }
+    assert.ok(state.exited, "server process should exit after being stopped");
+  });
+
   test("JACKFIELD_TOKEN is never echoed in the banner", { timeout: 30000 }, async () => {
     const token = `s3cret-${crypto.randomBytes(8).toString("hex")}`;
     const dataDir = path.join(workDir, "data-token");
