@@ -242,8 +242,11 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    "What is 0.1 + 0.2?" — is evaluated exactly by a small parser (parentheses, then `*` `/`, then
    `+` `-`, with `x`/`×`, `÷`, `plus`, `minus`, `times`, `divided by` accepted) and answered with
    the expression, the result (`391`, `12.5`, `60`, `0.3`) and a one-line check, plus the usual
-   honest note. It handles no variables, units, percentages or word problems: "What is 17 * 23
-   in binary?", "What is 6/2(1+2)?" and "What is 5 / 0?" fall back to the ordinary question reply.
+   honest note. The same works for plain instructions with no question mark ("Compute 7 x 6",
+   "Calculate (12 + 8) * 3", "Please work out 100 divided by 8.", "Can you compute 0.1 + 0.2?").
+   It handles no variables, units, percentages or word problems: "What is 17 * 23
+   in binary?", "What is 6/2(1+2)?", "Solve for x in 2x + 3 = 11", "Compute 5 / 0" and
+   "Calculate the total budget for the launch" fall back to the ordinary question or generic reply.
 5. **Small talk about the demo itself** — a prompt that is nothing but a greeting ("Hi",
    "Hello!", "hey there", "Good morning") gets a short hello that names the demo engine, lists
    what it can help with and closes with the honest note. "Who are you?", "What model are you?",

@@ -1003,7 +1003,7 @@ const QUESTION_FALLBACKS = Object.freeze({
 // but it can evaluate a bare expression exactly with a small parser, so it gives the real number
 // instead of only describing how to approach the sum. Word problems and anything else fall through.
 const ARITH_LEAD =
-  /^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\s+)*(?:what(?:'s|s|\s+is|\s+does|\s+do\s+you\s+get\s+(?:for|when\s+you\s+\w+))|how\s+much\s+is|calculate|compute|work\s+out|evaluate|solve)\s+(.+)$/i;
+  /^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\s+)*(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:what(?:'s|s|\s+is|\s+does|\s+do\s+you\s+get\s+(?:for|when\s+you\s+\w+))|how\s+much\s+is|calculate|compute|work\s+out|evaluate|solve)\s+(.+)$/i;
 
 function arithmeticExpression(prompt) {
   const first = questionCandidate(prompt);
@@ -1012,7 +1012,7 @@ function arithmeticExpression(prompt) {
   if (!lead) return null;
   let expr = lead[1]
     .trim()
-    .replace(/[?.!\s]+$/, "")
+    .replace(/(?:\s+please)?[?.!\s]*$/i, "")
     .toLowerCase()
     .replace(/(\d),(?=\d{3}\b)/g, "$1")
     .replace(/[×✕]/g, "*")
@@ -1556,6 +1556,10 @@ function buildChatReply(system, prompt) {
     if (notesWithTasks(core)) return actionItemsReply(core);
     return questionReply(core);
   }
+  // Imperative arithmetic ("Compute 7 x 6", "Please evaluate (12 + 8) * 3") has no question
+  // mark and no question word, so it reaches the exact calculation here or falls through.
+  const arithmetic = arithmeticReply(core);
+  if (arithmetic) return arithmetic;
   return genericReply(promptTrim);
 }
 

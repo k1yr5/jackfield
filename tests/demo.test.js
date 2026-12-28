@@ -2675,3 +2675,38 @@ test("chat answers plain arithmetic questions exactly and leaves word problems t
     assert.ok(res.text.length > 0, prompt);
   }
 });
+
+test("chat also answers imperative arithmetic requests without a question mark", async () => {
+  const cases = [
+    ["Compute 7 x 6", "7*6", "42"],
+    ["Calculate (12 + 8) * 3", "(12 + 8) * 3", "60"],
+    ["Please work out 100 divided by 8.", "100 / 8", "12.5"],
+    ["Hey, evaluate 2 + 3 * 4", "2 + 3 * 4", "14"],
+    ["Please calculate 19 - 4", "19 - 4", "15"],
+    ["Can you compute 0.1 + 0.2?", "0.1 + 0.2", "0.3"],
+    ["Compute 9 * 9 please.", "9 * 9", "81"],
+  ];
+  for (const [prompt, expr, expected] of cases) {
+    const res = await demo.chat({ prompt });
+    assert.ok(res.text.includes(`- Expression: ${expr}`), `${prompt} -> ${expr}: ${res.text}`);
+    assert.ok(res.text.includes(`- Result: ${expected}`), `${prompt} -> ${expected}: ${res.text}`);
+    assert.ok(res.text.includes("rule-based calculation, not a language model"), prompt);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for ${prompt}`);
+  }
+
+  // Imperatives that are not bare numbers keep their ordinary branches.
+  for (const prompt of [
+    "Compute 5 / 0",
+    "Solve for x in 2x + 3 = 11",
+    "Calculate the total budget for the launch",
+    "Work out the kinks in the onboarding flow tomorrow",
+    "Evaluate three vendor proposals for the new bench",
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.ok(!res.text.includes("- Result:"), prompt);
+    assert.ok(res.text.trim().length > 0, prompt);
+  }
+  const notes = await demo.chat({ prompt: "Calculate the shipping cost.\n- Priya will send the quote by Friday" });
+  assert.match(notes.text, /^Here is a short, structured take/, "plain notes stay on the generic branch");
+});
