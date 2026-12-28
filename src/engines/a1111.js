@@ -99,12 +99,16 @@ function engineBase(engine) {
 }
 
 function toInt(value, fallback) {
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.trunc(n) : fallback;
+  if (typeof value === "number") return Number.isFinite(value) ? Math.trunc(value) : fallback;
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value);
+    if (Number.isFinite(n)) return Math.trunc(n);
+  }
+  return fallback;
 }
 
 function resolveTimeout(value, fallback) {
-  const n = Number(value);
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
@@ -161,10 +165,14 @@ async function listModels(engine) {
     timeoutMs: DEFAULT_LIST_TIMEOUT_MS,
   });
   if (!Array.isArray(payload)) throw new Error(LABEL + " returned an unexpected model list");
+  const seen = new Set();
   const models = [];
   for (const entry of payload) {
     const id = modelIdOf(entry);
-    if (id) models.push({ id, name: id });
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      models.push({ id, name: id });
+    }
   }
   models.sort((a, b) => compareIds(a.id, b.id));
   return { models };

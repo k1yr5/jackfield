@@ -139,6 +139,24 @@ describe("a1111.listModels", () => {
     assert.deepEqual(await a1111.listModels(engine), { models: [] });
   });
 
+  test("lists a checkpoint once when several entries share the same id", async (t) => {
+    const { engine } = await startMock(t, (req, res) => {
+      sendJson(res, 200, [
+        { title: "Bench Mix", model_name: "bench_v1.safetensors" },
+        { title: "Bench Mix", model_name: "bench_v2.safetensors" },
+        { title: "zero", model_name: "zero.safetensors" },
+        { title: "two", model_name: "two.safetensors" },
+      ]);
+    });
+    assert.deepEqual(await a1111.listModels(engine), {
+      models: [
+        { id: "Bench Mix", name: "Bench Mix" },
+        { id: "two", name: "two" },
+        { id: "zero", name: "zero" },
+      ],
+    });
+  });
+
   test("reports HTTP errors with a short readable message", async (t) => {
     const { engine } = await startMock(t, (req, res) => {
       sendJson(res, 500, { error: "Model directory unavailable" });
@@ -232,6 +250,33 @@ describe("a1111.generate", () => {
       sendJson(res, 200, { images: [PNG.toString("base64")], info: "{}" });
     });
     const out = await a1111.generate({ engine, prompt: "quiet bench" });
+    assert.deepEqual(body, {
+      prompt: "quiet bench",
+      negative_prompt: "",
+      width: 768,
+      height: 512,
+      steps: 20,
+      seed: -1,
+    });
+    assert.deepEqual(out, { image: PNG, mime: "image/png", width: 768, height: 512, seed: -1 });
+  });
+
+  test("treats null, blank and non-numeric options as missing instead of zero", async (t) => {
+    let body = null;
+    const { engine } = await startMock(t, (req, res) => {
+      body = req.jsonBody;
+      sendJson(res, 200, { images: [PNG.toString("base64")] });
+    });
+    const out = await a1111.generate({
+      engine,
+      prompt: "quiet bench",
+      negative: null,
+      width: null,
+      height: "   ",
+      steps: "",
+      seed: undefined,
+      timeoutMs: "not-a-number",
+    });
     assert.deepEqual(body, {
       prompt: "quiet bench",
       negative_prompt: "",
@@ -478,6 +523,28 @@ describe("comfyui.substituteWorkflow", () => {
       })
     );
     assert.deepEqual(graph, { p: "", n: "", w: 300, h: 512, s: 12, t: 20 });
+  });
+
+  test("treats null, blank and non-numeric values as missing instead of zero", () => {
+    const graph = JSON.parse(
+      comfy.substituteWorkflow('{"p":"{{PROMPT}}","n":"{{NEGATIVE}}","w":{{WIDTH}},"h":{{HEIGHT}},"s":{{SEED}},"t":{{STEPS}}}', {
+        prompt: null,
+        negative: undefined,
+        width: null,
+        height: "",
+        seed: "   ",
+        steps: "many",
+      })
+    );
+    assert.deepEqual(graph, { p: "", n: "", w: 768, h: 512, s: -1, t: 20 });
+  });
+
+  test("ignores a leading UTF-8 byte-order mark", () => {
+    const graph = JSON.parse(
+      comfy.substituteWorkflow("\uFEFF" + COMFY_TEMPLATE, { prompt: "bench", negative: "blur", width: 512, height: 512, seed: 5, steps: 8 })
+    );
+    assert.equal(graph["6"].inputs.text, "bench");
+    assert.equal(graph["3"].inputs.seed, 5);
   });
 });
 
@@ -877,6 +944,92 @@ describe("comfyui.generate", () => {
       comfy.generate({ engine, prompt: "p", workflowJson: COMFY_TEMPLATE, timeoutMs: 3000 }),
       /^Error: ComfyUI workflow failed$/
     );
+  });
+
+  test("surfaces an interrupted run from history as a readable failure", async (t) => {
+    const { engine } = await startMock(t, (req, res) => {
+      const url = req.parsedUrl;
+      if (url.pathname === "/prompt") {
+        sendJson(res, 200, { prompt_id: "p-stop" });
+        return;
+      }
+      if (url.pathname === "/history/p-stop") {
+        sendJson(res, 200, {
+          "p-stop": {
+            outputs: {},
+            status: {
+              status_str: "error",
+              completed: false,
+              messages: [["execution_interrupted", { prompt_id: "p-stop", node_id: "3", node_type: "KSampler", executed: [] }]],
+            },
+          },
+        });
+        return;
+      }
+      sendJson(res, 404, { error: "unexpected route" });
+    });
+    await assert.rejects(
+      comfy.generate({ engine, prompt: "p", workflowJson: COMFY_TEMPLATE, timeoutMs: 3000 }),
+      (err) => /ComfyUI workflow failed/.test(err.message) && /interrupted during KSampler/.test(err.message)
+    );
+  });
+
+  test("surfaces an error object returned with HTTP 200 from /prompt", async (t) => {
+    const { engine } = await startMock(t, (req, res) => {
+      sendJson(res, 200, {
+        error: { type: "prompt_outputs_failed_validation", message: "Prompt outputs failed validation", details: "", extra_info: {} },
+        node_errors: {},
+      });
+    });
+    await assert.rejects(
+      comfy.generate({ engine, prompt: "p", workflowJson: COMFY_TEMPLATE, timeoutMs: 2000 }),
+      (err) => /rejected the workflow: Prompt outputs failed validation/.test(err.message) && err.message.length < 200
+    );
+  });
+
+  test("fills defaults for null and blank numeric options and accepts a BOM-prefixed template", async (t) => {
+    let posted = null;
+    const { engine } = await startMock(t, (req, res) => {
+      const url = req.parsedUrl;
+      if (req.method === "POST" && url.pathname === "/prompt") {
+        posted = req.jsonBody;
+        sendJson(res, 200, { prompt_id: "p-bom" });
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/history/p-bom") {
+        sendJson(res, 200, {
+          "p-bom": {
+            outputs: { "9": { images: [{ filename: "bom.png", subfolder: "", type: "output" }] } },
+            status: { status_str: "success", completed: true },
+          },
+        });
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/view") {
+        sendBytes(res, 200, PNG, { "Content-Type": "image/png" });
+        return;
+      }
+      sendJson(res, 404, { error: "unexpected route" });
+    });
+
+    const out = await comfy.generate({
+      engine,
+      prompt: "bench",
+      negative: null,
+      width: null,
+      height: "  ",
+      seed: undefined,
+      steps: "",
+      timeoutMs: "soon",
+      workflowJson: "\uFEFF" + COMFY_TEMPLATE,
+    });
+    const graph = posted.prompt;
+    assert.equal(graph["3"].inputs.seed, -1);
+    assert.equal(graph["3"].inputs.width, 768);
+    assert.equal(graph["3"].inputs.height, 512);
+    assert.equal(graph["3"].inputs.steps, 20);
+    assert.equal(graph["7"].inputs.text, "");
+    assert.deepEqual(out, { image: PNG, mime: "image/png", width: 768, height: 512, seed: -1 });
   });
 
   test("fails clearly when the workflow finishes without producing an image", async (t) => {

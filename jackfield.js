@@ -1863,12 +1863,16 @@ function engineBase(engine) {
 }
 
 function toInt(value, fallback) {
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.trunc(n) : fallback;
+  if (typeof value === "number") return Number.isFinite(value) ? Math.trunc(value) : fallback;
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value);
+    if (Number.isFinite(n)) return Math.trunc(n);
+  }
+  return fallback;
 }
 
 function resolveTimeout(value, fallback) {
-  const n = Number(value);
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
@@ -1925,10 +1929,14 @@ async function listModels(engine) {
     timeoutMs: DEFAULT_LIST_TIMEOUT_MS,
   });
   if (!Array.isArray(payload)) throw new Error(LABEL + " returned an unexpected model list");
+  const seen = new Set();
   const models = [];
   for (const entry of payload) {
     const id = modelIdOf(entry);
-    if (id) models.push({ id, name: id });
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      models.push({ id, name: id });
+    }
   }
   models.sort((a, b) => compareIds(a.id, b.id));
   return { models };
@@ -2384,8 +2392,9 @@ __modules["engines/comfyui.js"] = function (module, exports, require) {
 //     script-capable or unknown types are never returned.
 //
 // Workflow templates — token substitution rule:
-//   - workflowJson is JSON text. Tokens are replaced in one pass over that text, so token-like
-//     words inside the user's prompt or negative prompt are never substituted again.
+//   - workflowJson is JSON text (a leading UTF-8 BOM is ignored). Tokens are replaced in one
+//     pass over that text, so token-like words inside the user's prompt or negative prompt are
+//     never substituted again.
 //   - {{PROMPT}} and {{NEGATIVE}} belong INSIDE a JSON string, for example:
 //         "text": "{{PROMPT}}"
 //     They are replaced with the JSON-escaped string content, i.e.
@@ -2394,6 +2403,8 @@ __modules["engines/comfyui.js"] = function (module, exports, require) {
 //         "width": {{WIDTH}}, "height": {{HEIGHT}}, "seed": {{SEED}}, "steps": {{STEPS}}
 //     They are replaced with plain integer text. Writing "{{SEED}}" in quotes would leave a
 //     JSON string after substitution, which ComfyUI's numeric inputs reject.
+//   - Missing, null, blank or non-numeric inputs fall back to width 768, height 512, seed -1,
+//     steps 20 instead of silently becoming 0.
 //   - The substituted text must parse as a JSON object; otherwise the error is exactly
 //     "workflowJson is not valid after substitution".
 //   - The parsed graph must contain a SaveImage-style output node (a node whose class_type
@@ -2549,12 +2560,16 @@ function engineBase(engine) {
 }
 
 function toInt(value, fallback) {
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.trunc(n) : fallback;
+  if (typeof value === "number") return Number.isFinite(value) ? Math.trunc(value) : fallback;
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value);
+    if (Number.isFinite(n)) return Math.trunc(n);
+  }
+  return fallback;
 }
 
 function resolveTimeout(value, fallback) {
-  const n = Number(value);
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
@@ -2573,6 +2588,9 @@ function jsonStringContent(value) {
  */
 function substituteWorkflow(workflowJson, values) {
   if (typeof workflowJson !== "string") throw new Error("workflowJson is required");
+  // A leading UTF-8 byte-order mark (common in files saved by Windows editors) is not
+  // accepted by JSON.parse, so drop it before substituting.
+  const template = workflowJson.replace(/^\uFEFF/, "");
   const v = values && typeof values === "object" ? values : {};
   const replacements = {
     PROMPT: jsonStringContent(v.prompt),
@@ -2582,7 +2600,7 @@ function substituteWorkflow(workflowJson, values) {
     SEED: String(toInt(v.seed, -1)),
     STEPS: String(toInt(v.steps, 20)),
   };
-  return workflowJson.replace(TOKEN_RE, (match, name) => replacements[name]);
+  return template.replace(TOKEN_RE, (match, name) => replacements[name]);
 }
 
 function buildWorkflowGraph(workflowJson, values) {
@@ -2635,11 +2653,17 @@ function checkpointNames(payload) {
 function extractComfyMessage(status) {
   const messages = status && Array.isArray(status.messages) ? status.messages : [];
   let fallback = "";
+  let interrupted = "";
   for (const item of messages) {
     if (!Array.isArray(item)) continue;
     const kind = item[0];
     const detail = item[1];
     if (!detail || typeof detail !== "object") continue;
+    if (kind === "execution_interrupted") {
+      const nodeType = typeof detail.node_type === "string" && detail.node_type.trim() ? cleanDetail(detail.node_type, 60) : "";
+      if (!interrupted) interrupted = nodeType ? "workflow was interrupted during " + nodeType : "workflow was interrupted";
+      continue;
+    }
     const text =
       (typeof detail.exception_message === "string" && detail.exception_message.trim()) ||
       (typeof detail.message === "string" && detail.message.trim()) ||
@@ -2649,7 +2673,25 @@ function extractComfyMessage(status) {
     if (kind === "execution_error") return cleanDetail(text);
     if (!fallback) fallback = cleanDetail(text);
   }
-  return fallback;
+  return fallback || interrupted;
+}
+
+/**
+ * Some ComfyUI builds answer POST /prompt with HTTP 200 and an `error` object instead of a 4xx.
+ * Pull a short human message out of it.
+ */
+function queuedErrorText(queued) {
+  if (!queued || typeof queued !== "object") return "";
+  const err = queued.error;
+  if (typeof err === "string") return cleanDetail(err);
+  if (err && typeof err === "object") {
+    const text =
+      (typeof err.message === "string" && err.message.trim()) ||
+      (typeof err.details === "string" && err.details.trim()) ||
+      "";
+    if (text) return cleanDetail(text);
+  }
+  return "";
 }
 
 function firstNodeError(nodeErrors) {
@@ -2727,7 +2769,8 @@ async function generate(options) {
   const promptId = queued && typeof queued === "object" && typeof queued.prompt_id === "string" ? queued.prompt_id.trim() : "";
   if (!promptId) {
     const nodeError = queued && typeof queued === "object" ? firstNodeError(queued.node_errors) : "";
-    throw new Error(nodeError ? LABEL + " rejected the workflow: " + nodeError : LABEL + " did not return a prompt_id");
+    const detail = nodeError || queuedErrorText(queued);
+    throw new Error(detail ? LABEL + " rejected the workflow: " + detail : LABEL + " did not return a prompt_id");
   }
 
   const historyUrl = http.joinUrl(base, "/history/" + encodeURIComponent(promptId));
