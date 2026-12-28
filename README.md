@@ -128,15 +128,20 @@ Exact requests, response fields and engine quirks are in [docs/ENGINES.md](docs/
 
 ## Run a pipeline from the API
 
-Every instance seeds a few starter pipelines on first run. List them, then start a run with
-`POST /api/runs`. The starter *Ask a local model* takes one text input, `question`:
+A fresh data directory seeds five starter pipelines — *Ask a local model*, *Meeting notes → action
+items*, *Voice memo → summary*, *Draft reply → read aloud* and *Prompt → image*. List them with
+their ids, then start a run with `POST /api/runs`. Let's use *Ask a local model*, which takes one
+text input, `question`:
 
 ```bash
-curl -s http://127.0.0.1:4340/api/pipelines
+curl -s http://127.0.0.1:4340/api/pipelines \
+  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const p of JSON.parse(s).pipelines)console.log(p.id,p.name)})'
+# pip_a1b2c3d4e5 Ask a local model
+# …
 
 curl -s -X POST http://127.0.0.1:4340/api/runs \
   -H 'Content-Type: application/json' \
-  -d '{"pipelineId":"pip_…","inputs":{"question":"Explain write-ahead logs in two sentences."}}'
+  -d '{"pipelineId":"pip_a1b2c3d4e5","inputs":{"question":"Explain write-ahead logs in two sentences."}}'
 # 202 {"run":{"id":"run_…","status":"queued",…}}
 ```
 
