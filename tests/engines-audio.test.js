@@ -1626,3 +1626,169 @@ test("declared oversized replies are rejected up front with ETOOBIG (transcribe 
     }
   );
 });
+
+// ---------------------------------------------------------------------------
+// Defaults and untested branches
+// ---------------------------------------------------------------------------
+
+test("buildMultipart: argument validation, default part names and mime-derived filenames", () => {
+  assert.throws(() => buildMultipart({}, null), /a file part \{buffer, filename, mime\} is required/);
+  assert.throws(() => buildMultipart({}, { filename: "a.wav" }), /file\.buffer must be a Buffer or Uint8Array/);
+  assert.throws(() => buildMultipart({}, { buffer: "not-a-buffer" }), /file\.buffer must be a Buffer or Uint8Array/);
+
+  // Nothing but the bytes: part name defaults to "file", filename to audio.wav, mime to octet-stream.
+  const bare = buildMultipart(null, { buffer: SAMPLE_WAV });
+  const bareParts = parseMultipart(bare.body, boundaryOf(bare.contentType));
+  assert.equal(bareParts.length, 1);
+  assert.equal(bareParts[0].name, "file");
+  assert.equal(bareParts[0].filename, "audio.wav");
+  assert.equal(bareParts[0].headers["content-type"], "application/octet-stream");
+  assert.ok(bareParts[0].content.equals(SAMPLE_WAV));
+
+  // The file part name is drawn from the file object, falling back to "file" when it is blank/unsafe.
+  const named = buildMultipart({ model: "m" }, { fieldName: "\t", filename: "\n", mime: "AUDIO/OGG; codecs=opus", buffer: Buffer.from("abc") });
+  const namedParts = parseMultipart(named.body, boundaryOf(named.contentType));
+  assert.equal(namedParts[1].name, "file");
+  assert.equal(namedParts[1].filename, "audio.ogg");
+  assert.equal(namedParts[1].headers["content-type"], "audio/ogg");
+
+  // A mime-derived filename per container.
+  const expected = [
+    ["audio/wav", "audio.wav"],
+    ["audio/mpeg", "audio.mp3"],
+    ["audio/mp3", "audio.mp3"],
+    ["audio/ogg", "audio.ogg"],
+    ["audio/opus", "audio.ogg"],
+    ["audio/webm", "audio.webm"],
+    ["audio/flac", "audio.flac"],
+    ["audio/x-flac", "audio.flac"],
+    ["audio/mp4", "audio.m4a"],
+    ["audio/m4a", "audio.m4a"],
+    ["audio/x-m4a", "audio.m4a"],
+    ["audio/aac", "audio.aac"],
+    ["application/octet-stream", "audio.wav"],
+  ];
+  for (const [mime, filename] of expected) {
+    const built = buildMultipart({}, { buffer: Buffer.from("x"), mime });
+    const parts = parseMultipart(built.body, boundaryOf(built.contentType));
+    assert.equal(parts[0].filename, filename, "filename for " + mime);
+    assert.equal(parts[0].headers["content-type"], mime === "application/octet-stream" ? "application/octet-stream" : mime);
+  }
+
+  // Blank/unsafe field names are dropped, null/undefined fields are skipped, other values are stringified.
+  const messy = buildMultipart(
+    { "\r\n": "drop", "": "drop", "\t": "drop", ok: 1, flag: false, nil: null, undef: undefined },
+    { buffer: Buffer.from("x") }
+  );
+  const messyParts = parseMultipart(messy.body, boundaryOf(messy.contentType));
+  assert.deepEqual(messyParts.slice(0, -1).map((p) => [p.name, p.text]), [["ok", "1"], ["flag", "false"]]);
+});
+
+test("transcribe: Uint8Array upload, mime-derived filename and null/blank model or bad buffer before any request", async () => {
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ text: "ok" }));
+    },
+    async (origin, requests) => {
+      // A plain Uint8Array (not a Buffer) with no filename: accepted, filename derived from the mime.
+      const view = new Uint8Array(SAMPLE_WAV.buffer, SAMPLE_WAV.byteOffset, SAMPLE_WAV.length);
+      assert.equal(Buffer.isBuffer(view), false);
+      const out = await transcribe({ engine: { url: origin }, model: "whisper-1", file: { buffer: view, mime: "audio/ogg" } });
+      assert.deepEqual(out, { text: "ok", model: "whisper-1" });
+      const first = parseMultipart(requests[0].body, boundaryOf(requests[0].headers["content-type"]));
+      assert.equal(first[1].filename, "audio.ogg");
+      assert.equal(first[1].headers["content-type"], "audio/ogg");
+      assert.ok(first[1].content.equals(SAMPLE_WAV), "file bytes survive the Uint8Array view");
+
+      // No filename and no mime: octet-stream part named audio.wav.
+      await transcribe({ engine: { url: origin }, model: "whisper-1", file: { buffer: SAMPLE_WAV } });
+      const second = parseMultipart(requests[1].body, boundaryOf(requests[1].headers["content-type"]));
+      assert.equal(second[1].filename, "audio.wav");
+      assert.equal(second[1].headers["content-type"], "application/octet-stream");
+
+      // Validation failures never reach the network.
+      const file = { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" };
+      for (const model of [undefined, null, "", "   "]) {
+        await assert.rejects(transcribe({ engine: { url: origin }, model, file }), /transcribe: model is required/);
+      }
+      await assert.rejects(transcribe({ engine: { url: origin }, model: "whisper-1", file: { filename: "a.wav" } }), /file buffer is empty or missing/);
+      await assert.rejects(transcribe({ engine: { url: origin }, model: "whisper-1", file: { buffer: "text" } }), /file buffer is empty or missing/);
+      assert.equal(requests.length, 2, "invalid calls made no request");
+    }
+  );
+});
+
+test("speak: missing request fields are rejected before any request", async () => {
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": "audio/wav" });
+      res.end(SAMPLE_WAV);
+    },
+    async (origin, requests) => {
+      for (const model of [undefined, null, "", "   "]) {
+        await assert.rejects(speak({ engine: { url: origin }, model, text: "hi" }), /speak: model is required/);
+      }
+      for (const text of [undefined, null, "", "   ", 42, { a: 1 }]) {
+        await assert.rejects(speak({ engine: { url: origin }, model: "tts-1", text }), /speak: text is required/);
+      }
+      assert.equal(requests.length, 0, "invalid calls made no request");
+    }
+  );
+});
+
+test("listModels: unexpected JSON shapes and unusable entries fall back or are skipped", async () => {
+  let reply = null;
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(reply));
+    },
+    async (origin) => {
+      const engine = { url: origin };
+      // Shapes that carry no usable list fall back to the capability default.
+      for (const shape of [{}, { data: "nope" }, { data: null }, { data: {} }, { data: [] }, { models: {} }, { models: [] }, 42, "text", null, true]) {
+        reply = shape;
+        assert.deepEqual(await listModels(engine, "stt"), { models: [{ id: "whisper-1" }] }, "stt fallback for " + JSON.stringify(shape));
+        assert.deepEqual(await listModels(engine, "tts"), { models: [{ id: "tts-1" }] }, "tts fallback for " + JSON.stringify(shape));
+      }
+
+      // Junk entries, blank ids and duplicates are dropped; a usable list is returned as-is (no filtering).
+      reply = { data: [{}, null, 42, [], { id: "  " }, { id: " real-a ", name: "dup" }, "real-a", { name: "by-name" }, { model: "by-model" }, { id: 99 }] };
+      assert.deepEqual(await listModels(engine, "stt"), { models: [{ id: "real-a" }, { id: "by-name" }, { id: "by-model" }] });
+      assert.deepEqual(await listModels(engine, "tts"), { models: [{ id: "real-a" }, { id: "by-name" }, { id: "by-model" }] });
+    }
+  );
+});
+
+test("speak: tiny, RIFF-WebP and unknown-subtype bodies still resolve to an audio mime", async () => {
+  let contentType = null;
+  let body = Buffer.alloc(0);
+  await withServer(
+    (req, res) => {
+      const headers = contentType === null ? {} : { "Content-Type": contentType };
+      res.writeHead(200, headers);
+      res.end(body);
+    },
+    async (origin) => {
+      const engine = { url: origin };
+      const cases = [
+        // Too short to sniff: falls back to audio/wav.
+        ["application/octet-stream", Buffer.from([0x41]), "audio/wav"],
+        ["application/octet-stream", Buffer.from([0x41, 0x42]), "audio/wav"],
+        ["application/octet-stream", Buffer.from([0x41, 0x42, 0x43]), "audio/wav"],
+        // RIFF container that is WebP (an image), not WAVE: not sniffed as audio -> default.
+        ["application/octet-stream", Buffer.concat([Buffer.from("RIFF"), Buffer.from([0x24, 0, 0, 0]), Buffer.from("WEBP"), Buffer.from("VP8 ")]), "audio/wav"],
+        // Unknown audio/* subtype with unrecognisable bytes -> default audio/wav, never echoed raw.
+        ["audio/x-made-up; charset=binary", Buffer.from([0x01, 0x02, 0x03, 0x04]), "audio/wav"],
+      ];
+      for (const [type, bytes, expected] of cases) {
+        contentType = type;
+        body = bytes;
+        const out = await speak({ engine, model: "tts-1", text: "hi" });
+        assert.equal(out.mime, expected, "mime for " + type + " / " + bytes.length + " bytes");
+        assert.ok(out.audio.equals(bytes));
+      }
+    }
+  );
+});
