@@ -120,12 +120,16 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    follow it. The request may also be the closing line after the notes ("…notes…\nPlease
    summarize."): the last line is the instruction and the content above it is summarized.
 4. **Questions** — if the opening line of the prompt is a question (it contains `?`, or starts
-   with a question word or "explain/compare/tell me"; a lead-in such as "Quick question:"
-   followed by a line with `?` counts too), it restates the prompt keywords, offers three
+   with a question word or "explain/compare/tell me"), it restates the prompt keywords, offers three
    structured thoughts and ends with the honest note: *"This answer comes from the built-in
-   demo engine. Add a real engine in Engines to get real answers."* Only the opening line
-   decides, so a block of notes that happens to mention a question later stays out of this
-   branch. Imperative openings ("Do not summarize the notes. Give me the action items instead.",
+   demo engine. Add a real engine in Engines to get real answers."* Lead-ins such as "Quick
+   question:", "Question:" or "I have a question about X." are stripped first, so the rest of that
+   line or the next line is what gets classified and shaped; "Quick question:\nHow do I back up
+   the data directory" (no `?` needed) and "Question: Explain why the sky is blue." both reach the
+   question branch, with factual lead-ins keeping the factual framing. A lead-in followed only by
+   notes stays out of this branch. Only the opening line decides, so a block of notes that happens
+   to mention a question later stays out of this branch. Imperative openings ("Do not summarize
+   the notes. Give me the action items instead.",
    "Do the following: …", "Don't …", "Have a look at …") are instructions rather than questions,
    so the action-items, reply or generic branch handles them; real yes/no questions starting
    with do, does, did or have ("Do you think …?", "Have you tried …?", "Did the standup …?")

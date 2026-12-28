@@ -1075,6 +1075,44 @@ test("chat keeps notes that mention a question later out of the question branch"
   assert.ok(opened.text.includes(DEMO_NOTE));
 });
 
+test("chat strips question lead-ins before classifying and shaping the prompt", async () => {
+  const factual = [
+    ["Quick question:\nExplain how a heat pump works.", /^Your question touches on heat and pump, /],
+    ["Question: Explain why the sky is blue.", /^Your question touches on sky and blue, /],
+  ];
+  for (const [prompt, opening] of factual) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, opening, prompt);
+    assert.ok(res.text.includes("This reads as a factual prompt"), prompt);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, prompt);
+  }
+
+  const advice = [
+    "Quick question:\nHow do I back up the data directory",
+    "Quick question: how do I back up my data?",
+    "I have a question about backups. How do I back up the data directory",
+  ];
+  for (const prompt of advice) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Your question touches on /, prompt);
+    assert.ok(res.text.includes("A useful way to approach it"), prompt);
+    assert.ok(res.text.includes("data"), prompt);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, prompt);
+  }
+
+  // A lead-in followed only by notes, or a bare statement beginning with "Question", stays generic.
+  for (const prompt of [
+    "Quick question:\n- Ana will send the deck by Friday\n- Book the venue",
+    "Question everything in the notes.\n- Ana will send the deck by Friday",
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Here is a short, structured take/, prompt);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, prompt);
+  }
+});
+
 test("chat does not quote a bare summary instruction back as a bullet", async () => {
   for (const prompt of [
     "Give me a summary",

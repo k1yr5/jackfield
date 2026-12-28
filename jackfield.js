@@ -1201,6 +1201,30 @@ const IMPERATIVE_OPENING =
   /^(?:do\s+not\b|don'?t\b|do\s+(?:this|that|these|those|it|one|the\s+following|both|all|a|an|some)\b|have\s+(?:a|another|one)\b)/i;
 const QUESTION_START =
   /^(?:what|how|why|when|where|who|whom|whose|which|can|could|should|would|will|is|are|am|do|does|did|have|has|had|may|might|explain|describe|compare|tell me|help me understand|walk me through)\b/i;
+// Lead-ins such as "Quick question:", "Question: …" or "I have a question about X. …" are not
+// the question itself. Strip them so the rest of the line (or the next line) is classified and
+// shaped. A bare "question" without punctuation ("Question everything …") is left alone.
+const QUESTION_LEAD_IN =
+  /^(?:(?:i\s+(?:have|had|got)|here(?:'s| is)|my|one|another|a|the|quick|short|small|simple|follow[- ]?up|honest)\s+)*question\b(?:\s+is\b)?(?:\s+about\s+[^.!?\n]{1,80})?\s*[:.!?,;–—-]+\s*/i;
+
+function stripQuestionLeadIn(line) {
+  let s = String(line || "").trim();
+  for (let i = 0; i < 2; i++) {
+    const next = s.replace(QUESTION_LEAD_IN, "").trim();
+    if (next === s) break;
+    s = next;
+  }
+  return s;
+}
+
+function questionCandidate(prompt) {
+  const lines = cleanText(prompt).replace(/\r/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
+  for (const line of lines) {
+    const stripped = stripQuestionLeadIn(line);
+    if (stripped) return stripped;
+  }
+  return "";
+}
 
 function isBulletLine(line) {
   return /^(?:[-*•–—+]\s+|\d{1,2}[.)](?:\s+|(?=[A-Za-z]))|\[\s?[xX]?\s*\]\s*|(?:TODO|TASK|ACTION|TO-?DO)\b)/.test(line);
@@ -1508,7 +1532,7 @@ function summaryReply(prompt) {
 // - factual: "why …", "what is …", "how does …", "when …" that does not ask for advice or a plan
 // - advice: everything else ("how do I …", "should I …", "what is a good way to …")
 function questionShape(prompt) {
-  const first = cleanText(prompt).split(/\n/).map((l) => l.trim()).find(Boolean) || "";
+  const first = questionCandidate(prompt);
   const q = collapse(first).toLowerCase();
   if (
     /\b(?:difference between|differences?|differ|compare|comparison|versus|vs\.?|better than|worse than|which is (?:better|faster|cheaper|safer|easier|more))\b/.test(
@@ -1647,12 +1671,22 @@ function genericReply(prompt) {
 
 // Only the opening line decides: a block of notes that happens to end with a question
 // ("... notes ...\n- Ana will send the deck\nShould I call the bank?") is still notes, not a
-// question. A lead-in like "Quick question:\nHow do I ...?" still counts as a question.
+// question. A lead-in like "Quick question:" or "Question:" is stripped first, so the rest of
+// that line or the next line decides ("Quick question:\nExplain how a heat pump works.").
 function looksLikeQuestion(prompt) {
   const lines = cleanText(prompt).replace(/\r/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
   if (!lines.length) return false;
   const first = lines[0];
   if (first.includes("?")) return true;
+  const hasLeadIn = stripQuestionLeadIn(first) !== first;
+  if (hasLeadIn) {
+    if (/\b(question|wondering|wonder|asking|ask)\b/i.test(first) && lines.slice(1).some((l) => l.includes("?"))) {
+      return true;
+    }
+    const candidate = questionCandidate(prompt);
+    if (candidate.includes("?")) return true;
+    return QUESTION_START.test(candidate) && countWords(candidate) <= 40;
+  }
   if (/\b(question|wondering|wonder|asking|ask)\b/i.test(first) && lines.slice(1).some((l) => l.includes("?"))) {
     return true;
   }
