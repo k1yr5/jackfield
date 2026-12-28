@@ -679,7 +679,43 @@ jobs:
             exit 1
           fi
 
-          echo "container: 401 without token, 200 with X-Jackfield-Token, healthcheck healthy, pipeline $pipeline_id persisted in /data"
+          # The runner works inside the image too: run the persisted template pipeline on the
+          # freshly started container and wait for its text output.
+          jq -n --arg id "$pipeline_id" '{pipelineId: $id, inputs: {}}' >run-request.json
+          code="$(curl -sS -o run.out -w '%{http_code}' -X POST "$base/api/runs" \
+            -H "X-Jackfield-Token: $token" -H 'Content-Type: application/json' \
+            --data-binary @run-request.json)"
+          if [ "$code" != "202" ]; then
+            echo "::error::POST /api/runs in the container returned $code"
+            cat run.out
+            docker logs "$name" || true
+            exit 1
+          fi
+          run_id="$(jq -r '.run.id // empty' run.out)"
+          test -n "$run_id"
+
+          status=unknown
+          deadline=$((SECONDS + 15))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            code="$(curl -sS -o run-state.json -w '%{http_code}' -H "X-Jackfield-Token: $token" \
+              "$base/api/runs/$run_id" 2>/dev/null || true)"
+            if [ "$code" = "200" ]; then
+              status="$(jq -r '.run.status // "unknown"' run-state.json)"
+              case "$status" in
+                succeeded | failed | cancelled) break ;;
+              esac
+            fi
+            sleep 0.5
+          done
+          if [ "$status" != "succeeded" ] \
+            || ! jq -e '.run.output.kind == "text" and .run.output.text == "kept in /data"' run-state.json >/dev/null 2>&1; then
+            echo "::error::run $run_id in the container did not succeed with the expected text output (last status: $status, last HTTP $code)"
+            cat run-state.json 2>/dev/null || true
+            docker logs "$name" || true
+            exit 1
+          fi
+
+          echo "container: 401 without token, 200 with X-Jackfield-Token, healthcheck healthy, pipeline $pipeline_id persisted in /data, run $run_id succeeded"
 
       - name: Run the Compose stack
         shell: bash
@@ -747,4 +783,88 @@ jobs:
             docker inspect --format '{{json .State.Health}}' "$cid" || true
             exit 1
           fi
-          echo "compose: healthy on 127.0.0.1:4340, 401 without token, 200 with X-Jackfield-Token, user node, cap_drop ALL, no-new-privileges, volume at /data"
+          # Uploads and runs still work with the root filesystem read-only: the uploaded SVG is
+          # stored under /data and comes back byte-for-byte, and a template pipeline runs to a
+          # text output.
+          printf '%s' '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#E4572E"/></svg>' >compose-probe.svg
+          code="$(curl -sS -o compose-upload.out -w '%{http_code}' -X POST "$base/api/uploads?name=probe.svg" \
+            -H "X-Jackfield-Token: $token" -H 'Content-Type: image/svg+xml' \
+            --data-binary @compose-probe.svg)"
+          if [ "$code" != "201" ]; then
+            echo "::error::POST /api/uploads in the Compose stack returned $code"
+            cat compose-upload.out
+            docker compose -p "$project" logs || true
+            exit 1
+          fi
+          upload_id="$(jq -r '.artifact.id // empty' compose-upload.out)"
+          test -n "$upload_id"
+          curl -fsS -H "X-Jackfield-Token: $token" "$base/api/artifacts/$upload_id" -o compose-upload.bin
+          cmp compose-probe.svg compose-upload.bin
+
+          cat >compose-pipeline.json <<'JSON'
+          {
+            "name": "CI compose run probe",
+            "description": "Template pipeline run under the read-only root filesystem",
+            "inputs": [],
+            "steps": [
+              {
+                "id": "note",
+                "type": "template",
+                "title": "Note",
+                "template": "kept in /data"
+              },
+              {
+                "id": "result",
+                "type": "output",
+                "title": "Result",
+                "value": "{{prev}}"
+              }
+            ]
+          }
+          JSON
+          code="$(curl -sS -o compose-pipeline.out -w '%{http_code}' -X POST "$base/api/pipelines" \
+            -H "X-Jackfield-Token: $token" -H 'Content-Type: application/json' \
+            --data-binary @compose-pipeline.json)"
+          if [ "$code" != "201" ]; then
+            echo "::error::POST /api/pipelines in the Compose stack returned $code"
+            cat compose-pipeline.out
+            docker compose -p "$project" logs || true
+            exit 1
+          fi
+          compose_pipeline_id="$(jq -r '.pipeline.id // empty' compose-pipeline.out)"
+          test -n "$compose_pipeline_id"
+
+          jq -n --arg id "$compose_pipeline_id" '{pipelineId: $id, inputs: {}}' >compose-run-request.json
+          code="$(curl -sS -o compose-run.out -w '%{http_code}' -X POST "$base/api/runs" \
+            -H "X-Jackfield-Token: $token" -H 'Content-Type: application/json' \
+            --data-binary @compose-run-request.json)"
+          if [ "$code" != "202" ]; then
+            echo "::error::POST /api/runs in the Compose stack returned $code"
+            cat compose-run.out
+            docker compose -p "$project" logs || true
+            exit 1
+          fi
+          run_id="$(jq -r '.run.id // empty' compose-run.out)"
+          test -n "$run_id"
+
+          status=unknown
+          deadline=$((SECONDS + 15))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            code="$(curl -sS -o compose-run-state.json -w '%{http_code}' -H "X-Jackfield-Token: $token" \
+              "$base/api/runs/$run_id" 2>/dev/null || true)"
+            if [ "$code" = "200" ]; then
+              status="$(jq -r '.run.status // "unknown"' compose-run-state.json)"
+              case "$status" in
+                succeeded | failed | cancelled) break ;;
+              esac
+            fi
+            sleep 0.5
+          done
+          if [ "$status" != "succeeded" ] \
+            || ! jq -e '.run.output.kind == "text" and .run.output.text == "kept in /data"' compose-run-state.json >/dev/null 2>&1; then
+            echo "::error::run $run_id in the Compose stack did not succeed with the expected text output (last status: $status, last HTTP $code)"
+            cat compose-run-state.json 2>/dev/null || true
+            docker compose -p "$project" logs || true
+            exit 1
+          fi
+          echo "compose: healthy on 127.0.0.1:4340, 401 without token, 200 with X-Jackfield-Token, user node, cap_drop ALL, no-new-privileges, volume at /data, upload $upload_id stored and read back, run $run_id succeeded"
