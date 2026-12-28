@@ -537,6 +537,64 @@ test("transcribe: errors map to clear Error messages (status, snippet <= 200, in
   );
 });
 
+test("transcribe: a 200 reply carrying an error payload surfaces the engine's reason (bounded to 200 chars)", async () => {
+  let payload = null;
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(payload));
+    },
+    async (origin) => {
+      const engine = { url: origin };
+      const file = { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" };
+      const call = () => transcribe({ engine, model: "whisper-1", file });
+
+      payload = { error: "model store is busy" };
+      await assert.rejects(call(), (err) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.message, "transcribe: the engine reported an error: model store is busy");
+        return true;
+      });
+
+      payload = { detail: "whisper model not loaded" };
+      await assert.rejects(call(), /reported an error: whisper model not loaded$/);
+
+      payload = { error: { message: "nested reason", code: 7 } };
+      await assert.rejects(call(), /reported an error: nested reason$/);
+
+      payload = { error: { detail: "inner detail" }, detail: "outer detail" };
+      await assert.rejects(call(), /reported an error: inner detail$/);
+
+      payload = { detail: { message: "detail message" } };
+      await assert.rejects(call(), /reported an error: detail message$/);
+
+      payload = { error: "e".repeat(5000), detail: "ignored fallback" };
+      await assert.rejects(call(), (err) => {
+        const reason = err.message.replace(/^transcribe: the engine reported an error: /, "");
+        assert.ok(reason.length <= 200, "reason snippet stays within 200 chars, got " + reason.length);
+        assert.equal(err.message.includes("e".repeat(250)), false, "reason is truncated");
+        assert.equal(err.message.includes("ignored fallback"), false, "first reason wins");
+        return true;
+      });
+
+      // No usable reason (nested code-only error, blank or non-string values) keeps the generic message.
+      for (const bad of [{ error: { code: 5 } }, { error: "   ", detail: "" }, { error: 42, detail: ["x"] }]) {
+        payload = bad;
+        await assert.rejects(call(), /did not include text$/);
+      }
+
+      // A real transcript always wins, even when the reply also carries an error field.
+      payload = { text: "the real transcript", error: "harmless warning" };
+      const ok = await call();
+      assert.deepEqual(ok, { text: "the real transcript", model: "whisper-1" });
+
+      payload = { text: "", error: "no speech detected" };
+      const blank = await call();
+      assert.deepEqual(blank, { text: "", model: "whisper-1" });
+    }
+  );
+});
+
 test("transcribe: empty file, missing file, missing model and unreachable engine reject", async () => {
   const origin = await closedOrigin();
   const engine = { url: origin };

@@ -3222,6 +3222,17 @@ function normalizeLanguage(value) {
   return lang;
 }
 
+// Reason text from an error payload: a plain string, or an object carrying a string
+// message/detail (OpenAI: {"error":{"message":"..."}}, FastAPI: {"detail":"..."}).
+function errorDetail(raw) {
+  if (typeof raw === "string") return raw.trim();
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    if (typeof raw.message === "string" && raw.message.trim()) return raw.message.trim();
+    if (typeof raw.detail === "string" && raw.detail.trim()) return raw.detail.trim();
+  }
+  return "";
+}
+
 /**
  * POST <base>/v1/audio/transcriptions (multipart) -> {text, model}
  */
@@ -3270,6 +3281,12 @@ async function transcribe({ engine, model, file, language, timeoutMs } = {}) {
   }
   const text = parsed.text;
   if (typeof text !== "string" && typeof text !== "number") {
+    // Some servers answer HTTP 200 with an error payload instead of a transcript
+    // ({"error": "..."} or FastAPI's {"detail": "..."}). Surface that reason so the run
+    // record says why the upload was refused instead of a generic "no text" message.
+    // snippet() adds an ellipsis when it truncates, so 199 keeps the whole reason within 200 chars.
+    const reason = errorDetail(parsed.error) || errorDetail(parsed.detail);
+    if (reason) throw new Error(`transcribe: the engine reported an error: ${snippet(reason, 199)}`);
     throw new Error("transcribe: the engine reply did not include text");
   }
   return { text: String(text), model: modelName };
