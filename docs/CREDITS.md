@@ -32,6 +32,9 @@ were created for this project and are distributed under the same license.
 | `docs/assets/illustrations/armchair.png` | 1200 x 900 | Mustard mid-century lounge armchair with a teal seat cushion, cream seat rail and two ink legs, beside one closed muted-blue rolled cable coil |
 | `docs/assets/illustrations/fan.png` | 1200 x 900 | Teal mid-century desk fan with a round ink-spoked cage and a mustard base, beside one closed signal-orange rolled cable coil |
 | `docs/assets/illustrations/typewriter.png` | 1200 x 900 | Muted-blue portable typewriter with a cream platen roller, a blank cream paper sheet and ten blank round cream keys, beside one closed mustard rolled cable coil |
+| `docs/assets/illustrations/lamp.png` | 1200 x 900 | Teal-shaded mid-century desk lamp with a cream underside, one round ink bulb, a mustard round base and an ink pull cord ending in a bead, beside one closed muted-blue rolled cable coil |
+| `docs/assets/illustrations/suitcase.png` | 1200 x 900 | Mustard mid-century suitcase with an ink carry handle and cream grip, two ink latches and two teal corner caps, beside one closed teal rolled cable coil |
+| `docs/assets/illustrations/watering-can.png` | 1200 x 900 | Teal watering can with a long spout, a round mustard rose head with seven ink holes and an ink carry handle with a cream grip, beside one closed signal-orange rolled cable coil |
 
 Art direction palette: putty `#EFEAE1`, ink `#1C1B18`, signal orange `#E4572E`, teal `#1E7F78`,
 mustard `#D9A21B`, blue `#4C7FB8`.
