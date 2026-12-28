@@ -1544,3 +1544,85 @@ test("chat keeps good-choice questions in the advice shape and drops near as fil
   assert.ok(!/\bnear\b/i.test(place.text.split("\n")[0]), "near is filler, not a topic");
   assert.ok(!place.text.startsWith("Draft reply"));
 });
+
+// ---------------------------------------------------------------------------
+// chat: declined system rules and imperative openings
+// ---------------------------------------------------------------------------
+
+test("chat honours system rules that decline action items or replies", async () => {
+  const summarySystem = await demo.chat({
+    system: "Do not extract action items. Summarize the notes instead.",
+    prompt: "The bench is tidy. The lamp works.",
+  });
+  assert.match(summarySystem.text, /^Summary\n/);
+  assert.ok(!summarySystem.text.startsWith("Action items"));
+
+  const summaryFallback = await demo.chat({
+    system: "Never draft a reply. Summarize the email instead.",
+    prompt: "The lamp arrived broken. Please send a replacement.",
+  });
+  assert.match(summaryFallback.text, /^Summary\n/);
+  assert.ok(!summaryFallback.text.startsWith("Draft reply"));
+
+  const reply = await demo.chat({
+    system: "You draft email replies. Do not mention action items or summarize.",
+    prompt: "Subject: Late delivery\nHi, my lamp arrived three days late.",
+  });
+  assert.match(reply.text, /^Draft reply\n/);
+  assert.ok(!reply.text.includes("Action items"));
+  assert.ok(reply.text.includes("my lamp arrived three days late"));
+
+  for (const [system, prompt, expected] of [
+    ["Do not draft a reply to the customer. Summarize the message instead.", "My order arrived late.", /^Summary\n/],
+    ["Never create a reply.\nJust list the action items.", "- Ana will send the deck by Friday", /^Action items\n1\. Ana will send the deck by Friday/],
+    ["Reply with a short summary only. Never write replies to customers.", "The bench is tidy. The lamp works.", /^Summary\n/],
+  ]) {
+    const res = await demo.chat({ system, prompt });
+    assert.match(res.text, expected, system);
+    assert.equal((await demo.chat({ system, prompt })).text, res.text, `deterministic for: ${system}`);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, system);
+  }
+
+  // A positive request before the decline inside one clause wins, and style rules do not cancel it.
+  for (const system of [
+    "You extract action items without inventing tasks that are not in the notes.",
+    "Extract action items. Do not add tasks that are not in the notes.",
+    "You draft clear replies to customers. Do not use bullet points in replies.",
+  ]) {
+    const res = await demo.chat({ system, prompt: "- Ana will send the deck by Friday\n- Bo should call the vendor" });
+    const expected = /action items without/.test(system) || /^Extract/.test(system) ? /^Action items\n1\. Ana/ : /^Draft reply\n/;
+    assert.match(res.text, expected, system);
+  }
+  const replyToNotes = await demo.chat({
+    system: "You draft clear replies to customers. Do not use bullet points in replies.",
+    prompt: "Hi, my lamp arrived broken.",
+  });
+  assert.match(replyToNotes.text, /^Draft reply\n/);
+  assert.ok(replyToNotes.text.includes('"Hi, my lamp arrived broken."'));
+  assert.equal(replyToNotes.text.split("built-in demo engine").length - 1, 1, "reply drafts mention the demo engine once");
+});
+
+test("chat reads imperative openings as instructions, not questions", async () => {
+  const actions = await demo.chat({
+    prompt: "Do not summarize the notes. Give me the action items instead.\n- Ana will send the deck by Friday\n- Bo should book the room",
+  });
+  assert.match(actions.text, /^Action items\n1\. Ana will send the deck by Friday\n2\. Bo should book the room/);
+  assert.equal(actions.text.split("built-in demo engine").length - 1, 1);
+
+  for (const prompt of [
+    "Do the following: book the room, call Sam and send the invoice.\n- Ana will send the deck by Friday",
+    "Have a look at these notes and tidy them up.\nThe bench is tidy.",
+    "Don't summarize these notes, they are fine as they are.\nThe lamp works.",
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.ok(!res.text.startsWith("Your question "), prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+
+  // Real yes/no questions that open with do/have still take the question branch.
+  for (const prompt of ["Do you think we should ship on Friday?", "Have you tried restarting the engine?", "Did the standup move to Tuesday?"]) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Your question /, prompt);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+  }
+});

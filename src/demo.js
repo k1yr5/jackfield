@@ -323,6 +323,10 @@ const INSTRUCTION_WORDS = new Set(
     " "
   )
 );
+// Requests that open with an imperative ("Do not summarize…", "Do this:", "Have a look…")
+// are instructions, not yes/no questions, even though they start with do/have.
+const IMPERATIVE_OPENING =
+  /^(?:do\s+not\b|don'?t\b|do\s+(?:this|that|these|those|it|one|the\s+following|both|all|a|an|some)\b|have\s+(?:a|another|one)\b)/i;
 const QUESTION_START =
   /^(?:what|how|why|when|where|who|whom|whose|which|can|could|should|would|will|is|are|am|do|does|did|have|has|had|may|might|explain|describe|compare|tell me|help me understand|walk me through)\b/i;
 
@@ -780,6 +784,7 @@ function looksLikeQuestion(prompt) {
   if (/\b(question|wondering|wonder|asking|ask)\b/i.test(first) && lines.slice(1).some((l) => l.includes("?"))) {
     return true;
   }
+  if (IMPERATIVE_OPENING.test(first)) return false;
   return QUESTION_START.test(first) && countWords(first) <= 40;
 }
 
@@ -803,14 +808,78 @@ function promptWantsActions(prompt) {
   return !looksLikeQuestion(firstLine) && extractActionItems(prompt).length > 0;
 }
 
+// System prompts are read clause by clause so a rule that declines one kind of output
+// ("Do not extract action items. Summarize instead.") is honoured without cancelling a
+// separate positive request in another clause. A positive request that comes before the
+// decline inside the same clause ("Extract action items without inventing tasks") also wins.
+function systemClauses(system) {
+  return cleanText(system)
+    .replace(/\r/g, "")
+    .split(/\n+|(?<=[.!?;])\s+/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+}
+const DECLINES_ACTIONS_CLAUSE = new RegExp(
+  "\\b(?:do not|don'?t|never|without|avoid|skip|omit|refrain from|stop|no need to|not)\\b" +
+    "(?:(?!\\bbut\\b)[^.\\n;,]){0,24}?\\b(?:" +
+    "extract(?:ing)?|list(?:ing)?|pull(?:ing)? out|find(?:ing)?|identify(?:ing)?|collect(?:ing)?|" +
+    "creat(?:e|ing)|mak(?:e|ing)|prepar(?:e|ing)|writ(?:e|ing)|build(?:ing)?|add(?:ing)?|includ(?:e|ing)|" +
+    "giv(?:e|ing)|show(?:ing)?|turn(?:ing)?|format(?:ting)?|organi[sz](?:e|ing)|track(?:ing)?|" +
+    "scan(?:ning)?|pars(?:e|ing)|mention(?:ing)?|discuss(?:ing)?|us(?:e|ing)|focus(?:ing)?|refer(?:ring)?|" +
+    "talk(?:ing)? about|suggest(?:ing)?|recommend(?:ing)?" +
+    ")\\b(?:(?!\\bbut\\b)[^.\\n;,]){0,40}?\\b" +
+    "(?:action items?|action points?|tasks?|to-?dos?|to-?do lists?|task lists?|next steps?)\\b" +
+    "|\\b(?:no|without|not|never|skip|omit|avoid|exclude|drop)\\s+" +
+    "(?:(?!(?:in|inside|within|for|to|when|while|from|on|if|that|which)\\b)\\w+\\s+){0,2}?" +
+    "(?:action items?|action points?|tasks?|to-?dos?|to-?do lists?|task lists?|next steps?)\\b",
+  "i"
+);
+const DECLINES_REPLY_CLAUSE = new RegExp(
+  "\\b(?:do not|don'?t|never|without|avoid|skip|omit|refrain from|stop|no need to|not)\\b" +
+    "(?:(?!\\bbut\\b)[^.\\n;,]){0,24}?\\b(?:" +
+    "draft(?:ing)?|writ(?:e|ing)|compos(?:e|ing)|craft(?:ing)?|creat(?:e|ing)|mak(?:e|ing)|prepar(?:e|ing)|" +
+    "typ(?:e|ing)|send(?:ing)?|produc(?:e|ing)|generat(?:e|ing)|respond(?:ing)?|repl(?:y|ying)|" +
+    "answer(?:ing)?|mention(?:ing)?|includ(?:e|ing)|add(?:ing)?" +
+    ")\\b(?:(?!\\bbut\\b)[^.\\n;,]){0,40}?\\b" +
+    "(?:replies|reply drafts?|reply|responses?|e-?mails?|messages?|write back|back)\\b" +
+    "|\\b(?:no|not|never|without|avoid|skip|omit|refrain from|stop)\\s+" +
+    "(?:(?!(?:in|inside|within|for|to|when|while|from|on|if|that|which)\\b)\\w+\\s+){0,2}?" +
+    "(?:replies|reply drafts?|a reply|an? e-?mail|an? response|an? message)\\b" +
+    "|\\b(?:replies|reply drafts?|reply drafting|responding)\\s+(?:is|are)\\s+" +
+    "(?:not|never|unnecessary|optional|discouraged)\\b",
+  "i"
+);
+function systemWantsActions(system) {
+  for (const clause of systemClauses(system)) {
+    const decline = DECLINES_ACTIONS_CLAUSE.exec(clause);
+    if (decline) {
+      if (!WANTS_ACTIONS.test(clause.slice(0, decline.index))) continue;
+      return true;
+    }
+    if (WANTS_ACTIONS.test(clause)) return true;
+  }
+  return false;
+}
+function systemWantsReply(system) {
+  for (const clause of systemClauses(system)) {
+    const decline = DECLINES_REPLY_CLAUSE.exec(clause);
+    if (decline) {
+      if (!WANTS_REPLY_SYSTEM.test(clause.slice(0, decline.index))) continue;
+      return true;
+    }
+    if (WANTS_REPLY_SYSTEM.test(clause)) return true;
+  }
+  return false;
+}
+
 function buildChatReply(system, prompt) {
   const sys = cleanText(system);
   const p = cleanText(prompt).replace(/\r/g, "");
   const promptTrim = p.trim();
 
-  if (WANTS_ACTIONS.test(sys) || promptWantsActions(promptTrim)) return actionItemsReply(p);
+  if (systemWantsActions(sys) || promptWantsActions(promptTrim)) return actionItemsReply(p);
 
-  if (WANTS_REPLY_SYSTEM.test(sys) || REPLY_INSTRUCTION.test(promptTrim)) return replyDraft(p);
+  if (systemWantsReply(sys) || REPLY_INSTRUCTION.test(promptTrim)) return replyDraft(p);
   const replyBody = stripTrailingRequest(p, (line) => REPLY_INSTRUCTION.test(line));
   if (replyBody) return replyDraft(replyBody);
 

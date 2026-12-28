@@ -125,7 +125,11 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    structured thoughts and ends with the honest note: *"This answer comes from the built-in
    demo engine. Add a real engine in Engines to get real answers."* Only the opening line
    decides, so a block of notes that happens to mention a question later stays out of this
-   branch. Domain nouns such as `action`, `item`, `task` and `list` are kept as keywords
+   branch. Imperative openings ("Do not summarize the notes. Give me the action items instead.",
+   "Do the following: …", "Don't …", "Have a look at …") are instructions rather than questions,
+   so the action-items, reply or generic branch handles them; real yes/no questions starting
+   with do, does, did or have ("Do you think …?", "Have you tried …?", "Did the standup …?")
+   still land here. Domain nouns such as `action`, `item`, `task` and `list` are kept as keywords
    rather than treated as filler, while comparison filler (`between`, `difference`, `versus`,
    `vs`), weak lead-ins (`way`, `keep`, `little`, `turn`, `new`, `actually`), filler verbs such as
    `answer`/`answers` and common contractions (`i'm`, `you're`, `it's`, `don't`, `can't` and
@@ -160,7 +164,13 @@ bullet points", "Do not summarize; answer directly" and "Never use bullets or su
 leave the question or generic branch in charge. Mentioning bullets positively
 ("Summarize in bullets", "Reply with three bullet points") still selects the summary branch, and
 a declined summary does not cancel a later positive bullet request ("Do not summarize. Reply
-with three bullet points.").
+with three bullet points."). Declined action-item and reply rules are honoured the same way,
+read clause by clause: "Do not extract action items. Summarize the notes instead." and "Never
+draft a reply. Summarize the email instead." both summarize, and "You draft email replies. Do
+not mention action items or summarize." drafts a reply. A positive request in another clause
+still selects its branch, and so does a positive request that comes before the decline in the
+same clause ("Extract action items without inventing tasks that are not in the notes.", "You
+draft clear replies to customers. Do not use bullet points in replies.").
 
 ### `transcribe({ model, file, language }) → { text, model, durationSec }`
 
