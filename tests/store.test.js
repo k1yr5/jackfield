@@ -625,6 +625,11 @@ test("runs: listRuns normalizes limits and keeps newest-first order within one m
   assert.equal(store.listRuns({ limit: null }).length, 50);
   assert.equal(store.listRuns({ limit: "abc" }).length, 50);
   assert.equal(store.listRuns({ limit: 1000 }).length, 68);
+  // values Number() would coerce (booleans, arrays, objects) are not limits: fall back to 50
+  for (const limit of [true, false, [5], { valueOf: () => 1 }, "  ", "1e2abc"]) {
+    assert.equal(store.listRuns({ limit }).length, 50, "limit " + String(limit) + " falls back to default");
+  }
+  assert.equal(store.listRuns({ limit: " 2 " }).length, 2, "numeric strings may be padded with whitespace");
 });
 
 test("runs: deleteRun returns true then false; unknown run getters return null", (t) => {
@@ -1271,4 +1276,30 @@ test("pipelines: seedIfEmpty keeps its transaction closed on both the skip path 
   } finally {
     empty.close();
   }
+});
+
+test("multi-connection: live handles see each other's writes and only one handle seeds starters", (t) => {
+  const { store: first, open } = tempStore(t);
+  const second = open();
+  const starters = [
+    { name: "Starter A", description: "a", inputs: [{ key: "q", label: "Q", type: "text" }], steps: [{ id: "out", type: "output", value: "{{inputs.q}}" }] },
+    { name: "Starter B", description: "b", inputs: [], steps: [] },
+  ];
+  assert.equal(first.seedIfEmpty(starters), 2);
+  // the second live handle waits on the immediate transaction, then sees the table as non-empty
+  assert.equal(second.seedIfEmpty(starters), 0);
+  assert.deepEqual(second.listPipelines().map((p) => p.name), ["Starter A", "Starter B"]);
+  assert.equal(second.listPipelines().length, 2);
+
+  const pipeline = second.listPipelines()[0];
+  const run = second.addRun({ pipelineId: pipeline.id, pipelineName: pipeline.name, inputs: { q: "from second" } });
+  // a write on one handle is immediately readable on the other (same WAL database)
+  assert.deepEqual(first.getRun(run.id), run);
+  const done = first.updateRun(run.id, { status: "succeeded", output: { kind: "text", text: "ok" } });
+  assert.equal(second.getRun(run.id).status, "succeeded");
+  assert.deepEqual(second.getRun(run.id).output, done.output);
+  second.setSetting("shared", "yes");
+  assert.equal(first.getSetting("shared"), "yes");
+  const engine = first.addEngine({ kind: "demo", name: "Shared" });
+  assert.deepEqual(second.getEngine(engine.id), engine);
 });
