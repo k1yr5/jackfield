@@ -805,6 +805,41 @@ test("listModels: honours the short timeout and rejects when the engine does not
   assert.deepEqual(await listModels({ url: "" }, "stt"), { models: [{ id: "whisper-1" }] });
 });
 
+test("listModels: engine.config.timeoutMs applies when options are omitted, an explicit timeoutMs wins", async () => {
+  await withServer(
+    (req, res) => {
+      delayedReply(res, 800, () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "late-model" }] }));
+      });
+    },
+    async (origin) => {
+      const isTimeout = (ms) => (err) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, new RegExp("did not answer within " + ms + " ms"));
+        assert.equal(err.code, "ETIMEOUT");
+        return true;
+      };
+
+      const started = Date.now();
+      await assert.rejects(listModels({ url: origin, config: { timeoutMs: 80 } }, "stt"), isTimeout(80));
+      await assert.rejects(listModels({ url: origin, config: { timeoutMs: "80" } }, "tts"), isTimeout(80));
+      assert.ok(Date.now() - started < 650, "configured list timeout is honoured without options");
+
+      // A per-call option overrides a larger configured value in either direction.
+      await assert.rejects(
+        listModels({ url: origin, config: { timeoutMs: 5000 } }, "stt", { timeoutMs: 80 }),
+        isTimeout(80)
+      );
+      // Junk configured values are ignored in favour of the explicit option.
+      await assert.rejects(
+        listModels({ url: origin, config: { timeoutMs: "soon" } }, "tts", { timeoutMs: 80 }),
+        isTimeout(80)
+      );
+    }
+  );
+});
+
 // ---------------------------------------------------------------------------
 // Configured timeouts
 // ---------------------------------------------------------------------------

@@ -15,11 +15,6 @@ const LIST_TIMEOUT_MS = 4000;
 // Small utilities
 // ---------------------------------------------------------------------------
 
-function cleanTimeout(value, fallback) {
-  const n = Number(value);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
-}
-
 // Per-request timeoutMs wins, then engine.config.timeoutMs, then the adapter default.
 function timeoutFor(value, fallback, engine) {
   const candidates = [value, engine && engine.config && engine.config.timeoutMs];
@@ -271,13 +266,14 @@ function extractModels(parsed) {
  *   shape or an empty list fall back to engine.config.model or the capability default.
  * - Connection failures and timeouts reject: an engine that does not answer is offline, so
  *   registry status checks and local discovery must not report it as available.
+ * - Timeout: options.timeoutMs wins, then engine.config.timeoutMs, then LIST_TIMEOUT_MS.
  */
 async function listModels(engine, capability, options = {}) {
   const cfg = (engine && typeof engine.config === "object" && engine.config) || {};
   const cap = capability || (engine && engine.kind === "tts" ? "tts" : "stt");
   const override = typeof cfg.model === "string" && cfg.model.trim() ? cfg.model.trim() : "";
   const fallbackId = override || (cap === "tts" ? "tts-1" : "whisper-1");
-  const timeoutMs = cleanTimeout(options && options.timeoutMs, LIST_TIMEOUT_MS);
+  const timeoutMs = timeoutFor(options && options.timeoutMs, LIST_TIMEOUT_MS, engine);
 
   try {
     const url = joinUrl(apiBase(engine), "/models");
