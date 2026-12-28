@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="jackfield">
+  <title>jackfield</title>
+  <!-- patch cable: one ink S-curve joining the low socket to the high socket -->
+  <path d="M14.5 47.5 C14.5 26 49.5 38 49.5 16.5" fill="none" stroke="#1C1B18" stroke-width="5.6" stroke-linecap="round"/>
+  <!-- plugs: signal orange at the low socket, teal at the high socket, a little thicker than the cable -->
+  <path d="M14.5 47.5 C14.5 26 49.5 38 49.5 16.5" fill="none" stroke="#E4572E" stroke-width="8" stroke-linecap="round" pathLength="100" stroke-dasharray="24 100"/>
+  <path d="M14.5 47.5 C14.5 26 49.5 38 49.5 16.5" fill="none" stroke="#1E7F78" stroke-width="8" stroke-linecap="round" pathLength="100" stroke-dasharray="24 100" stroke-dashoffset="-76"/>
+  <!-- round jack sockets: cream face, ink ring, ink pin hole -->
+  <circle cx="14.5" cy="47.5" r="9.25" fill="#EFEAE1" stroke="#1C1B18" stroke-width="5.6"/>
+  <circle cx="14.5" cy="47.5" r="3.1" fill="#1C1B18"/>
+  <circle cx="49.5" cy="16.5" r="9.25" fill="#EFEAE1" stroke="#1C1B18" stroke-width="5.6"/>
+  <circle cx="49.5" cy="16.5" r="3.1" fill="#1C1B18"/>
+</svg>

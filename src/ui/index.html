@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#1E1F22">
+  <meta name="description" content="jackfield — plug your local models together. A single-file, zero-dependency workbench for the local language, speech and image engines you already run.">
+  <title>jackfield — plug your local models together</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <div id="app" class="app">
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <aside id="sidebar" class="sidebar" aria-label="jackfield">
+      <a class="brand" href="#/desk" title="jackfield — Desk">
+        <span class="brand-tile"><img id="brand-mark" class="brand-mark" src="/assets/icon.svg" width="30" height="30" alt=""></span>
+        <span class="brand-name">jackfield</span>
+      </a>
+
+      <nav id="nav" class="nav" aria-label="Primary">
+        <a class="nav-link" data-view="desk" href="#/desk" title="Desk" aria-label="Desk" aria-current="page">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><circle cx="17" cy="17" r="3.5"/></svg>
+          <span class="nav-label">Desk</span>
+        </a>
+        <a class="nav-link" data-view="pipelines" href="#/pipelines" title="Pipelines" aria-label="Pipelines">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="6" cy="17" r="2.8"/><circle cx="18" cy="7" r="2.8"/><path d="M6 14.2C6 9 18 15 18 9.8"/></svg>
+          <span class="nav-label">Pipelines</span>
+        </a>
+        <a class="nav-link" data-view="runs" href="#/runs" title="Runs" aria-label="Runs">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3.2 2"/></svg>
+          <span class="nav-label">Runs</span>
+        </a>
+        <a class="nav-link" data-view="engines" href="#/engines" title="Engines" aria-label="Engines">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 3v5M15 3v5"/><path d="M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0V8z"/><path d="M12 17v4"/></svg>
+          <span class="nav-label">Engines</span>
+        </a>
+        <a class="nav-link" data-view="api" href="#/api" title="API" aria-label="API">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8.5 7 3.5 12l5 5M15.5 7l5 5-5 5M13.5 4.5l-3 15"/></svg>
+          <span class="nav-label">API</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="chips" role="group" aria-label="Status">
+          <span id="mode-chip" class="chip chip-mode" title="Demo uses the built-in simulated engines; live talks to the engines you register.">mode: …</span>
+          <span id="engine-pill" class="chip chip-engines" title="Engines online right now.">engines: …</span>
+        </div>
+        <p class="sidebar-note">Local workbench. No accounts, no telemetry.</p>
+      </div>
+    </aside>
+
+    <main id="main" class="main" tabindex="-1">
+      <div id="conn-banner" class="conn-banner" role="alert" hidden>
+        <p><strong>Connection lost.</strong> jackfield is not answering right now. Check that the server is still running — this page reconnects on its own.</p>
+      </div>
+
+      <!-- ============================== DESK ============================== -->
+      <section class="view" id="view-desk" aria-labelledby="desk-headline">
+        <header class="view-head desk-hero">
+          <p class="eyebrow">Workbench</p>
+          <h1 id="desk-headline">Plug your local models together</h1>
+          <p id="desk-sub" class="lead">jackfield is a small workbench for the engines you already run. Chain language, speech and image models into short pipelines, then run them from this page or from the HTTP API.</p>
+        </header>
+
+        <dl class="stat-row" aria-label="At a glance">
+          <div class="stat card">
+            <dt class="stat-label">Engines</dt>
+            <dd class="stat-value" id="stat-engines">—</dd>
+          </div>
+          <div class="stat card">
+            <dt class="stat-label">Pipelines</dt>
+            <dd class="stat-value" id="stat-pipelines">—</dd>
+          </div>
+          <div class="stat card">
+            <dt class="stat-label">Runs</dt>
+            <dd class="stat-value" id="stat-runs">—</dd>
+          </div>
+        </dl>
+
+        <div class="desk-grid">
+          <section class="panel card desk-quick" aria-labelledby="quick-heading">
+            <header class="panel-head">
+              <div>
+                <h2 id="quick-heading">Quick start</h2>
+                <p class="hint">Ready-made pipelines. Fill in the blanks and press Run.</p>
+              </div>
+              <a class="panel-link" href="#/pipelines">All pipelines</a>
+            </header>
+            <div id="quick-pipelines" class="quick-pipelines">
+              <p class="placeholder">Checking which pipelines are ready…</p>
+            </div>
+            <div id="quick-empty" class="empty" hidden>
+              <p class="empty-title">No pipelines yet</p>
+              <p class="empty-body">Starter pipelines appear here on first start. If the list stays empty, open Pipelines and build one from scratch.</p>
+              <a class="btn" href="#/pipelines">Open pipelines</a>
+            </div>
+          </section>
+
+          <section class="panel card desk-engines-panel" aria-labelledby="desk-engines-heading">
+            <header class="panel-head">
+              <div>
+                <h2 id="desk-engines-heading">Engines</h2>
+                <p class="hint">A green LED means online, a grey LED means jackfield could not reach it.</p>
+              </div>
+              <a class="panel-link" href="#/engines">Manage engines</a>
+            </header>
+            <div id="desk-engines" class="desk-engines">
+              <p class="placeholder">Looking for engines…</p>
+            </div>
+          </section>
+
+          <section class="panel card desk-recent" aria-labelledby="recent-heading">
+            <header class="panel-head">
+              <div>
+                <h2 id="recent-heading">Recent runs</h2>
+                <p class="hint">The last few things you ran.</p>
+              </div>
+              <a class="panel-link" href="#/runs">All runs</a>
+            </header>
+            <div id="recent-runs" class="recent-runs">
+              <p class="placeholder">Loading recent runs…</p>
+            </div>
+            <div id="recent-empty" class="empty" hidden>
+              <p class="empty-title">Nothing has run yet</p>
+              <p class="empty-body">Pick a pipeline above, fill in its inputs and press Run. Your last runs will be listed here.</p>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ============================== PIPELINES ============================== -->
+      <section class="view" id="view-pipelines" hidden aria-labelledby="pipelines-title">
+        <header class="view-head">
+          <div class="view-head-text">
+            <p class="eyebrow">Library</p>
+            <h1 id="pipelines-title">Pipelines</h1>
+            <p class="lead">A pipeline is a short chain of steps — a prompt, a recording, a picture, a template. Starter pipelines are ready to run in demo mode; duplicate one or start from a blank page.</p>
+          </div>
+          <div class="view-actions">
+            <button type="button" id="btn-new-pipeline" class="btn btn-primary">New pipeline</button>
+          </div>
+        </header>
+        <div id="pipeline-list" class="pipeline-list">
+          <p class="placeholder">Loading pipelines…</p>
+        </div>
+        <div id="pipeline-empty" class="empty" hidden>
+          <p class="empty-title">No pipelines yet</p>
+          <p class="empty-body">Start with a blank pipeline, add a step or two from the palette, and save it. It will show up here and on the Desk.</p>
+        </div>
+      </section>
+
+      <!-- ============================== EDITOR ============================== -->
+      <section class="view" id="view-editor" hidden aria-labelledby="editor-title">
+        <header class="view-head editor-head">
+          <div class="view-head-text">
+            <nav class="crumbs" aria-label="Breadcrumb">
+              <a href="#/pipelines">&larr; All pipelines</a>
+            </nav>
+            <h1 class="view-kicker">Pipeline editor</h1>
+            <h2 id="editor-title">New pipeline</h2>
+            <p id="editor-meta" class="meta">Draft — not saved yet</p>
+          </div>
+          <div class="view-actions editor-actions" role="group" aria-label="Pipeline actions">
+            <button type="button" id="btn-save-pipeline" class="btn btn-primary">Save pipeline</button>
+            <button type="button" id="btn-duplicate-pipeline" class="btn">Duplicate</button>
+            <button type="button" id="btn-delete-pipeline" class="btn btn-danger">Delete</button>
+          </div>
+        </header>
+
+        <div class="editor-layout">
+          <div class="editor-main">
+            <section class="panel card" aria-labelledby="editor-details-heading">
+              <header class="panel-head">
+                <div>
+                  <h3 id="editor-details-heading">Details</h3>
+                  <p class="hint">The name and one-line summary people see in the library.</p>
+                </div>
+              </header>
+              <div class="field-grid">
+                <div class="field">
+                  <label for="editor-name">Name</label>
+                  <input id="editor-name" name="name" type="text" maxlength="80" autocomplete="off" placeholder="Morning briefing" aria-describedby="editor-name-hint">
+                  <p class="hint" id="editor-name-hint">Up to 80 characters.</p>
+                </div>
+                <div class="field field-wide">
+                  <label for="editor-desc">Description <span class="optional">optional</span></label>
+                  <textarea id="editor-desc" name="description" rows="2" maxlength="300" placeholder="What the pipeline does, in a sentence or two."></textarea>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel card" aria-labelledby="editor-inputs-heading">
+              <header class="panel-head">
+                <div>
+                  <h3 id="editor-inputs-heading">Inputs</h3>
+                  <p class="hint">The blanks people fill in before a run — text, audio or image; eight at most. Steps can read them as <code>{{inputs.key}}</code>.</p>
+                </div>
+                <button type="button" id="btn-add-input" class="btn btn-small">Add input</button>
+              </header>
+              <div id="editor-inputs" class="editor-inputs">
+                <p class="placeholder">No inputs yet. Add one for a topic, a question or a voice memo.</p>
+              </div>
+            </section>
+
+            <section class="panel card editor-steps-panel" aria-labelledby="editor-steps-heading">
+              <header class="panel-head">
+                <div>
+                  <h3 id="editor-steps-heading">Steps</h3>
+                  <p class="hint">Steps run from top to bottom. Each one can use the inputs and the result of the step before it as <code>{{prev}}</code>.</p>
+                </div>
+                <button type="button" id="btn-add-step" class="btn btn-primary">Add step</button>
+              </header>
+              <div id="step-palette" class="step-palette" role="group" aria-label="Add a step by type">
+                <button type="button" class="palette-btn" data-step-type="llm" aria-label="Add LLM step" title="LLM — ask a language model">
+                  <span class="jack jack-llm" aria-hidden="true"></span>LLM
+                </button>
+                <button type="button" class="palette-btn" data-step-type="stt" aria-label="Add speech to text step" title="Speech to text — transcribe audio">
+                  <span class="jack jack-stt" aria-hidden="true"></span>Speech to text
+                </button>
+                <button type="button" class="palette-btn" data-step-type="tts" aria-label="Add text to speech step" title="Text to speech — read text aloud as audio">
+                  <span class="jack jack-tts" aria-hidden="true"></span>Text to speech
+                </button>
+                <button type="button" class="palette-btn" data-step-type="image" aria-label="Add image step" title="Image — generate a picture from a prompt">
+                  <span class="jack jack-image" aria-hidden="true"></span>Image
+                </button>
+                <button type="button" class="palette-btn" data-step-type="template" aria-label="Add template step" title="Template — shape text without calling an engine">
+                  <span class="jack jack-template" aria-hidden="true"></span>Template
+                </button>
+                <button type="button" class="palette-btn" data-step-type="output" aria-label="Add output step" title="Output — choose the result a run returns">
+                  <span class="jack jack-output" aria-hidden="true"></span>Output
+                </button>
+              </div>
+              <div id="pipeline-steps" class="pipeline-steps">
+                <p class="placeholder">No steps yet. Use the palette above or press “Add step” to start the chain.</p>
+              </div>
+            </section>
+          </div>
+
+          <aside class="editor-side" aria-label="Run this pipeline">
+            <section class="panel card run-panel" aria-labelledby="editor-run-heading">
+              <header class="panel-head">
+                <div>
+                  <h3 id="editor-run-heading">Run</h3>
+                  <p class="hint">Fill in the inputs and start a run. You can watch it here without leaving the editor.</p>
+                </div>
+              </header>
+              <form id="run-form" class="run-form" novalidate>
+                <div id="run-inputs" class="run-inputs">
+                  <p class="placeholder">Save the pipeline first. Its inputs appear here when it is ready to run.</p>
+                </div>
+                <div class="run-actions">
+                  <button type="submit" id="btn-run" class="btn btn-primary btn-run">Run pipeline</button>
+                  <p id="editor-run-hint" class="hint">Every run also gets its own page under <a href="#/runs">Runs</a>.</p>
+                </div>
+              </form>
+              <div id="run-status" class="run-status" role="status" aria-live="polite">
+                <p class="placeholder">Nothing has run from here yet.</p>
+              </div>
+            </section>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ============================== RUNS ============================== -->
+      <section class="view" id="view-runs" hidden aria-labelledby="runs-title">
+        <header class="view-head">
+          <div class="view-head-text">
+            <p class="eyebrow">History</p>
+            <h1 id="runs-title">Runs</h1>
+            <p class="lead">Every run, newest first. Pick one to see each step, the engine and model it used, how long it took and what it produced.</p>
+          </div>
+        </header>
+        <div class="runs-layout">
+          <div class="runs-list-col">
+            <div id="runs-list" class="runs-list">
+              <p class="placeholder">Loading runs…</p>
+            </div>
+            <div id="runs-empty" class="empty" hidden>
+              <p class="empty-title">No runs yet</p>
+              <p class="empty-body">Run a pipeline from the Desk or the editor and it will show up here with its steps and results.</p>
+              <a class="btn" href="#/desk">Go to the Desk</a>
+            </div>
+          </div>
+          <section class="panel card run-detail-panel" aria-labelledby="run-detail-heading">
+            <header class="panel-head">
+              <h2 id="run-detail-heading">Run detail</h2>
+            </header>
+            <div id="run-detail" class="run-detail" hidden>
+              <p class="placeholder">Loading run…</p>
+            </div>
+            <div id="run-detail-empty" class="empty">
+              <p class="empty-title">Nothing selected</p>
+              <p class="empty-body">Choose a run from the list to see each step, its model, its timing and any audio or image it made.</p>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ============================== ENGINES ============================== -->
+      <section class="view" id="view-engines" hidden aria-labelledby="engines-title">
+        <header class="view-head">
+          <div class="view-head-text">
+            <p class="eyebrow">Connections</p>
+            <h1 id="engines-title">Engines</h1>
+            <p class="lead">Engines are the local services that do the work: Ollama or an OpenAI-compatible server for text, a whisper server for speech, Kokoro for voices, ComfyUI or AUTOMATIC1111 for images. jackfield only reads from them over HTTP.</p>
+          </div>
+        </header>
+        <div class="engines-layout">
+          <section class="panel card engines-panel" aria-labelledby="engines-list-heading">
+            <header class="panel-head">
+              <div>
+                <h2 id="engines-list-heading">Registered engines</h2>
+                <p class="hint">A green LED means the engine answered its last check; a grey LED means jackfield could not reach it. The status text always says which, so colour is never the only clue.</p>
+              </div>
+            </header>
+            <div id="engine-list" class="engine-list">
+              <p class="placeholder">Checking engines…</p>
+            </div>
+            <div id="engine-empty" class="empty" hidden>
+              <p class="empty-title">No engines registered</p>
+              <p class="empty-body">Scan this machine for engines on their usual ports, or add one below by its address.</p>
+            </div>
+          </section>
+
+          <div class="engines-side">
+            <section class="panel card discover-panel" aria-labelledby="discover-heading">
+              <header class="panel-head">
+                <div>
+                  <h2 id="discover-heading">Scan this machine</h2>
+                  <p id="discover-hint" class="hint">Looks for well-known local engines on their usual ports — Ollama on 11434, ComfyUI on 8188, AUTOMATIC1111 on 7860 and a few others. Nothing leaves this computer.</p>
+                </div>
+                <button type="button" id="btn-discover" class="btn">Discover engines</button>
+              </header>
+              <div id="discover-result" class="discover-result" role="status" aria-live="polite">
+                <p class="placeholder">No scan yet. Press “Discover engines” to look on localhost.</p>
+              </div>
+            </section>
+
+            <form id="form-engine" class="panel card engine-form" aria-labelledby="engine-form-heading" autocomplete="off" novalidate>
+              <header class="panel-head">
+                <div>
+                  <h2 id="engine-form-heading">Add an engine</h2>
+                  <p class="hint">Point jackfield at an engine by address. Settings are kept in your local data folder and never sent anywhere else.</p>
+                </div>
+              </header>
+              <div class="field-grid">
+                <div class="field">
+                  <label for="eng-kind">Kind</label>
+                  <select id="eng-kind" name="kind">
+                    <option value="ollama">Ollama — language model</option>
+                    <option value="openai">OpenAI-compatible — language model</option>
+                    <option value="stt">Speech to text</option>
+                    <option value="tts">Text to speech</option>
+                    <option value="comfyui">ComfyUI — image</option>
+                    <option value="a1111">AUTOMATIC1111 / Forge — image</option>
+                    <option value="demo">Demo — simulated, no server needed</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="eng-name">Name <span class="optional">optional</span></label>
+                  <input id="eng-name" name="name" type="text" maxlength="60" placeholder="Ollama on this machine">
+                </div>
+                <div class="field field-wide">
+                  <label for="eng-url">Address</label>
+                  <input id="eng-url" name="url" type="url" inputmode="url" spellcheck="false" autocapitalize="off" placeholder="http://127.0.0.1:11434" aria-describedby="eng-url-hint">
+                  <p class="hint" id="eng-url-hint">Full URL including <code>http://</code>. Demo engines need no address.</p>
+                </div>
+                <div class="field field-wide">
+                  <label for="eng-config">Settings <span class="optional">JSON, optional</span></label>
+                  <textarea id="eng-config" name="config" rows="3" spellcheck="false" placeholder='{"defaultModel": ""}' aria-describedby="eng-config-hint"></textarea>
+                  <p class="hint" id="eng-config-hint">Optional JSON, such as <code>{"defaultModel": "llama3.2"}</code>. For ComfyUI, put your API workflow in <code>workflowJson</code>.</p>
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="submit" id="eng-submit" class="btn btn-primary">Add engine</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================== API ============================== -->
+      <section class="view" id="view-api" hidden aria-labelledby="api-title">
+        <header class="view-head">
+          <div class="view-head-text">
+            <p class="eyebrow">Reference</p>
+            <h1 id="api-title">HTTP API</h1>
+            <p class="lead">Everything this page does goes through a small JSON API on the same address. Scripts, shortcuts and other tools can start runs and read results with plain HTTP.</p>
+          </div>
+        </header>
+        <div id="api-content" class="api-content">
+          <section class="panel card" aria-labelledby="api-basics-heading">
+            <header class="panel-head">
+              <div>
+                <h2 id="api-basics-heading">Basics</h2>
+                <p class="hint">Requests and replies are JSON unless noted. Errors come back as <code>{"error": "…"}</code> with a matching status code.</p>
+              </div>
+            </header>
+            <p>Use the address shown in the terminal when jackfield starts — <code>http://127.0.0.1:4340</code> by default. If the server was started with a token or is bound beyond localhost, send it as <code>X-Jackfield-Token</code>, as <code>Authorization: Bearer &lt;token&gt;</code>, or open the page once with <code>?token=…</code> to receive the <code>jf_token</code> cookie.</p>
+          </section>
+
+          <section class="panel card" aria-labelledby="api-endpoints-heading">
+            <header class="panel-head">
+              <h2 id="api-endpoints-heading">Endpoints</h2>
+            </header>
+            <div class="table-wrap">
+              <table class="api-table">
+                <caption class="hint">Main routes. Uploads take a raw body with the file's own content type; artifacts are served back as files.</caption>
+                <thead>
+                  <tr><th scope="col">Method</th><th scope="col">Path</th><th scope="col">What it does</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>GET</code></td><td><code>/api/healthz</code></td><td>Liveness check: name and version.</td></tr>
+                  <tr><td><code>GET</code></td><td><code>/api/state</code></td><td>Mode, engines with their status, pipelines and recent runs in one reply.</td></tr>
+                  <tr><td><code>GET</code> <code>POST</code></td><td><code>/api/pipelines</code></td><td>List pipelines, or create one from <code>{"name", "description", "inputs", "steps"}</code>.</td></tr>
+                  <tr><td><code>GET</code> <code>PUT</code> <code>DELETE</code></td><td><code>/api/pipelines/:id</code></td><td>Read, replace or remove a pipeline.</td></tr>
+                  <tr><td><code>POST</code></td><td><code>/api/pipelines/:id/duplicate</code></td><td>Copy a pipeline so a starter can be changed without losing the original.</td></tr>
+                  <tr><td><code>POST</code></td><td><code>/api/runs</code></td><td>Start a run with <code>{"pipelineId", "inputs"}</code>. Answers 202 with the queued run.</td></tr>
+                  <tr><td><code>GET</code></td><td><code>/api/runs</code></td><td>List recent runs, newest first. Accepts <code>limit</code> and <code>pipelineId</code>.</td></tr>
+                  <tr><td><code>GET</code> <code>DELETE</code></td><td><code>/api/runs/:id</code></td><td>Read a run with every step and output, or delete it together with its artifacts.</td></tr>
+                  <tr><td><code>POST</code></td><td><code>/api/runs/:id/cancel</code></td><td>Stop a queued or running run.</td></tr>
+                  <tr><td><code>GET</code></td><td><code>/api/stream</code></td><td>Server-sent events: <code>hello</code> on connect, then a <code>run</code> event whenever a run changes.</td></tr>
+                  <tr><td><code>GET</code> <code>POST</code></td><td><code>/api/engines</code></td><td>List registered engines, or register one with <code>{"kind", "name", "url", "config"}</code>.</td></tr>
+                  <tr><td><code>PATCH</code> <code>DELETE</code></td><td><code>/api/engines/:id</code></td><td>Change or remove an engine. <code>POST /api/engines/:id/refresh</code> checks it again.</td></tr>
+                  <tr><td><code>POST</code></td><td><code>/api/engines/discover</code></td><td>Probe this machine for engines on their usual ports. Pass <code>{"add": true}</code> to register what it finds.</td></tr>
+                  <tr><td><code>POST</code></td><td><code>/api/uploads?name=…</code></td><td>Upload audio or an image (20 MB at most) and get an artifact id to pass as an audio or image input.</td></tr>
+                  <tr><td><code>GET</code></td><td><code>/api/artifacts/:id</code></td><td>Play or download a generated file. Add <code>?download=1</code> to save it.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel card" aria-labelledby="api-example-heading">
+            <header class="panel-head">
+              <h2 id="api-example-heading">Start a run from a terminal</h2>
+            </header>
+<pre class="code-block"><code># health check
+curl -s http://127.0.0.1:4340/api/healthz
+
+# start a pipeline (use an id from GET /api/pipelines)
+curl -s -X POST http://127.0.0.1:4340/api/runs \
+  -H "Content-Type: application/json" \
+  -d '{"pipelineId":"pip_…","inputs":{"topic":"bicycles"}}'
+
+# watch it run
+curl -s http://127.0.0.1:4340/api/runs/run_…</code></pre>
+            <p class="hint">The reply from <code>POST /api/runs</code> includes the run id. Replace <code>pip_…</code> and <code>run_…</code> with real ids from your own instance.</p>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+  </div>
+</body>
+</html>
