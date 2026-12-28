@@ -257,6 +257,16 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    It handles no variables, units, percentages or word problems: "What is 17 * 23
    in binary?", "What is 6/2(1+2)?", "Solve for x in 2x + 3 = 11", "Compute 5 / 0" and
    "Calculate the total budget for the launch" fall back to the ordinary question or generic reply.
+   Country capitals are the one small factual table the demo engine keeps: a plain question or
+   direct ask — "What is the capital of France?", "What's the capital of Japan?", "Which city is
+   the capital of Australia?", "Name the capital city of Germany.", "Tell me the capital of the
+   United States.", "What is France's capital?" — answers "`<Capital>` is the capital of
+   `<Country>` — one of the few facts the demo engine keeps in a short fixed list." with the
+   country, the capital and a one-line "to check" bullet, plus the honest note once. The table
+   covers around fifty-five well-known countries with undisputed capitals; anything not on it
+   ("What is the capital of Atlantis?", "What is the capital of France's wine region?") falls
+   back to the ordinary factual reply rather than guessing, and a request that only mentions a
+   capital ("Write a poem about the capital of France") keeps its regular shape.
 5. **Small talk about the demo itself** — a prompt that is nothing but a greeting ("Hi",
    "Hello!", "hey there", "Good morning") gets a short hello that names the demo engine, lists
    what it can help with and closes with the honest note. "Who are you?", "What model are you?",

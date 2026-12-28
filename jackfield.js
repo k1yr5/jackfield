@@ -1985,6 +1985,115 @@ function formatArithmetic(value) {
   return String(tidy);
 }
 
+// A short fixed list of country capitals: the one factual lookup the demo engine keeps.
+// Keys are lowercase country names and common aliases; values are [display country, capital].
+const CAPITALS = new Map([
+  ["france", ["France", "Paris"]],
+  ["germany", ["Germany", "Berlin"]],
+  ["italy", ["Italy", "Rome"]],
+  ["spain", ["Spain", "Madrid"]],
+  ["portugal", ["Portugal", "Lisbon"]],
+  ["united kingdom", ["the United Kingdom", "London"]],
+  ["uk", ["the United Kingdom", "London"]],
+  ["great britain", ["the United Kingdom", "London"]],
+  ["ireland", ["Ireland", "Dublin"]],
+  ["netherlands", ["the Netherlands", "Amsterdam"]],
+  ["the netherlands", ["the Netherlands", "Amsterdam"]],
+  ["belgium", ["Belgium", "Brussels"]],
+  ["switzerland", ["Switzerland", "Bern"]],
+  ["austria", ["Austria", "Vienna"]],
+  ["sweden", ["Sweden", "Stockholm"]],
+  ["norway", ["Norway", "Oslo"]],
+  ["denmark", ["Denmark", "Copenhagen"]],
+  ["finland", ["Finland", "Helsinki"]],
+  ["iceland", ["Iceland", "Reykjavik"]],
+  ["poland", ["Poland", "Warsaw"]],
+  ["czech republic", ["the Czech Republic", "Prague"]],
+  ["czechia", ["Czechia", "Prague"]],
+  ["hungary", ["Hungary", "Budapest"]],
+  ["greece", ["Greece", "Athens"]],
+  ["romania", ["Romania", "Bucharest"]],
+  ["ukraine", ["Ukraine", "Kyiv"]],
+  ["russia", ["Russia", "Moscow"]],
+  ["turkey", ["Turkey", "Ankara"]],
+  ["canada", ["Canada", "Ottawa"]],
+  ["united states", ["the United States", "Washington, D.C."]],
+  ["usa", ["the United States", "Washington, D.C."]],
+  ["us", ["the United States", "Washington, D.C."]],
+  ["mexico", ["Mexico", "Mexico City"]],
+  ["brazil", ["Brazil", "Brasilia"]],
+  ["argentina", ["Argentina", "Buenos Aires"]],
+  ["chile", ["Chile", "Santiago"]],
+  ["peru", ["Peru", "Lima"]],
+  ["colombia", ["Colombia", "Bogota"]],
+  ["japan", ["Japan", "Tokyo"]],
+  ["china", ["China", "Beijing"]],
+  ["south korea", ["South Korea", "Seoul"]],
+  ["india", ["India", "New Delhi"]],
+  ["thailand", ["Thailand", "Bangkok"]],
+  ["vietnam", ["Vietnam", "Hanoi"]],
+  ["indonesia", ["Indonesia", "Jakarta"]],
+  ["philippines", ["the Philippines", "Manila"]],
+  ["australia", ["Australia", "Canberra"]],
+  ["new zealand", ["New Zealand", "Wellington"]],
+  ["egypt", ["Egypt", "Cairo"]],
+  ["morocco", ["Morocco", "Rabat"]],
+  ["kenya", ["Kenya", "Nairobi"]],
+  ["nigeria", ["Nigeria", "Abuja"]],
+  ["ethiopia", ["Ethiopia", "Addis Ababa"]],
+  ["saudi arabia", ["Saudi Arabia", "Riyadh"]],
+  ["iran", ["Iran", "Tehran"]],
+  ["iraq", ["Iraq", "Baghdad"]],
+  ["pakistan", ["Pakistan", "Islamabad"]],
+  ["malaysia", ["Malaysia", "Kuala Lumpur"]],
+  ["singapore", ["Singapore", "Singapore"]],
+  ["nepal", ["Nepal", "Kathmandu"]],
+  ["cuba", ["Cuba", "Havana"]],
+]);
+
+// Only a question or a direct ask for the capital qualifies; a request that merely mentions a
+// capital ("Write a poem about the capital of France") is left to the regular reply shapes.
+const CAPITAL_ASK_LEAD = /^(?:what|which|who|is|was|were|are|name|tell\s+me|list|give|do\s+you\s+know|can\s+you\s+(?:name|tell|say)|could\s+you\s+(?:name|tell|say)|please\s+(?:name|tell|say)|i(?:'m| am)\s+curious)\b/i;
+const CAPITAL_ASK_PATTERNS = [
+  /\bcapital(?:\s+city)?\s+of\s+(?:the\s+)?([a-z][a-z .'-]{1,40})$/,
+  /\b([a-z][a-z .'-]{1,40}?)'s\s+capital(?:\s+city)?$/,
+];
+
+function capitalReply(prompt) {
+  const candidate = questionCandidate(prompt);
+  if (!candidate || !CAPITAL_ASK_LEAD.test(candidate)) return null;
+  const normalized = candidate.toLowerCase().replace(/[?!.\s]+$/, "").replace(/\s+/g, " ").trim();
+  if (!normalized) return null;
+  // Drop the ask lead-in ("what is", "tell me the", ...) so the country is all that is left to match.
+  const subject = normalized
+    .replace(/^(?:(?:please|tell\s+me|name|list|give|do\s+you\s+know|what(?:'s)?|which|who|is|was|are|were|can\s+you|could\s+you|i(?:'m| am)\s+curious(?:\s+about)?)\s+)*(?:the\s+)?/, "")
+    .trim();
+  if (!subject) return null;
+  let entry = null;
+  for (const re of CAPITAL_ASK_PATTERNS) {
+    const m = re.exec(subject);
+    if (!m) continue;
+    const key = m[1].trim().replace(/^the /, "");
+    if (CAPITALS.has(key)) {
+      entry = CAPITALS.get(key);
+      break;
+    }
+  }
+  if (!entry) return null;
+  const [country, capital] = entry;
+  return [
+    `${capital} is the capital of ${country} — one of the few facts the demo engine keeps in a short fixed list.`,
+    "",
+    `- Country: ${country}`,
+    `- Capital: ${capital}`,
+    "- To check: a map or encyclopedia confirms it in seconds; for anything outside this list, a real model is the better guide.",
+    "",
+    "That answer is a rule-based lookup, not a language model, so connect a real engine in Engines when you need more than plain capitals.",
+    "",
+    DEMO_NOTE_QUESTION,
+  ].join("\n");
+}
+
 function arithmeticReply(prompt) {
   const expr = arithmeticExpression(prompt);
   if (!expr) return null;
@@ -2522,6 +2631,9 @@ function buildChatReply(system, prompt) {
   if (smallTalk === "identity") return demoIdentityReply();
   if (smallTalk === "capabilities") return demoCapabilitiesReply();
   if (smallTalk === "greeting") return demoGreetingReply();
+
+  const capital = capitalReply(core);
+  if (capital) return capital;
 
   if (looksLikeQuestion(core)) {
     if (notesWithTasks(core)) return actionItemsReply(core);

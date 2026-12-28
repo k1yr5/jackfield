@@ -2031,13 +2031,13 @@ test("chat small talk does not hijack real tasks, system instructions or notes t
 // ---------------------------------------------------------------------------
 
 test("chat keeps contracted what's and how's questions in the factual shape unless they ask for advice", async () => {
-  const capital = await demo.chat({ prompt: "What's the capital of France?" });
-  assert.match(capital.text, /^Your question touches on capital and france, /);
-  assert.ok(capital.text.includes("This reads as a factual prompt"));
-  assert.ok(capital.text.includes("explain capital step by step"));
-  assert.ok(!capital.text.includes("A useful way to approach it"));
-  assert.equal(capital.text.split(DEMO_NOTE).length - 1, 1);
-  assert.equal((await demo.chat({ prompt: "What's the capital of France?" })).text, capital.text);
+  const boiling = await demo.chat({ prompt: "What's the boiling point of water?" });
+  assert.match(boiling.text, /^Your question touches on boiling, point, and water, /);
+  assert.ok(boiling.text.includes("This reads as a factual prompt"));
+  assert.ok(boiling.text.includes("explain boiling step by step"));
+  assert.ok(!boiling.text.includes("A useful way to approach it"));
+  assert.equal(boiling.text.split(DEMO_NOTE).length - 1, 1);
+  assert.equal((await demo.chat({ prompt: "What's the boiling point of water?" })).text, boiling.text);
 
   const who = await demo.chat({ prompt: "Who's Ada Lovelace?" });
   assert.match(who.text, /^Your question touches on ada and lovelace, /);
@@ -2418,7 +2418,7 @@ test("chat question keywords drop the filler word 'while'", async () => {
 
 test("chat factual questions keep factual fallback wording when keywords run out", async () => {
   // Two keywords: the third thought names the wider context, not a comparison trade-off.
-  for (const prompt of ["What is the capital of France?", "Why is the sky blue?"]) {
+  for (const prompt of ["How does a heat pump work?", "Why is the sky blue?"]) {
     const res = await demo.chat({ prompt });
     assert.ok(res.text.includes("This reads as a factual prompt"), prompt);
     assert.ok(res.text.includes("- The wider context: a common misconception worth ruling out."), prompt);
@@ -2667,9 +2667,53 @@ test("chat does not mistake punctuation-only prompts for a greeting", async () =
   }
 });
 
+test("chat answers plain capital questions from its short fixed list and leaves the rest to the factual shape", async () => {
+  const cases = [
+    ["What is the capital of France?", "Paris is the capital of France", "Country: France", "Capital: Paris"],
+    ["What's the capital of Japan?", "Tokyo is the capital of Japan", "Country: Japan", "Capital: Tokyo"],
+    [
+      "Quick question:\nWhich city is the capital of Australia?",
+      "Canberra is the capital of Australia",
+      "Country: Australia",
+      "Capital: Canberra",
+    ],
+    [
+      "Tell me the capital of the United States.",
+      "Washington, D.C. is the capital of the United States",
+      "Country: the United States",
+      "Capital: Washington, D.C.",
+    ],
+    ["Name the capital city of Germany.", "Berlin is the capital of Germany", "Country: Germany", "Capital: Berlin"],
+    ["What is France's capital?", "Paris is the capital of France", "Country: France", "Capital: Paris"],
+  ];
+  for (const [prompt, opening, countryLine, capitalLine] of cases) {
+    const res = await demo.chat({ prompt });
+    assert.ok(res.text.startsWith(opening), `${prompt}\n${res.text}`);
+    assert.ok(res.text.includes(`- ${countryLine}`), prompt);
+    assert.ok(res.text.includes(`- ${capitalLine}`), prompt);
+    assert.ok(res.text.includes("rule-based lookup, not a language model"), prompt);
+    assert.ok(res.text.endsWith(DEMO_NOTE), prompt);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+
+  // Unknown places and requests that only mention a capital keep their regular shape.
+  for (const [prompt, expected] of [
+    ["What is the capital of Atlantis?", "This reads as a factual prompt"],
+    ["What is the capital of France's wine region?", "This reads as a factual prompt"],
+    ["Write a poem about the capital of France", "Here is a short, structured take on what you shared."],
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.ok(res.text.includes(expected), `${prompt}\n${res.text}`);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, prompt);
+  }
+  const unknown = await demo.chat({ prompt: "What is the capital of Atlantis?" });
+  assert.ok(!unknown.text.includes("rule-based lookup"), "unknown countries are never guessed");
+});
+
 test("chat factual questions open with a straight-answer line instead of advice wording", async () => {
   for (const [prompt, opening] of [
-    ["What is the capital of France?", /^Your question touches on capital and france, and a straight answer starts with the key detail itself\./],
+    ["What is the boiling point of water?", /^Your question touches on boiling, point, and water, and a straight answer starts with the key detail itself\./],
     ["Why is the sky blue?", /^Your question touches on sky and blue, and a straight answer starts with the key detail itself\./],
     ["How does a heat pump work?", /^Your question touches on heat and pump, and a straight answer starts with the key detail itself\./],
   ]) {
@@ -2758,7 +2802,7 @@ test("chat answers plain arithmetic questions exactly and leaves word problems t
     "What is 5 / 0?",
     "What is 17 * 23 in binary?",
     "What is 6/2(1+2)?",
-    "What is the capital of France?",
+    "What is the speed of light in a vacuum?",
     "The estimate is 2 * 3 * 4 euros for the bench.",
   ]) {
     const res = await demo.chat({ prompt });
