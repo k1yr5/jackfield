@@ -616,6 +616,28 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
     for (const id of [tts.json.pipeline.id, stt.json.pipeline.id]) await request(srv.port, "DELETE", "/api/pipelines/" + id);
   });
 
+  // Regression: a tts step referenced by artifact id from the output step still yields an audio
+  // artifact that is served inline with private caching, and DELETE run removes the audio file too.
+  await t.test("runs: tts artifact reference survives output step, caches privately and is deleted with its run", async () => {
+    const tts = await postJson(srv.port, "/api/pipelines", { name: "QA tts ref", inputs: [{ key: "say", label: "Say", type: "text", required: true }], steps: [{ id: "spk", type: "tts", title: "Speak", text: "{{inputs.say}}" }, { id: "out", type: "output", title: "Out", value: "{{steps.spk.artifact}}" }] });
+    assert.equal(tts.status, 201, tts.text);
+    const start = await postJson(srv.port, "/api/runs", { pipelineId: tts.json.pipeline.id, inputs: { say: "Ref check <b>plain</b>" } });
+    assert.equal(start.status, 202, start.text);
+    const run = await waitRun(srv.port, start.json.run.id);
+    assert.equal(run.status, "succeeded", run.error || "");
+    assert.equal(run.output.kind, "audio");
+    assert.equal(run.output.mime, "audio/wav");
+    const art = await request(srv.port, "GET", "/api/artifacts/" + run.output.artifactId);
+    assert.equal(art.status, 200);
+    assert.equal(art.headers["cache-control"], "private, max-age=3600");
+    assert.match(art.headers["content-disposition"], /^inline; filename="spk\.wav"$/);
+    assert.equal(art.buf.subarray(0, 4).toString("ascii"), "RIFF");
+    const del = await request(srv.port, "DELETE", "/api/runs/" + run.id);
+    assert.equal(del.status, 200, del.text);
+    assert.equal((await request(srv.port, "GET", "/api/artifacts/" + run.output.artifactId)).status, 404, "audio artifact is removed with its run");
+    await request(srv.port, "DELETE", "/api/pipelines/" + tts.json.pipeline.id);
+  });
+
   await t.test("runs: cancel right after start is race tolerant; finished runs answer 409; unknown 404", async () => {
     const cr = await postJson(srv.port, "/api/pipelines", { name: "QA cancel", inputs: [{ key: "say", label: "Say", type: "text", required: true }], steps: [{ id: "spk", type: "tts", title: "Speak", text: "{{inputs.say}}" }, { id: "out", type: "output", title: "Out", value: "{{prev}}" }] });
     assert.equal(cr.status, 201, cr.text);
@@ -885,6 +907,7 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
       assert.equal(eng.status, 201, eng.text);
       try {
         assert.equal((await request(srv.port, "PATCH", "/api/engines/" + eng.json.engine.id, { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: "false" }) })).status, 400);
+        assert.equal((await request(srv.port, "PATCH", "/api/engines/" + eng.json.engine.id, { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: "0" }) })).status, 400);
         assert.equal((await request(srv.port, "PATCH", "/api/engines/" + eng.json.engine.id, { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: 7 }) })).status, 400);
       } finally {
         await request(srv.port, "DELETE", "/api/engines/" + eng.json.engine.id);
