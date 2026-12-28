@@ -1,0 +1,626 @@
+"use strict";
+
+// Tests for the simulated demo engines (docs/SPEC.md §6.2). Zero dependencies: node:test only.
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { createDemo, PALETTE, DEMO_MODELS } = require("../src/demo.js");
+
+const demo = createDemo();
+const PALETTE_SET = new Set(Object.values(PALETTE).map((c) => c.toUpperCase()));
+const DEMO_NOTE =
+  "This answer comes from the built-in demo engine. Add a real engine in Engines to get real answers.";
+
+function parseWav(buf) {
+  assert.ok(Buffer.isBuffer(buf), "audio is a Buffer");
+  assert.ok(buf.length > 44, "audio has samples");
+  assert.equal(buf.toString("ascii", 0, 4), "RIFF");
+  assert.equal(buf.readUInt32LE(4), buf.length - 8, "RIFF chunk size covers the whole file minus 8 bytes");
+  assert.equal(buf.toString("ascii", 8, 12), "WAVE");
+  assert.equal(buf.toString("ascii", 12, 16), "fmt ");
+  assert.equal(buf.readUInt32LE(16), 16, "fmt chunk is 16 bytes (PCM)");
+  assert.equal(buf.readUInt16LE(20), 1, "audio format is PCM");
+  assert.equal(buf.readUInt16LE(22), 1, "mono");
+  assert.equal(buf.readUInt32LE(24), 16000, "16 kHz sample rate");
+  assert.equal(buf.readUInt32LE(28), 32000, "byte rate = 16000 * 1 * 2");
+  assert.equal(buf.readUInt16LE(32), 2, "block align = 2 bytes");
+  assert.equal(buf.readUInt16LE(34), 16, "16-bit samples");
+  assert.equal(buf.toString("ascii", 36, 40), "data");
+  const dataSize = buf.readUInt32LE(40);
+  assert.equal(dataSize, buf.length - 44, "data chunk size matches the remaining bytes");
+  assert.equal(dataSize % 2, 0, "whole 16-bit samples only");
+  const samples = new Int16Array(dataSize / 2);
+  for (let i = 0; i < samples.length; i++) samples[i] = buf.readInt16LE(44 + i * 2);
+  return { samples, dataSize };
+}
+
+// ---------------------------------------------------------------------------
+// listModels
+// ---------------------------------------------------------------------------
+
+test("listModels returns the four demo models with {id, name}", async () => {
+  const expected = {
+    llm: [{ id: "demo-text-1", name: "Demo Text" }],
+    stt: [{ id: "demo-whisper-1", name: "Demo Ears" }],
+    tts: [{ id: "demo-speech-1", name: "Demo Voice" }],
+    image: [{ id: "demo-canvas-1", name: "Demo Canvas" }],
+  };
+  for (const [cap, models] of Object.entries(expected)) {
+    const list = await demo.listModels(cap);
+    assert.deepEqual(list, models);
+    assert.deepEqual(Object.keys(list[0]).sort(), ["id", "name"]);
+    assert.deepEqual(list, DEMO_MODELS[cap].map((m) => ({ id: m.id, name: m.name })));
+  }
+
+  const all = await demo.listModels();
+  assert.equal(all.length, 4);
+  assert.deepEqual(
+    all.map((m) => m.id).sort(),
+    ["demo-canvas-1", "demo-speech-1", "demo-text-1", "demo-whisper-1"]
+  );
+  for (const m of all) assert.deepEqual(Object.keys(m).sort(), ["id", "name"]);
+  assert.deepEqual(await demo.listModels("demo"), all);
+  assert.deepEqual(await demo.listModels("all"), all);
+  assert.deepEqual(await demo.listModels("video"), []);
+});
+
+test("listModels hands out copies that cannot corrupt the shared table", async () => {
+  const first = await demo.listModels("llm");
+  first[0].name = "changed";
+  first.push({ id: "extra", name: "Extra" });
+  assert.deepEqual(await demo.listModels("llm"), [{ id: "demo-text-1", name: "Demo Text" }]);
+});
+
+// ---------------------------------------------------------------------------
+// chat: action items
+// ---------------------------------------------------------------------------
+
+test("chat extracts action items from bullets, markers and task-like sentences", async () => {
+  const prompt = [
+    "Action items from the Tuesday standup:",
+    "- Send the invoice to Priya by Friday",
+    "* Review the budget with finance",
+    "TODO: book the venue for the launch",
+    "1. Update the status page",
+    "We should finalize the plan tomorrow.",
+    "Bob will call the vendor next week.",
+    "The weather was nice and the coffee was warm.",
+    "Who will own the rollout?",
+    "- Send the invoice to Priya by Friday",
+    "- Seventh bullet that must be cut by the six-item cap",
+  ].join("\n");
+  const res = await demo.chat({ model: "demo-text-1", system: "", prompt, temperature: 0.2, maxTokens: 512 });
+  assert.equal(res.model, "demo-text-1");
+  assert.match(res.text, /^Action items\n/);
+  const numbered = res.text.split("\n").filter((l) => /^\d+\. /.test(l));
+  assert.equal(numbered.length, 6, "at most six items");
+  assert.ok(res.text.includes("1. Send the invoice to Priya by Friday"));
+  assert.ok(res.text.includes("2. Review the budget with finance"));
+  assert.ok(res.text.includes("3. book the venue for the launch"));
+  assert.ok(res.text.includes("4. Update the status page"));
+  assert.ok(/5\. .*finalize the plan tomorrow/.test(res.text));
+  assert.ok(/6\. .*call the vendor next week/.test(res.text));
+  assert.ok(!res.text.includes("weather was nice"), "plain narration is not an action item");
+  assert.ok(!res.text.includes("Who will own the rollout"), "questions are not extracted as tasks");
+  assert.ok(!res.text.includes("Seventh bullet"), "items beyond six are dropped");
+  assert.ok(!res.text.includes("Action items from the Tuesday standup"));
+  assert.match(res.text, /demo engine/i);
+});
+
+test("chat detects action-item requests from the system prompt and reports when none are found", async () => {
+  const none = await demo.chat({
+    system: "You extract action items from meeting notes.",
+    prompt: "The team met on Tuesday. The weather was nice.",
+  });
+  assert.match(none.text, /^Action items\n/);
+  assert.ok(none.text.includes("No clear action items were found in the notes."));
+  assert.ok(!/^\d+\. /m.test(none.text), "no numbered items when nothing matched");
+
+  const instructionOnly = await demo.chat({ prompt: "Extract the action items from these notes:\nAction items\n- Ship the beta" });
+  assert.match(instructionOnly.text, /^Action items\n/);
+  assert.ok(instructionOnly.text.includes("1. Ship the beta"));
+
+  const cue = await demo.chat({
+    system: "Pull out tasks for the team.",
+    prompt: "Owner: Maya. The report must go out by Friday. Sam needs to book the room. Lunch was good.",
+  });
+  assert.ok(cue.text.includes("Owner: Maya."));
+  assert.ok(cue.text.includes("The report must go out by Friday."));
+  assert.ok(cue.text.includes("Sam needs to book the room."));
+  assert.ok(!cue.text.includes("Lunch was good."));
+});
+
+test("chat never returns empty text, even for empty or missing input", async () => {
+  for (const input of [{}, { prompt: "" }, { system: "", prompt: "   " }, { system: "Extract tasks.", prompt: "" }, null]) {
+    const res = await demo.chat(input);
+    assert.equal(typeof res.text, "string");
+    assert.ok(res.text.trim().length > 0, `non-empty for ${JSON.stringify(input)}`);
+    assert.equal(res.model, "demo-text-1");
+    assert.ok(!res.text.includes("[demo]"));
+  }
+  const missing = await demo.chat();
+  assert.ok(missing.text.trim().length > 0);
+});
+
+// ---------------------------------------------------------------------------
+// chat: draft reply
+// ---------------------------------------------------------------------------
+
+test("chat drafts a calm three-sentence reply that quotes the first sentence", async () => {
+  const res = await demo.chat({
+    system: "You write short, calm replies to customers.",
+    prompt: "Hi, I ordered the lamp last week and it arrived broken. Can you send a replacement? The order number is 4821.",
+  });
+  assert.match(res.text, /^Draft reply\n/);
+  assert.ok(res.text.includes('"Hi, I ordered the lamp last week and it arrived broken."'));
+  const body = res.text.split("\n\n")[1];
+  const sentences = body.split(/(?<=[.!?])\s+/).filter(Boolean);
+  assert.ok(sentences.length >= 2 && sentences.length <= 3, `expected 2-3 sentences, got ${sentences.length}`);
+  assert.ok(body.includes("I will look into the details and get back to you shortly"));
+  assert.match(res.text, /demo engine/i);
+  const again = await demo.chat({
+    system: "You write short, calm replies to customers.",
+    prompt: "Hi, I ordered the lamp last week and it arrived broken. Can you send a replacement? The order number is 4821.",
+  });
+  assert.equal(again.text, res.text);
+});
+
+test("chat handles reply instructions in the prompt itself", async () => {
+  const colon = await demo.chat({ prompt: "Reply to Sam: Thanks for the update. Can we move the review to Thursday?" });
+  assert.match(colon.text, /^Draft reply\n/);
+  assert.ok(colon.text.includes('"Thanks for the update."'));
+  assert.ok(!colon.text.includes("Reply to Sam"));
+
+  const inline = await demo.chat({ prompt: "Draft a reply to the landlord: The heater broke again on Monday. When can someone come?" });
+  assert.match(inline.text, /^Draft reply\n/);
+  assert.ok(inline.text.includes('"The heater broke again on Monday."'));
+
+  const instructionOnly = await demo.chat({ prompt: "Write a calm reply to my landlord about the broken heater." });
+  assert.match(instructionOnly.text, /^Draft reply\n/);
+  assert.ok(instructionOnly.text.includes("landlord"));
+  assert.ok(instructionOnly.text.includes("heater"));
+  assert.ok(!instructionOnly.text.includes("Write a calm reply"));
+  const sentences = instructionOnly.text.split("\n\n")[1].split(/(?<=[.!?])\s+/).filter(Boolean);
+  assert.ok(sentences.length >= 2 && sentences.length <= 3);
+
+  const empty = await demo.chat({ system: "You draft email replies.", prompt: "" });
+  assert.match(empty.text, /^Draft reply\n/);
+  assert.ok(empty.text.trim().length > 40);
+});
+
+// ---------------------------------------------------------------------------
+// chat: summary
+// ---------------------------------------------------------------------------
+
+test("chat summarizes into exactly three short bullets", async () => {
+  const prompt = "The launch is Friday. We need the landing page ready. Testing starts Monday. Extra detail is dropped.";
+  const res = await demo.chat({ system: "You summarize text into bullets.", prompt });
+  assert.match(res.text, /^Summary\n/);
+  const bullets = res.text.split("\n").filter((l) => l.startsWith("- "));
+  assert.equal(bullets.length, 3);
+  assert.ok(res.text.includes("- The launch is Friday."));
+  assert.ok(res.text.includes("- We need the landing page ready."));
+  assert.ok(res.text.includes("- Testing starts Monday."));
+  assert.ok(!res.text.includes("Extra detail is dropped."));
+  assert.match(res.text, /demo engine/i);
+
+  const again = await demo.chat({ system: "You summarize text into bullets.", prompt });
+  assert.equal(again.text, res.text);
+});
+
+test("chat summary branch works from prompt instructions and pads short inputs to three bullets", async () => {
+  const promptReq = await demo.chat({
+    prompt: "Can you summarize these notes?\nThe kitchen renovation is over budget. The tiles arrived late. We picked a new date for the inspection.",
+  });
+  assert.match(promptReq.text, /^Summary\n/);
+  assert.equal(promptReq.text.split("\n").filter((l) => l.startsWith("- ")).length, 3);
+  assert.ok(promptReq.text.includes("- The kitchen renovation is over budget."));
+  assert.ok(promptReq.text.includes("- The tiles arrived late."));
+  assert.ok(!promptReq.text.includes("Can you summarize"));
+
+  const inline = await demo.chat({ prompt: "Summarize this in bullet points: The bench is tidy. The cables are labeled." });
+  assert.match(inline.text, /^Summary\n/);
+  assert.ok(inline.text.includes("- The bench is tidy."));
+  assert.ok(inline.text.includes("- The cables are labeled."));
+  assert.equal(inline.text.split("\n").filter((l) => l.startsWith("- ")).length, 3);
+
+  const oneLine = await demo.chat({ system: "Summarize in bullets.", prompt: "Only one sentence about the budget." });
+  const bullets = oneLine.text.split("\n").filter((l) => l.startsWith("- "));
+  assert.equal(bullets.length, 3);
+  assert.ok(oneLine.text.includes("Only one sentence about the budget."));
+  assert.ok(/Key terms:/.test(oneLine.text));
+
+  const empty = await demo.chat({ system: "Summarize the text.", prompt: "" });
+  assert.match(empty.text, /^Summary\n/);
+  assert.equal(empty.text.split("\n").filter((l) => l.startsWith("- ")).length, 3);
+  assert.ok(empty.text.trim().length > 60);
+});
+
+// ---------------------------------------------------------------------------
+// chat: questions
+// ---------------------------------------------------------------------------
+
+test("chat answers questions with keywords from the prompt and an honest demo note once", async () => {
+  const prompt = "How do I brew better pour-over coffee at home?";
+  const res = await demo.chat({ model: "demo-text-1", system: "You are a concise assistant.", prompt, temperature: 0.7, maxTokens: 256 });
+  assert.equal(res.model, "demo-text-1");
+  assert.match(res.text, /^Your question touches on /);
+  assert.ok(res.text.includes("coffee"), "restates a prompt keyword");
+  assert.ok(res.text.includes("home"), "restates a prompt keyword");
+  assert.ok(res.text.includes("brew"));
+  assert.ok(/putting it together/i.test(res.text), "structured closing thought");
+  assert.ok(res.text.includes(DEMO_NOTE), "names the built-in demo engine and how to connect a real model");
+  assert.equal(res.text.split("built-in demo engine").length - 1, 1, "the honest note appears exactly once");
+  assert.ok(!res.text.includes("[demo]"));
+  assert.ok(res.text.split("\n").filter((l) => l.startsWith("- ")).length >= 2, "offers structured thoughts");
+
+  const again = await demo.chat({ model: "demo-text-1", system: "You are a concise assistant.", prompt, temperature: 0.7, maxTokens: 256 });
+  assert.equal(again.text, res.text, "deterministic for identical inputs");
+
+  const different = await demo.chat({ system: "You are a concise assistant.", prompt: "What should I look for when buying a used bicycle?" });
+  assert.ok(different.text.includes("bicycle"));
+  assert.ok(different.text.includes(DEMO_NOTE));
+  assert.notEqual(different.text, res.text);
+});
+
+test("chat question branch handles questions without a question mark and very short questions", async () => {
+  const noMark = await demo.chat({ prompt: "Explain how a heat pump works in winter" });
+  assert.match(noMark.text, /^Your question touches on /);
+  assert.ok(noMark.text.includes("heat"));
+  assert.ok(noMark.text.includes("pump"));
+  assert.ok(noMark.text.includes(DEMO_NOTE));
+
+  const why = await demo.chat({ prompt: "Why?" });
+  assert.ok(why.text.trim().length > 40);
+  assert.ok(why.text.includes(DEMO_NOTE));
+  assert.equal(why.text.split("built-in demo engine").length - 1, 1);
+});
+
+// ---------------------------------------------------------------------------
+// chat: generic branch
+// ---------------------------------------------------------------------------
+
+test("chat falls back to a short structured reply for plain notes", async () => {
+  const prompt = "Bench notes: the kettle is warm and the cables are labeled. The summary is due Friday.";
+  const res = await demo.chat({ prompt });
+  assert.match(res.text, /^Here is a short, structured take/);
+  assert.ok(res.text.includes("Bench notes: the kettle is warm and the cables are labeled."));
+  assert.match(res.text, /Themes: .*kettle/);
+  assert.match(res.text, /demo engine/i);
+  assert.ok(!res.text.startsWith("Action items"));
+  assert.ok(!res.text.startsWith("Summary"));
+  assert.ok(!res.text.startsWith("Draft reply"));
+  const again = await demo.chat({ prompt });
+  assert.equal(again.text, res.text);
+
+  const other = await demo.chat({ prompt: "The workshop opens at nine on Saturday." });
+  assert.notEqual(other.text, res.text);
+  assert.ok(other.text.includes("workshop opens at nine on Saturday."));
+});
+
+test("chat is honest about being the demo in every branch", async () => {
+  const inputs = [
+    { system: "Extract action items.", prompt: "- Send the report by Friday" },
+    { system: "You write replies.", prompt: "Thanks for the note about the schedule." },
+    { system: "Summarize in bullets.", prompt: "First point. Second point. Third point." },
+    { prompt: "How do I start a raised garden bed?" },
+    { prompt: "A plain note with no special request." },
+  ];
+  for (const input of inputs) {
+    const res = await demo.chat(input);
+    assert.match(res.text, /built-in demo engine/i, `honest note for ${JSON.stringify(input)}`);
+    assert.equal(res.text.match(/built-in demo engine/gi).length, 1, "honest note appears once");
+    assert.ok(!res.text.includes("[demo]"));
+  }
+});
+
+// ---------------------------------------------------------------------------
+// transcribe
+// ---------------------------------------------------------------------------
+
+test("transcribe builds a deterministic transcript from the filename and byte length", async () => {
+  const file = { buffer: Buffer.alloc(64000), filename: "voice-memo-2.wav", mime: "audio/wav" };
+  const res = await demo.transcribe({ model: "demo-whisper-1", file, language: "en" });
+  assert.equal(res.model, "demo-whisper-1");
+  assert.equal(res.durationSec, 2, "64000 bytes / 32000 bytes per second");
+  assert.match(res.text, /^Transcript \(demo\): /);
+  assert.ok(res.text.includes('"Voice memo 2"'), "filename becomes a readable title");
+  const sentences = res.text.replace(/^Transcript \(demo\): /, "").split(/(?<=[.!?])\s+/).filter(Boolean);
+  assert.ok(sentences.length >= 2 && sentences.length <= 3, `expected 2-3 sentences, got ${sentences.length}`);
+
+  const again = await demo.transcribe({ model: "demo-whisper-1", file, language: "en" });
+  assert.deepEqual(again, res, "deterministic for identical input");
+});
+
+test("transcribe derives topic keywords from the filename", async () => {
+  const named = await demo.transcribe({
+    file: { buffer: Buffer.alloc(96000), filename: "quarterly_budget_review.m4a", mime: "audio/mp4" },
+  });
+  assert.equal(named.durationSec, 3);
+  assert.ok(named.text.includes('"Quarterly budget review"'));
+  assert.match(named.text, /quarterly/);
+  assert.match(named.text, /budget/);
+  assert.match(named.text, /review/);
+
+  const topic = await demo.transcribe({ file: { buffer: Buffer.alloc(32000 * 5), filename: "garden_irrigation_plan-notes.mp3" } });
+  assert.equal(topic.durationSec, 5);
+  assert.ok(topic.text.includes('"Garden irrigation plan notes"'));
+  assert.match(topic.text, /garden/);
+  assert.match(topic.text, /irrigation/);
+  assert.match(topic.text, /plan/);
+
+  const camel = await demo.transcribe({ file: { buffer: Buffer.alloc(32000 * 4), filename: "TeamStandupNotes.m4a" } });
+  assert.ok(camel.text.includes('"Team standup notes"'));
+  assert.match(camel.text, /standup/);
+
+  const other = await demo.transcribe({ file: { buffer: Buffer.alloc(96000), filename: "budget_review.wav" } });
+  assert.equal(other.durationSec, named.durationSec);
+  assert.notEqual(other.text, named.text, "a different filename gives a different transcript");
+  assert.ok(other.text.includes('"Budget review"'));
+  assert.ok(!other.text.includes("quarterly"));
+});
+
+test("transcribe clamps durationSec to 1..120 and survives missing input", async () => {
+  const tiny = await demo.transcribe({ file: { buffer: Buffer.alloc(10), filename: "tiny.wav" } });
+  assert.equal(tiny.durationSec, 1);
+  assert.match(tiny.text, /^Transcript \(demo\): /);
+  assert.ok(tiny.text.includes("1 second"));
+
+  const huge = await demo.transcribe({ file: { buffer: Buffer.alloc(32000 * 500), filename: "long.wav" } });
+  assert.equal(huge.durationSec, 120);
+  assert.ok(huge.text.includes("120 seconds"));
+
+  const nothing = await demo.transcribe({});
+  assert.equal(nothing.durationSec, 1);
+  assert.equal(nothing.model, "demo-whisper-1");
+  assert.match(nothing.text, /^Transcript \(demo\): /);
+  assert.ok(nothing.text.trim().length > 60);
+
+  const noFile = await demo.transcribe();
+  assert.ok(noFile.text.startsWith("Transcript (demo): "));
+});
+
+// ---------------------------------------------------------------------------
+// speak
+// ---------------------------------------------------------------------------
+
+test("speak returns a valid 16-bit mono 16 kHz WAV that is audible and clipped-free", async () => {
+  const short = await demo.speak({ model: "demo-speech-1", text: "Hi there", voice: "calm" });
+  assert.equal(short.mime, "audio/wav");
+  assert.equal(short.model, "demo-speech-1");
+  assert.ok(short.durationSec >= 2 && short.durationSec <= 6);
+  const { samples, dataSize } = parseWav(short.audio);
+  assert.equal(samples.length, Math.round(short.durationSec * 16000));
+  assert.equal(short.audio.length, 44 + samples.length * 2);
+  assert.ok(dataSize >= 64000 && dataSize <= 192000, "2-6 seconds of 32 kB/s audio");
+
+  let peak = 0;
+  let energy = 0;
+  let nonZero = 0;
+  for (const s of samples) {
+    const a = Math.abs(s);
+    if (a > peak) peak = a;
+    energy += s * s;
+    if (s !== 0) nonZero++;
+  }
+  assert.ok(peak > 2000, `peak ${peak} should be clearly audible`);
+  assert.ok(peak < 32767, `peak ${peak} should not clip`);
+  assert.ok(nonZero > samples.length * 0.9, "tone is present through almost the whole clip");
+  assert.ok(Math.sqrt(energy / samples.length) > 500, "audio has real energy");
+
+  // Soft envelope: the clip starts and ends at silence and fades in/out rather than jumping.
+  assert.equal(samples[0], 0);
+  assert.equal(samples[samples.length - 1], 0);
+  assert.ok(Math.abs(samples[2]) < 60, "gentle fade-in");
+  assert.ok(Math.abs(samples[samples.length - 3]) < 60, "gentle fade-out");
+
+  // A melody, not one constant drone: the second half does not repeat the first.
+  const half = Math.floor(samples.length / 2);
+  let different = 0;
+  for (let i = 0; i + half < samples.length; i++) {
+    if (Math.abs(samples[i] - samples[i + half]) > 100) different++;
+  }
+  assert.ok(different > half * 0.2, "melody varies over time");
+
+  // Adjacent samples stay smooth (no hard clicks at note boundaries).
+  let maxJump = 0;
+  for (let i = 1; i < samples.length; i++) {
+    const jump = Math.abs(samples[i] - samples[i - 1]);
+    if (jump > maxJump) maxJump = jump;
+  }
+  assert.ok(maxJump < 6000, `largest sample-to-sample jump ${maxJump} should stay click-free`);
+});
+
+test("speak is deterministic per text and different texts give different audio", async () => {
+  const a = await demo.speak({ model: "demo-speech-1", text: "Plug your local models together.", voice: "warm" });
+  const b = await demo.speak({ model: "demo-speech-1", text: "Plug your local models together.", voice: "warm" });
+  assert.ok(a.audio.equals(b.audio));
+  assert.equal(a.durationSec, b.durationSec);
+
+  const other = await demo.speak({ text: "A completely different sentence about lamps and cables." });
+  assert.ok(!a.audio.equals(other.audio));
+  parseWav(other.audio);
+
+  const voiceOther = await demo.speak({ text: "Plug your local models together.", voice: "bright" });
+  assert.equal(voiceOther.audio.length, a.audio.length, "voice is metadata only; duration follows the text");
+});
+
+test("speak duration grows with text length and stays within 2-6 seconds", async () => {
+  const texts = [
+    "",
+    "Short",
+    "A medium sized sentence that keeps going for a little while longer.",
+    "Long text goes in here. ".repeat(40),
+    "Long text goes in here. ".repeat(400),
+  ];
+  let last = 0;
+  const durations = [];
+  for (const text of texts) {
+    const res = await demo.speak({ text });
+    parseWav(res.audio);
+    assert.ok(res.durationSec >= 2 && res.durationSec <= 6, `duration ${res.durationSec} out of range`);
+    assert.ok(res.durationSec + 1e-9 >= last, "duration is non-decreasing with text length");
+    assert.equal(res.audio.length, 44 + Math.round(res.durationSec * 32000));
+    last = res.durationSec;
+    durations.push(res.durationSec);
+  }
+  assert.equal(durations[0], 2);
+  assert.ok(durations[2] > durations[1], "longer text gives a longer tone");
+  assert.equal(durations[durations.length - 1], 6);
+
+  const missing = await demo.speak({});
+  assert.equal(missing.durationSec, 2);
+  parseWav(missing.audio);
+  const noArgs = await demo.speak();
+  assert.equal(noArgs.mime, "audio/wav");
+  parseWav(noArgs.audio);
+});
+
+// ---------------------------------------------------------------------------
+// generate
+// ---------------------------------------------------------------------------
+
+test("generate returns a deterministic flat-palette SVG poster", async () => {
+  const args = {
+    model: "demo-canvas-1",
+    prompt: "a warm workshop with patch cables",
+    negative: "blurry, text",
+    width: 768,
+    height: 512,
+    seed: 42,
+  };
+  const a = await demo.generate(args);
+  assert.equal(a.mime, "image/svg+xml");
+  assert.equal(a.width, 768);
+  assert.equal(a.height, 512);
+  assert.equal(a.seed, 42);
+  assert.ok(Buffer.isBuffer(a.image));
+  assert.equal(typeof a.image.toString("utf8"), "string");
+
+  const svg = a.image.toString("utf8");
+  assert.ok(svg.startsWith("<svg "), "SVG starts with <svg");
+  assert.ok(svg.trimEnd().endsWith("</svg>"));
+  assert.match(svg, /<svg[^>]*\bwidth="768"/);
+  assert.match(svg, /<svg[^>]*\bheight="512"/);
+  assert.match(svg, /<svg[^>]*\bviewBox="0 0 768 512"/);
+  assert.ok(svg.includes('xmlns="http://www.w3.org/2000/svg"'));
+
+  // Only the six palette colours appear, and all of them are used somewhere across seeds.
+  const used = svg.match(/#[0-9A-Fa-f]{6}\b/g) || [];
+  assert.ok(used.length > 5);
+  for (const c of used) assert.ok(PALETTE_SET.has(c.toUpperCase()), `colour ${c} is outside the palette`);
+  assert.ok(!/gradient/i.test(svg), "flat poster: no gradients");
+  assert.ok(!svg.includes("<script"), "no scripts");
+  assert.ok(!/<text\b/i.test(svg), "title strips are bars, not real lettering");
+  assert.ok(!svg.includes("warm workshop"), "prompt text is not embedded");
+  assert.ok(!svg.includes("blurry"));
+
+  // Composition parts: bands, sun/moon disc, horizon/ground, layered hills and title strips.
+  assert.ok((svg.match(/<path /g) || []).length >= 3, "layered hills");
+  assert.ok((svg.match(/<circle /g) || []).length >= 1, "sun or moon disc");
+  assert.ok((svg.match(/<rect /g) || []).length >= 6, "bands, title plate and strips");
+});
+
+test("generate uses the whole palette across a spread of prompts and seeds", async () => {
+  const seenColors = new Set();
+  for (let seed = 0; seed < 24; seed++) {
+    const res = await demo.generate({ prompt: `poster study ${seed % 7}`, width: 480, height: 320, seed });
+    const svg = res.image.toString("utf8");
+    for (const c of svg.match(/#[0-9A-Fa-f]{6}\b/g) || []) {
+      assert.ok(PALETTE_SET.has(c.toUpperCase()), `colour ${c} is outside the palette`);
+      seenColors.add(c.toUpperCase());
+    }
+  }
+  assert.deepEqual([...seenColors].sort(), [...PALETTE_SET].sort());
+});
+
+test("generate is deterministic per prompt+seed and changes with the seed or prompt", async () => {
+  const base = { prompt: "sun over teal hills", width: 512, height: 512, seed: 3 };
+  const one = await demo.generate(base);
+  const two = await demo.generate(base);
+  assert.ok(one.image.equals(two.image), "identical bytes for identical inputs");
+
+  const otherSeed = await demo.generate({ ...base, seed: 4 });
+  assert.ok(!one.image.equals(otherSeed.image), "a different seed gives a different poster");
+  assert.equal(otherSeed.seed, 4);
+
+  const otherPrompt = await demo.generate({ ...base, prompt: "moon over ink water" });
+  assert.ok(!one.image.equals(otherPrompt.image), "a different prompt gives a different poster");
+
+  const defaultSeed = await demo.generate({ prompt: "sun over teal hills", width: 512, height: 512 });
+  assert.equal(defaultSeed.seed, 0, "seed defaults to 0");
+  assert.ok(!defaultSeed.image.equals(one.image));
+
+  const nullSeed = await demo.generate({ prompt: "sun over teal hills", width: 512, height: 512, seed: null });
+  assert.equal(nullSeed.seed, 0);
+  assert.ok(nullSeed.image.equals(defaultSeed.image));
+
+  const seen = new Set();
+  for (let seed = 0; seed < 12; seed++) {
+    const r = await demo.generate({ prompt: "seed spread", width: 320, height: 240, seed });
+    seen.add(r.image.toString("base64"));
+  }
+  assert.equal(seen.size, 12, "every seed in the spread gives distinct bytes");
+});
+
+test("generate clamps width and height to 64..4096", async () => {
+  const tiny = await demo.generate({ prompt: "tiny", width: 1, height: -50, seed: 1 });
+  assert.equal(tiny.width, 64);
+  assert.equal(tiny.height, 64);
+  assert.match(tiny.image.toString("utf8"), /width="64" height="64" viewBox="0 0 64 64"/);
+  for (const c of tiny.image.toString("utf8").match(/#[0-9A-Fa-f]{6}\b/g) || []) assert.ok(PALETTE_SET.has(c.toUpperCase()));
+
+  const huge = await demo.generate({ prompt: "huge", width: 99999, height: 5000.4, seed: 2 });
+  assert.equal(huge.width, 4096);
+  assert.equal(huge.height, 4096);
+  assert.match(huge.image.toString("utf8"), /width="4096" height="4096" viewBox="0 0 4096 4096"/);
+
+  const edgeLow = await demo.generate({ prompt: "edge", width: 64, height: 64, seed: 0 });
+  assert.equal(edgeLow.width, 64);
+  assert.equal(edgeLow.height, 64);
+  const edgeHigh = await demo.generate({ prompt: "edge", width: 4096, height: 4096, seed: 0 });
+  assert.equal(edgeHigh.width, 4096);
+  assert.equal(edgeHigh.height, 4096);
+  assert.ok(edgeHigh.image.toString("utf8").startsWith("<svg "));
+
+  const odd = await demo.generate({ prompt: "wide", width: "640", height: "360.6", seed: "nonsense" });
+  assert.equal(odd.width, 640);
+  assert.equal(odd.height, 361);
+  assert.equal(odd.seed, 0, "a non-numeric seed falls back to 0");
+  assert.match(odd.image.toString("utf8"), /viewBox="0 0 640 361"/);
+
+  const defaults = await demo.generate({});
+  assert.equal(defaults.width, 768);
+  assert.equal(defaults.height, 512);
+  assert.equal(defaults.seed, 0);
+  assert.equal(defaults.mime, "image/svg+xml");
+  assert.ok(defaults.image.toString("utf8").startsWith("<svg "));
+  const noArgs = await demo.generate();
+  assert.equal(noArgs.width, 768);
+});
+
+test("generate never injects prompt or negative text, even hostile markup", async () => {
+  const prompt = '<script>alert("x")</script> & <foreignObject><img src=x onerror=alert(1)> UNIQUE_PROMPT_TOKEN';
+  const res = await demo.generate({ prompt, negative: "NEGATIVE_TOKEN blurry", width: 400, height: 300, seed: 9 });
+  const svg = res.image.toString("utf8");
+  assert.ok(svg.startsWith("<svg "));
+  assert.ok(!svg.includes("UNIQUE_PROMPT_TOKEN"));
+  assert.ok(!svg.includes("NEGATIVE_TOKEN"));
+  assert.ok(!/script/i.test(svg));
+  assert.ok(!svg.includes("foreignObject"));
+  assert.ok(!svg.includes("<img"));
+  assert.ok(!svg.includes("onerror"));
+  assert.ok(!svg.includes("&"), "no unescaped markup from the prompt can survive");
+  assert.equal((res.image.toString("utf8").match(/<svg\b/g) || []).length, 1);
+
+  for (const [width, height, seed] of [[360, 640, 11], [1024, 256, -7], [64, 4096, 2147483647], [512, 512, 0]]) {
+    const r = await demo.generate({ prompt: "aspect study", width, height, seed });
+    const s = r.image.toString("utf8");
+    assert.equal(r.width, width);
+    assert.equal(r.height, height);
+    assert.equal(r.seed, seed);
+    assert.ok(s.startsWith("<svg "));
+    assert.match(s, new RegExp(`viewBox="0 0 ${width} ${height}"`));
+    for (const c of s.match(/#[0-9A-Fa-f]{6}\b/g) || []) assert.ok(PALETTE_SET.has(c.toUpperCase()));
+  }
+});

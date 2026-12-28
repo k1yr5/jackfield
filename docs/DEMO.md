@@ -1,0 +1,155 @@
+# Demo mode
+
+`--demo` lets jackfield run every pipeline on any machine without a single model installed. It
+swaps the real engine adapters for **simulated engines** built into the same file.
+
+The demo engines are **not models**. They do not load weights, do not understand language, do not
+listen to audio and do not diffuse images. They are small, deterministic, rule-based simulators
+that let you try the workbench, the pipeline editor, the runner, the API and the artifact viewer
+end to end. Everything they return is honest about that:
+
+- **Text** comes from a fixed set of heuristics (see below), not from a language model.
+- **Speech** is a short, gentle tone melody written as a real 16-bit PCM WAV file. It is not a
+  voice reading your text.
+- **Transcripts** are scripted paragraphs built from the uploaded filename and byte length. No
+  audio is analyzed.
+- **Images** are flat vector posters (SVG) composed from a hash of the prompt and seed. They are
+  not diffusion output and contain no lettering, only abstract bars.
+
+Every method is pure and deterministic: the same input always produces the same bytes. Nothing in
+demo mode touches the network.
+
+## How `--demo` works
+
+```
+node jackfield.js --demo
+node src/cli.js --demo --port 4340 --data ./my-demo-data
+```
+
+- The CLI starts jackfield in demo mode (the banner shows `mode  demo (simulated engines)`).
+- A single engine named **Demo engines** (kind `demo`, always online) is seeded on first start.
+  It exposes four models, one per capability:
+
+  | Capability | Model id | Display name | What it returns |
+  | --- | --- | --- | --- |
+  | `llm` | `demo-text-1` | Demo Text | rule-based text replies |
+  | `stt` | `demo-whisper-1` | Demo Ears | scripted transcript from the filename |
+  | `tts` | `demo-speech-1` | Demo Voice | playable WAV tone melody |
+  | `image` | `demo-canvas-1` | Demo Canvas | flat SVG poster |
+
+- The runner sends every `llm`, `stt`, `tts` and `image` step to the built-in adapters; no real
+  engine is contacted, even if real engines are registered. `template` and `output` steps work
+  exactly as they do in live mode.
+- Artifacts are real files: the WAV plays in the run view and the SVG renders as an image.
+- `--data <dir>` chooses where the SQLite database and artifacts live (default `./jackfield-data`).
+  For a throwaway session point it at a temp directory and delete it afterwards.
+- The same simulated engines back the test suite and the documentation screenshots, so they never
+  depend on a GPU or a running model server.
+
+To leave demo mode, restart without `--demo`. Live mode uses the engines you register under
+**Engines**.
+
+## What each demo engine simulates
+
+The adapter is created with `require("./src/demo.js").createDemo()` and exposes the same async
+method names as the real adapters.
+
+### `listModels(capability)`
+
+Returns `[{ id, name }]` for `llm`, `stt`, `tts` or `image`. With no argument (or `demo`) it
+returns all four models. Unknown capabilities return an empty list.
+
+### `chat({ model, system, prompt, temperature, maxTokens }) → { text, model }`
+
+The demo text engine inspects the system prompt and the prompt, in this order:
+
+1. **Action items** — if the system prompt or prompt asks for action items, tasks or a to-do list,
+   it answers with an `Action items` heading and a numbered list (at most six). Items are lines
+   that start with `-`, `*`, a number or `TODO`, plus sentences containing cues such as `will`,
+   `need to`, `should`, `must`, `by Friday`, `tomorrow`, `next week` or `owner`. Questions are
+   skipped and duplicates are dropped. If nothing matches it says
+   `No clear action items were found in the notes.`
+2. **Draft reply** — if the system prompt mentions replies (or the prompt says "write a reply
+   to …"), it drafts a calm three-sentence reply that quotes the first sentence of the message.
+   When the prompt is only an instruction, the reply refers to its topic keywords instead.
+3. **Summary** — if the system prompt mentions summarize/summary/bullets (or the prompt asks for
+   a summary), it answers with a `Summary` heading and exactly three short bullets taken from the
+   first three sentences, padded with key terms or length notes for short inputs.
+4. **Questions** — if the prompt is a question (ends with `?` or starts with a question word or
+   "explain/compare/tell me"), it restates the prompt keywords, offers three structured thoughts
+   and ends with the honest note: *"This answer comes from the built-in demo engine. Add a real
+   engine in Engines to get real answers."*
+5. **Anything else** — a short structured take with the first sentence, theme keywords and a
+   suggested next step.
+
+Every branch closes with one short line naming the built-in demo engine, and no input (including
+an empty prompt) ever produces empty text. The demo engine always reports `model: "demo-text-1"`.
+
+### `transcribe({ model, file, language }) → { text, model, durationSec }`
+
+- `durationSec` = `bytes / 32000` clamped to `1..120` (16 kHz 16-bit mono is 32 000 bytes per
+  second).
+- The filename becomes a readable title (`voice-memo-2.wav` → `Voice memo 2`,
+  `Quarterly_Budget_Review.m4a` → `Quarterly budget review`, camelCase is split too).
+- The transcript starts with `Transcript (demo):`, opens by naming the title and length, then
+  adds two sentences about the memo topic using keywords from the filename. Generic names like
+  `voice-memo-2` get a neutral recap instead.
+- `language` is accepted for signature parity and does not change the output.
+
+### `speak({ model, text, voice }) → { audio, mime, durationSec, model }`
+
+- `audio` is a real, playable WAV: RIFF/WAVE header, `fmt ` chunk with PCM format 1, one channel,
+  16 000 Hz, 16 bits per sample, byte rate 32 000, and a `data` chunk whose size matches the
+  remaining bytes.
+- Duration is derived from text length: 2 seconds for empty or very short text, growing by one
+  second per 60 characters, capped at 6 seconds (in 0.1 s steps).
+- The samples are a soft pentatonic tone melody: a random walk over a C-major pentatonic scale in
+  a warm register, with a sine-based tone, a quiet low drone and smooth attack/release envelopes
+  on every note plus a short fade in and out. The melody, register and note length are chosen
+  from a hash of the text, so the same text always yields identical bytes and a different text
+  yields different audio.
+- `mime` is `"audio/wav"`, `model` is `"demo-speech-1"`. `voice` is accepted for parity and does
+  not change the audio.
+
+### `generate({ model, prompt, negative, width, height, seed }) → { image, mime, width, height, seed }`
+
+- `image` is a UTF-8 SVG buffer, `mime` is `"image/svg+xml"`.
+- `width` and `height` are clamped to `64..4096` (defaults `768 × 512`); `seed` defaults to `0`.
+- The poster is a flat composition drawn entirely from the jackfield palette — `#1C1B18` ink,
+  `#EFEAE1` cream, `#E4572E` orange, `#1E7F78` teal, `#D9A21B` mustard, `#4C7FB8` blue — with no
+  gradients, no external resources and no `<script>` elements:
+  - background colour and two decorative bands,
+  - a sun or moon disc, sometimes with an offset risograph-style ring or a small companion disc,
+  - a horizon with a ground plane and a thin rule,
+  - three layers of rolling hills drawn as smooth curves,
+  - a title plate holding abstract bar strips and a socket dot — bars, never real lettering.
+- The composition, palette and geometry are chosen from a hash of the prompt and seed, so the same
+  prompt and seed always produce identical bytes and a different seed always produces a
+  different poster. The prompt and negative prompt are only hashed; their text never appears in
+  the SVG, so hostile markup cannot leak into the output.
+
+## What to connect for real
+
+Demo mode is a rehearsal space. When you want real output, run without `--demo` and register real
+engines under **Engines** (or let discovery find local ones):
+
+| Capability | Demo model | Real engines to connect |
+| --- | --- | --- |
+| `llm` | `demo-text-1` | Ollama, llama.cpp server, LM Studio, vLLM or any OpenAI-compatible chat server |
+| `stt` | `demo-whisper-1` | whisper.cpp server, faster-whisper, speaches (OpenAI-compatible `/v1/audio/transcriptions`) |
+| `tts` | `demo-speech-1` | Kokoro, openedai-speech, Piper HTTP (OpenAI-compatible `/v1/audio/speech`) |
+| `image` | `demo-canvas-1` | ComfyUI or AUTOMATIC1111 / Forge |
+
+Starter pipelines name models loosely (empty or `auto`), so the same pipeline can run against the
+demo engine today and a real engine tomorrow. See [ENGINES.md](ENGINES.md) for adapter details and
+default URLs.
+
+## Testing
+
+`tests/demo.test.js` covers all four capabilities, the WAV header and sample statistics, SVG
+validity, palette and determinism, prompt-injection safety, every chat branch, and transcript
+derivation. Run just the demo tests with:
+
+```
+node --test tests/demo.test.js
+```

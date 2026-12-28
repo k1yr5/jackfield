@@ -819,6 +819,849 @@ if (require.main === module) {
 
 };
 
+__modules["demo.js"] = function (module, exports, require) {
+"use strict";
+
+// Built-in demo engines for jackfield (docs/SPEC.md §6.2).
+//
+// These are simulated adapters: no weights, no network, no model inference. Text replies come
+// from rule-based heuristics, speech is a short tone melody synthesized as 16-bit PCM WAV, and
+// images are flat vector posters drawn from a hash of the prompt and seed. Every method is pure,
+// deterministic and async like the real engine adapters.
+
+const SAMPLE_RATE = 16000;
+const CHANNELS = 1;
+const BITS_PER_SAMPLE = 16;
+
+const PALETTE = Object.freeze({
+  ink: "#1C1B18",
+  cream: "#EFEAE1",
+  orange: "#E4572E",
+  teal: "#1E7F78",
+  gold: "#D9A21B",
+  blue: "#4C7FB8",
+});
+
+const DEMO_MODELS = Object.freeze({
+  llm: Object.freeze([Object.freeze({ id: "demo-text-1", name: "Demo Text" })]),
+  stt: Object.freeze([Object.freeze({ id: "demo-whisper-1", name: "Demo Ears" })]),
+  tts: Object.freeze([Object.freeze({ id: "demo-speech-1", name: "Demo Voice" })]),
+  image: Object.freeze([Object.freeze({ id: "demo-canvas-1", name: "Demo Canvas" })]),
+});
+const CAPABILITIES = ["llm", "stt", "tts", "image"];
+const DEFAULT_MODEL = Object.freeze({
+  llm: "demo-text-1",
+  stt: "demo-whisper-1",
+  tts: "demo-speech-1",
+  image: "demo-canvas-1",
+});
+
+// ---------------------------------------------------------------------------
+// Deterministic helpers
+// ---------------------------------------------------------------------------
+
+function hashString(input) {
+  const s = input === undefined || input === null ? "" : String(input);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function next() {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function cleanText(value) {
+  return value === undefined || value === null ? "" : String(value);
+}
+
+function collapse(value) {
+  return cleanText(value).replace(/\s+/g, " ").trim();
+}
+
+function capitalize(value) {
+  const s = cleanText(value);
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+}
+
+function listWords(words) {
+  const w = (Array.isArray(words) ? words : []).filter(Boolean);
+  if (!w.length) return "";
+  if (w.length === 1) return w[0];
+  if (w.length === 2) return `${w[0]} and ${w[1]}`;
+  return `${w.slice(0, -1).join(", ")}, and ${w[w.length - 1]}`;
+}
+
+function trimToWord(text, maxLen) {
+  const s = collapse(text);
+  if (s.length <= maxLen) return s;
+  const cut = s.slice(0, Math.max(1, maxLen - 1));
+  const space = cut.lastIndexOf(" ");
+  const base = space > maxLen * 0.5 ? cut.slice(0, space) : cut;
+  return base.replace(/[\s,;:.-]+$/, "") + "…";
+}
+
+function countWords(text) {
+  const m = cleanText(text).trim().match(/[A-Za-z0-9][A-Za-z0-9'’-]*/g);
+  return m ? m.length : 0;
+}
+
+const STOP_WORDS = new Set(
+  (
+    "a an the and or but nor for yet so of in on at to from by with about into onto over under " +
+    "again then than that this these those there here their them they his her hers him she he " +
+    "its it our ours we us you your yours i me my mine who whom whose which what when where why " +
+    "how is are was were am be been being do does did done have has had can could should would " +
+    "will shall may might must not no yes if as up out off all any both each few more most some " +
+    "such only own same too very just also well like get got make made please thanks thank help " +
+    "need want know tell explain describe compare give show write draft compose craft create " +
+    "reply respond response email message note notes short brief calm polite friendly quick " +
+    "simple summarize summary bullet bullets action actions item items task tasks extract list " +
+    "based using use used better best good great thing things stuff really quite much many lot " +
+    "lots okay ok hi hello hey over"
+  ).split(/\s+/)
+);
+
+function keywords(text, limit = 5) {
+  const out = [];
+  const seen = new Set();
+  const re = /[A-Za-z0-9][A-Za-z0-9'’-]*/g;
+  let m;
+  while ((m = re.exec(cleanText(text))) !== null) {
+    const raw = m[0].replace(/['’]s$/i, "").replace(/^[-'’-]+|[-'’-]+$/g, "");
+    const lower = raw.toLowerCase();
+    if (lower.length < 3 || STOP_WORDS.has(lower) || seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(lower);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function splitSentences(text) {
+  const s = cleanText(text).replace(/\r/g, "");
+  const out = [];
+  for (const line of s.split(/\n+/)) {
+    const pieces = line.split(/(?<=[.!?…])\s+/);
+    for (const piece of pieces) {
+      const t = piece.trim();
+      if (t) out.push(t);
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Demo chat: rule-based, context-aware, honest about being the demo
+// ---------------------------------------------------------------------------
+
+const DEMO_NOTE_QUESTION =
+  "This answer comes from the built-in demo engine. Add a real engine in Engines to get real answers.";
+const DEMO_NOTE_GENERAL =
+  "This response comes from the built-in demo engine. Connect a real model in Engines for fuller results.";
+
+const WANTS_ACTIONS =
+  /\b(action items?|action points?|task list|to-?do list|(?:extract|list|pull out|find|identify|collect|give me|create|make|turn)\b[^.\n]{0,48}\b(?:tasks?|todos?|to-dos?|action items?|next steps?))\b/i;
+const WANTS_REPLY_SYSTEM =
+  /\b(repl(?:y|ies|ying)|respond(?:ing)?|response|write back|draft(?:ing)? (?:a |an |the )?(?:reply|response|email|message))\b/i;
+const REPLY_INSTRUCTION =
+  /^(?:please\s+)?(?:draft|write|compose|craft|create|make|prepare|reply|respond|give|help)\b|\b(?:draft|write|compose|craft)\s+(?:a\s+|an\s+|the\s+)?(?:\w+\s+){0,3}(?:reply|response|email|message)\b/i;
+const WANTS_SUMMARY_SYSTEM =
+  /\b(summari[sz]e|summari[sz]ing|summary|summaries|bullets?|key points|takeaways?|tl;?dr|condense|digest)\b/i;
+const SUMMARY_INSTRUCTION =
+  /\b(summari[sz]e|summari[sz]ing|summary|tl;?dr|bullets?|key points|takeaways?|condense|digest|main points|brief me)\b/i;
+const PROMPT_SUMMARY_REQUEST =
+  /^(?:please\s+|kindly\s+)?(?:can you\s+|could you\s+|would you\s+)?(?:summari[sz]e|condense|digest|tl;?dr|(?:give|write|make|pull|produce)\b[^.\n]{0,30}\b(?:summary|bullets?|key points|takeaways?)|list\b[^.\n]{0,24}\b(?:key points|takeaways?|main points))\b/i;
+
+const ACTION_CUE =
+  /\b(will|need(?:s)? to|should|must|have to|has to|had to|by (?:mon|tues|wednes|thurs|fri|satur|sun)day|by (?:tomorrow|tonight|next week|the end of (?:the )?(?:day|week|month))|end of (?:the )?(?:day|week|month)|tomorrow|next week|owner|follow[- ]?up)\b/i;
+const INSTRUCTION_WORDS = new Set(
+  "draft write compose craft create make prepare reply respond response email message note notes short brief calm polite friendly quick simple please help back give someone them him her thank thanks thanking".split(
+    " "
+  )
+);
+const QUESTION_START =
+  /^(?:what|how|why|when|where|who|whom|whose|which|can|could|should|would|will|is|are|am|do|does|did|have|has|had|may|might|explain|describe|compare|tell me|help me understand|walk me through)\b/i;
+
+function isBulletLine(line) {
+  return /^(?:[-*•–—+]\s+|\d{1,2}[.)]\s+|\[\s?[xX]?\s*\]\s*|(?:TODO|TASK|ACTION|TO-?DO)\b)/.test(line);
+}
+
+function stripListMarker(line) {
+  let s = String(line).trim();
+  for (let i = 0; i < 4; i++) {
+    const before = s;
+    s = s.replace(/^[-*•–—+]\s+/, "");
+    s = s.replace(/^\d{1,2}[.)]\s+/, "");
+    s = s.replace(/^\[\s?[xX]?\s*\]\s*/, "");
+    s = s.replace(/^(?:TODO|TASK|ACTION|TO-?DO)\b\s*[:\-–]?\s*/i, "");
+    if (s === before) break;
+  }
+  return s.trim();
+}
+
+function isCueSentence(sentence) {
+  const s = sentence.trim();
+  if (!s || /\?\s*$/.test(s)) return false;
+  return ACTION_CUE.test(s);
+}
+
+function extractActionItems(prompt) {
+  const items = [];
+  const seen = new Set();
+  const lines = cleanText(prompt).replace(/\r/g, "").split("\n");
+  const push = (raw) => {
+    let candidate = raw
+      .replace(/^[\s"'“”]+|[\s"'“”]+$/g, "")
+      .replace(/\s+/g, " ")
+      .replace(/[:\s]+$/, "");
+    if (!candidate) return;
+    if (candidate.length > 180) candidate = trimToWord(candidate, 180);
+    const key = candidate.toLowerCase();
+    if (seen.has(key) || items.length >= 6) return;
+    seen.add(key);
+    items.push(candidate);
+  };
+  for (const rawLine of lines) {
+    if (items.length >= 6) break;
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (isBulletLine(line)) {
+      const body = stripListMarker(line);
+      if (!body) continue;
+      if (/^[^.!?]{1,40}:$/.test(body)) continue; // a bare label, not a task
+      push(body);
+      continue;
+    }
+    // Skip heading-like lines such as "Action items:" or "Notes from standup:".
+    if (/^[^.!?]{1,48}:$/.test(line) && line.split(/\s+/).length <= 6) continue;
+    // Free text: pick out each sentence that reads like a task.
+    for (const sentence of line.split(/(?<=[.!?])\s+/)) {
+      if (isCueSentence(sentence)) push(sentence);
+      if (items.length >= 6) break;
+    }
+  }
+  return items;
+}
+
+function actionItemsReply(prompt) {
+  const items = extractActionItems(prompt);
+  const body = items.length
+    ? items.map((item, i) => `${i + 1}. ${item}`).join("\n")
+    : "No clear action items were found in the notes.";
+  return (
+    `Action items\n${body}\n\n` +
+    "Extracted with the built-in demo engine. Connect a real model in Engines for deeper note-taking."
+  );
+}
+
+// Drop a leading instruction line/sentence (e.g. "Summarize these notes:") so the content below
+// is what actually gets handled.
+function stripLeadInstruction(text, instructionRe) {
+  const lines = cleanText(text)
+    .replace(/\r/g, "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!lines.length) return "";
+  const first = lines[0];
+  const colon = first.match(/^([^:]{1,140}):\s*(.+)$/);
+  if (colon && instructionRe.test(colon[1])) {
+    lines[0] = colon[2].trim();
+    return lines.join("\n");
+  }
+  if (lines.length > 1 && instructionRe.test(first) && !/[.!?]\s+\S/.test(first)) {
+    return lines.slice(1).join("\n");
+  }
+  const sents = splitSentences(first);
+  if (sents.length > 1 && instructionRe.test(sents[0])) {
+    lines[0] = sents.slice(1).join(" ");
+  }
+  return lines.join("\n");
+}
+
+function replyDraft(prompt) {
+  const body = stripLeadInstruction(prompt, REPLY_INSTRUCTION);
+  const sentences = splitSentences(body);
+  let gist = (sentences[0] || "").replace(/^[\s"'“”]+|[\s"'“”]+$/g, "").trim();
+  if (REPLY_INSTRUCTION.test(gist) && sentences.length <= 1) gist = "";
+  if (gist.length > 170) gist = trimToWord(gist, 170);
+  const topic = keywords(prompt, 12)
+    .filter((w) => !INSTRUCTION_WORDS.has(w) && !/ing$/.test(w))
+    .slice(0, 3);
+
+  const lines = [];
+  if (gist) {
+    lines.push(`Thank you for the note — I have read it carefully, and the main point I am taking away is: "${gist}"`);
+    lines.push("That makes sense, and I would rather give it a considered answer than a rushed one.");
+    lines.push(
+      "I will look into the details and get back to you shortly; if anything is urgent before then, just say so and I will move it to the front."
+    );
+  } else if (topic.length) {
+    lines.push(
+      `Thank you for reaching out about ${listWords(topic)} — I have read your message and want to give it a proper answer.`
+    );
+    lines.push("I will look into the details and get back to you shortly.");
+    lines.push("If anything is urgent before then, just say so and I will move it to the front.");
+  } else {
+    lines.push("Thank you for your message — I have read it and want to give it a proper answer.");
+    lines.push("I will look into the details and get back to you shortly.");
+    lines.push("If anything is urgent before then, just say so and I will move it to the front.");
+  }
+  return (
+    `Draft reply\n\n${lines.join(" ")}\n\n` +
+    "Written by the built-in demo engine. Connect a real model in Engines to draft in your own voice."
+  );
+}
+
+function summaryReply(prompt) {
+  const body = stripLeadInstruction(prompt, SUMMARY_INSTRUCTION);
+  const sentences = splitSentences(body)
+    .map((s) => s.replace(/^[-*•–—+]\s+/, "").trim())
+    .filter(Boolean);
+  const kws = keywords(body, 4);
+  const wordCount = countWords(body);
+  const candidates = [];
+  for (const s of sentences.slice(0, 3)) candidates.push(trimToWord(s, 150));
+  if (kws.length) candidates.push(`Key terms: ${kws.join(", ")}`);
+  if (wordCount > 0) {
+    candidates.push(`Length: ${wordCount} word${wordCount === 1 ? "" : "s"} of input, condensed to its main thread.`);
+  }
+  const fillers = [
+    "No text was provided, so there is nothing to summarize yet.",
+    "Share a few sentences and the main points will be pulled out here.",
+    "Short notes work best as a single topic; longer ones give more to condense.",
+  ];
+  for (const filler of fillers) {
+    if (candidates.length >= 3) break;
+    candidates.push(filler);
+  }
+  const bullets = candidates.slice(0, 3).map((b) => `- ${b}`);
+  return (
+    `Summary\n${bullets.join("\n")}\n\n` +
+    "Summarized by the built-in demo engine. Connect a real model in Engines for fuller summaries."
+  );
+}
+
+function questionReply(prompt) {
+  const kws = keywords(prompt, 4);
+  const k1 = kws[0] || "the main goal";
+  const k2 = kws[1] || "the options in front of you";
+  const k3 = kws[2] || "the trade-offs";
+  const s1 = kws.length
+    ? `Your question touches on ${listWords(kws)}, and the short answer is that it depends on what you want the outcome to be.`
+    : "Your question is broad, and the short answer is that it depends on what you want the outcome to be.";
+  const s2 =
+    "A useful way to approach it is to name the goal first, then test the simplest option that could get you there.";
+  const bullets = [
+    `- ${capitalize(k1)}: decide what a good result looks like for this part before comparing options.`,
+    `- ${capitalize(k2)}: start with the simplest approach, change one thing at a time, and note what shifts.`,
+    `- ${capitalize(k3)}: keep the real constraints (time, cost, information) visible while you decide.`,
+  ];
+  const s3 = `Putting it together: begin with ${k1}, use what you learn to refine ${k2}, and revisit ${k3} once you have a concrete result.`;
+  return `${s1} ${s2}\n\n${bullets.join("\n")}\n\n${s3}\n\n${DEMO_NOTE_QUESTION}`;
+}
+
+function genericReply(prompt) {
+  const body = cleanText(prompt).trim();
+  const kws = keywords(body, 4);
+  const sentences = splitSentences(body);
+  const gist = sentences.length ? trimToWord(sentences[0], 140) : "";
+  const lines = [
+    "Here is a short, structured take on what you shared.",
+    "",
+    `- Gist: ${gist || "no prompt text was provided, so there is nothing specific to work from yet."}`,
+    kws.length
+      ? `- Themes: ${listWords(kws)}.`
+      : "- Themes: add a sentence or two about the outcome you want and they will be picked out here.",
+    "- Suggested next step: write down the single result you want, then list the smallest step that moves toward it.",
+    "",
+    "If you want a different angle, rephrase the note as a question or ask for a summary, action items, or a draft reply.",
+    "",
+    DEMO_NOTE_GENERAL,
+  ];
+  return lines.join("\n");
+}
+
+function looksLikeQuestion(prompt) {
+  const t = cleanText(prompt).trim();
+  if (!t) return false;
+  if (t.includes("?")) return true;
+  return QUESTION_START.test(t) && countWords(t) <= 40;
+}
+
+function buildChatReply(system, prompt) {
+  const sys = cleanText(system);
+  const p = cleanText(prompt).replace(/\r/g, "");
+  const promptTrim = p.trim();
+
+  if (WANTS_ACTIONS.test(sys) || WANTS_ACTIONS.test(promptTrim)) return actionItemsReply(p);
+  if (WANTS_REPLY_SYSTEM.test(sys) || REPLY_INSTRUCTION.test(promptTrim)) return replyDraft(p);
+  if (WANTS_SUMMARY_SYSTEM.test(sys) || PROMPT_SUMMARY_REQUEST.test(promptTrim)) return summaryReply(p);
+  if (looksLikeQuestion(promptTrim)) return questionReply(promptTrim);
+  return genericReply(promptTrim);
+}
+
+// ---------------------------------------------------------------------------
+// Demo speech: a gentle pentatonic tone melody packed as a real WAV file
+// ---------------------------------------------------------------------------
+
+function encodeWav(pcm, sampleRate) {
+  const dataSize = pcm.length * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write("RIFF", 0, "ascii");
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write("WAVE", 8, "ascii");
+  buf.write("fmt ", 12, "ascii");
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20); // PCM
+  buf.writeUInt16LE(CHANNELS, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * CHANNELS * (BITS_PER_SAMPLE / 8), 28);
+  buf.writeUInt16LE(CHANNELS * (BITS_PER_SAMPLE / 8), 32);
+  buf.writeUInt16LE(BITS_PER_SAMPLE, 34);
+  buf.write("data", 36, "ascii");
+  buf.writeUInt32LE(dataSize, 40);
+  for (let i = 0; i < pcm.length; i++) buf.writeInt16LE(pcm[i], 44 + i * 2);
+  return buf;
+}
+
+function synthesizeSpeech(text) {
+  const source = cleanText(text);
+  const chars = source.trim().length;
+  // 2 s for empty or very short input, growing with the text up to 6 s, in 0.1 s steps.
+  const tenths = Math.max(20, Math.min(60, Math.round(20 + (chars * 10) / 60)));
+  const samples = tenths * (SAMPLE_RATE / 10); // 1600 samples per tenth of a second
+  const durationSec = samples / SAMPLE_RATE;
+
+  const h = hashString(source);
+  const rng = mulberry32((h ^ 0x5bd1e995) >>> 0);
+  const pick = (n) => Math.floor(rng() * n);
+
+  // C major pentatonic across two octaves, shifted into a warm register.
+  const scale = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25, 783.99, 880.0];
+  const transpose = [0.5, 0.5612, 0.5946, 0.7492][pick(4)];
+  const noteLen = [3200, 4000, 4800][pick(3)]; // 0.2 s, 0.25 s or 0.3 s per note
+  const noteCount = Math.ceil(samples / noteLen);
+
+  // Random-walk melody on the scale; it opens and closes on the tonic so it sounds settled.
+  const notes = [];
+  let deg = 2 + pick(5);
+  for (let i = 0; i < noteCount; i++) {
+    const roll = rng();
+    let step = 0;
+    if (roll < 0.34) step = 1;
+    else if (roll < 0.58) step = -1;
+    else if (roll < 0.74) step = 2;
+    else if (roll < 0.88) step = -2;
+    deg = Math.max(0, Math.min(scale.length - 1, deg + step));
+    const rest = i > 0 && i < noteCount - 2 && pick(10) === 0;
+    notes.push({ rest, freq: scale[deg] * transpose });
+  }
+  notes[0] = { rest: false, freq: scale[0] * transpose };
+  notes[noteCount - 1] = { rest: false, freq: scale[0] * transpose };
+
+  const attack = Math.max(1, Math.min(Math.floor(0.02 * SAMPLE_RATE), Math.floor(noteLen / 4)));
+  const release = Math.max(1, Math.min(Math.floor(0.07 * SAMPLE_RATE), Math.floor(noteLen / 2)));
+  const gain = 0.42;
+  const droneFreq = scale[0] * transpose * 0.75; // a fourth below the tonic, soft bed under the melody
+  const fadeIn = 0.05 * SAMPLE_RATE;
+  const fadeOut = 0.07 * SAMPLE_RATE;
+  const pcm = new Int16Array(samples);
+
+  for (let n = 0; n < samples; n++) {
+    const noteIndex = Math.min(noteCount - 1, Math.floor(n / noteLen));
+    const note = notes[noteIndex];
+    const pos = n - noteIndex * noteLen;
+    const globalEnv = Math.min(1, n / fadeIn) * Math.min(1, (samples - 1 - n) / fadeOut);
+    let value = 0;
+    if (!note.rest) {
+      let env;
+      if (pos < attack) env = 0.5 - 0.5 * Math.cos((Math.PI * pos) / attack);
+      else if (pos > noteLen - release) env = 0.5 - 0.5 * Math.cos((Math.PI * (noteLen - pos)) / release);
+      else env = 1;
+      const decay = 0.82 + 0.18 * Math.exp(-3.2 * (pos / noteLen));
+      const phase = (2 * Math.PI * note.freq * n) / SAMPLE_RATE;
+      const tone = Math.sin(phase) + 0.16 * Math.sin(2 * phase) + 0.05 * Math.sin(3 * phase);
+      value = tone * env * decay * gain;
+    }
+    value += 0.09 * Math.sin((2 * Math.PI * droneFreq * n) / SAMPLE_RATE);
+    value *= globalEnv;
+    const s = Math.round(value * 32767);
+    pcm[n] = Math.max(-32768, Math.min(32767, s));
+  }
+
+  return { audio: encodeWav(pcm, SAMPLE_RATE), durationSec, samples };
+}
+
+// ---------------------------------------------------------------------------
+// Demo transcripts: filename + byte length become a plausible spoken memo
+// ---------------------------------------------------------------------------
+
+const FILENAME_NOISE = new Set(
+  "voice memo memos audio recording record clip note notes message new final untitled sound file track take copy demo wav mp3 m4a ogg flac webm opus".split(
+    " "
+  )
+);
+
+function titleFromFilename(filename) {
+  const base = cleanText(filename)
+    .split(/[\\/]/)
+    .pop()
+    .replace(/\.[A-Za-z0-9]{1,5}$/, "");
+  const spaced = base
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Za-z])(\d)/g, "$1 $2")
+    .replace(/[_\-.\s]+/g, " ")
+    .replace(/[^\p{L}\p{N} ']+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  if (!spaced) return "Voice memo";
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+function filenameKeywords(title) {
+  const words = cleanText(title).toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  const out = [];
+  for (const w of words) {
+    if (w.length < 3 || /^\d+$/.test(w) || FILENAME_NOISE.has(w) || out.includes(w)) continue;
+    out.push(w);
+  }
+  return out;
+}
+
+function buildTranscript(filename, durationSec) {
+  const title = titleFromFilename(filename);
+  const secs = Math.max(1, Math.round(durationSec));
+  const secLabel = secs === 1 ? "1 second" : `${secs} seconds`;
+  const kws = filenameKeywords(title);
+  const h = hashString(`${title}|${Math.floor(durationSec * 1000)}`);
+
+  const openers = [
+    `This is "${title}", a voice memo of about ${secLabel}.`,
+    `In "${title}" the speaker shares a quick update that runs about ${secLabel}.`,
+    `"${title}" is a short recording, roughly ${secLabel} long, with the speaker talking through the main points.`,
+  ];
+
+  let middle;
+  let closing;
+  if (kws.length) {
+    const k1 = kws[0];
+    const k2 = kws[1] || k1;
+    const kLast = kws[kws.length - 1];
+    const topics = listWords(kws.slice(0, 3));
+    const middles = [
+      `The main point is that progress on ${k1} is steady, though a few details around ${k2} still need a decision before the next check-in.`,
+      `The speaker walks through recent work on ${k1}, raises an open question about ${k2}, and asks everyone to review the details before moving on.`,
+      `Most of the time goes to ${topics}, with a brief aside on what it means for the plan and who needs to weigh in next.`,
+    ];
+    const closings = [
+      `It closes with a reminder to share updates on ${kLast} by the end of the week.`,
+      `The note ends by asking for feedback on ${kLast} and confirming the next steps.`,
+      `Overall it is an informal recap of ${kLast}, with no urgent issues raised.`,
+    ];
+    middle = middles[(h >>> 3) % middles.length];
+    closing = closings[(h >>> 6) % closings.length];
+  } else {
+    const middles = [
+      "The main point is that things are moving along, with a couple of details still to be confirmed before the next check-in.",
+      "The speaker gives a quick recap of where things stand, mentions one open question, and asks for a second opinion before moving on.",
+      "Most of the time goes to a short recap of recent progress and what it means for the plan.",
+    ];
+    const closings = [
+      "It closes with a reminder to share any updates with the group by the end of the week.",
+      "The note ends by asking for feedback and confirming the next steps.",
+      "Overall it is an informal recap with no urgent issues raised.",
+    ];
+    middle = middles[(h >>> 3) % middles.length];
+    closing = closings[(h >>> 6) % closings.length];
+  }
+  const opener = openers[h % openers.length];
+  return `Transcript (demo): ${opener} ${middle} ${closing}`;
+}
+
+function bufferBytes(buf) {
+  if (Buffer.isBuffer(buf)) return buf.length;
+  if (buf instanceof Uint8Array) return buf.byteLength;
+  if (typeof buf === "string") return Buffer.byteLength(buf);
+  if (buf && typeof buf.byteLength === "number") return buf.byteLength;
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Demo posters: flat vector compositions from the prompt + seed hash
+// ---------------------------------------------------------------------------
+
+const P = PALETTE;
+const SCHEMES = [
+  {
+    sky: P.cream, band: P.gold, sun: P.orange, ring: P.ink,
+    field: P.teal, far: P.blue, mid: P.teal, near: P.ink,
+    accent: P.gold, plate: P.orange, stripe: P.cream, bar: P.cream, socket: P.ink, rule: P.ink,
+  },
+  {
+    sky: P.ink, band: P.teal, sun: P.cream, ring: P.gold,
+    field: P.blue, far: P.blue, mid: P.teal, near: P.orange,
+    accent: P.gold, plate: P.cream, stripe: P.orange, bar: P.ink, socket: P.orange, rule: P.cream,
+  },
+  {
+    sky: P.orange, band: P.cream, sun: P.gold, ring: P.ink,
+    field: P.blue, far: P.teal, mid: P.ink, near: P.blue,
+    accent: P.cream, plate: P.cream, stripe: P.orange, bar: P.ink, socket: P.orange, rule: P.ink,
+  },
+  {
+    sky: P.blue, band: P.cream, sun: P.gold, ring: P.orange,
+    field: P.cream, far: P.teal, mid: P.ink, near: P.cream,
+    accent: P.orange, plate: P.ink, stripe: P.orange, bar: P.cream, socket: P.gold, rule: P.ink,
+  },
+  {
+    sky: P.teal, band: P.gold, sun: P.cream, ring: P.ink,
+    field: P.ink, far: P.blue, mid: P.gold, near: P.orange,
+    accent: P.blue, plate: P.cream, stripe: P.blue, bar: P.ink, socket: P.teal, rule: P.cream,
+  },
+  {
+    sky: P.cream, band: P.blue, sun: P.orange, ring: P.teal,
+    field: P.ink, far: P.blue, mid: P.teal, near: P.ink,
+    accent: P.orange, plate: P.gold, stripe: P.ink, bar: P.ink, socket: P.orange, rule: P.ink,
+  },
+  {
+    sky: P.gold, band: P.ink, sun: P.orange, ring: P.cream,
+    field: P.ink, far: P.teal, mid: P.blue, near: P.ink,
+    accent: P.cream, plate: P.cream, stripe: P.orange, bar: P.ink, socket: P.teal, rule: P.ink,
+  },
+  {
+    sky: P.cream, band: P.orange, sun: P.teal, ring: P.ink,
+    field: P.gold, far: P.blue, mid: P.teal, near: P.ink,
+    accent: P.orange, plate: P.blue, stripe: P.gold, bar: P.cream, socket: P.orange, rule: P.ink,
+  },
+];
+
+function fnum(n) {
+  const r = Math.round(n * 10) / 10;
+  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+}
+
+function clampDim(value, fallback) {
+  if (value === undefined || value === null || value === "") return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(4096, Math.max(64, Math.round(n)));
+}
+
+function normalizeSeed(seed) {
+  if (seed === undefined || seed === null || seed === "") return 0;
+  const n = Number(seed);
+  if (!Number.isFinite(n)) return 0;
+  return Math.trunc(n);
+}
+
+function ridgePoints(W, H, baseY, amp, rng, lowBound) {
+  const count = 7;
+  const humps = 1 + Math.floor(rng() * 2);
+  const phase = rng() * Math.PI * 2;
+  const top = Math.max(0, lowBound - amp * 1.05);
+  const bottom = Math.min(H * 0.95, H - 2);
+  const pts = [];
+  for (let i = 0; i < count; i++) {
+    const t = i / (count - 1);
+    const wave = Math.sin(phase + t * humps * Math.PI * 2);
+    const jitter = (rng() * 2 - 1) * 0.35;
+    const y = baseY - amp * (0.62 * wave + jitter);
+    pts.push({ x: t * W, y: Math.max(top, Math.min(bottom, y)) });
+  }
+  return pts;
+}
+
+function ridgePath(points, W, H) {
+  const p = points;
+  let d = `M ${fnum(p[0].x)} ${fnum(p[0].y)}`;
+  for (let i = 1; i < p.length - 1; i++) {
+    const mx = (p[i].x + p[i + 1].x) / 2;
+    const my = (p[i].y + p[i + 1].y) / 2;
+    d += ` Q ${fnum(p[i].x)} ${fnum(p[i].y)} ${fnum(mx)} ${fnum(my)}`;
+  }
+  const last = p[p.length - 1];
+  d += ` Q ${fnum(last.x)} ${fnum(last.y)} ${fnum(W)} ${fnum(last.y)} L ${fnum(W)} ${fnum(H)} L 0 ${fnum(H)} Z`;
+  return d;
+}
+
+function buildPoster(promptText, seed, W, H) {
+  const pHash = hashString(cleanText(promptText));
+  const sHash = hashString("seed:" + String(seed));
+  const rng = mulberry32((pHash ^ Math.imul(sHash, 0x9e3779b1) ^ Math.imul(seed >>> 0, 0x85ebca6b)) >>> 0);
+  const pick = (n) => Math.floor(rng() * n);
+  const range = (a, b) => a + rng() * (b - a);
+  const scheme = SCHEMES[pick(SCHEMES.length)];
+  const unit = Math.min(W, H);
+  const out = [];
+
+  out.push(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-seed="${seed}">`
+  );
+  out.push(`<rect width="${W}" height="${H}" fill="${scheme.sky}"/>`);
+
+  // Background bands: one broad stripe high in the sky, one secondary stripe or side panel.
+  const bandTop = H * range(0.07, 0.14);
+  const bandH = H * range(0.07, 0.12);
+  out.push(`<rect x="0" y="${fnum(bandTop)}" width="${W}" height="${fnum(bandH)}" fill="${scheme.band}"/>`);
+  const vertical = pick(2) === 1;
+  if (vertical) {
+    const bandW = W * range(0.04, 0.075);
+    const bx = pick(2) === 1 ? W - bandW : 0;
+    out.push(`<rect x="${fnum(bx)}" y="0" width="${fnum(bandW)}" height="${fnum(H * range(0.55, 0.72))}" fill="${scheme.far}"/>`);
+  } else {
+    const band2Top = H * range(0.26, 0.36);
+    const band2H = Math.max(2, H * range(0.012, 0.024));
+    out.push(`<rect x="0" y="${fnum(band2Top)}" width="${W}" height="${fnum(band2H)}" fill="${scheme.accent}"/>`);
+  }
+
+  // Sun / moon circle with an optional risograph-style offset ring and a small companion disc.
+  const horizonY = H * range(0.56, 0.67);
+  const sunR = unit * range(0.12, 0.19);
+  const sunX = W * range(0.24, 0.76);
+  const sunY = Math.max(sunR * 1.05, Math.min(horizonY - sunR * 0.45, H * range(0.2, 0.4)));
+  if (pick(2) === 0) {
+    out.push(
+      `<circle cx="${fnum(sunX + sunR * 0.14)}" cy="${fnum(sunY - sunR * 0.1)}" r="${fnum(sunR * 1.16)}" fill="none" stroke="${scheme.ring}" stroke-width="${fnum(Math.max(2, unit * 0.013))}"/>`
+    );
+  }
+  out.push(`<circle cx="${fnum(sunX)}" cy="${fnum(sunY)}" r="${fnum(sunR)}" fill="${scheme.sun}"/>`);
+  if (pick(2) === 1) {
+    const cx = sunX < W / 2 ? W * range(0.76, 0.88) : W * range(0.12, 0.24);
+    const cy = H * range(0.11, 0.19);
+    out.push(`<circle cx="${fnum(cx)}" cy="${fnum(cy)}" r="${fnum(Math.max(2, sunR * 0.26))}" fill="${scheme.accent}"/>`);
+  }
+
+  // Horizon: a flat ground plane plus a thin rule, then three layers of rolling hills.
+  const ruleH = Math.max(2, unit * 0.008);
+  out.push(`<rect x="0" y="${fnum(horizonY)}" width="${W}" height="${fnum(H - horizonY)}" fill="${scheme.field}"/>`);
+  out.push(`<rect x="0" y="${fnum(horizonY - ruleH / 2)}" width="${W}" height="${fnum(ruleH)}" fill="${scheme.rule}"/>`);
+  const layers = [
+    { color: scheme.far, base: horizonY + H * range(0.0, 0.03), amp: H * range(0.04, 0.07) },
+    { color: scheme.mid, base: horizonY + H * range(0.085, 0.125), amp: H * range(0.045, 0.075) },
+    { color: scheme.near, base: horizonY + H * range(0.16, 0.21), amp: H * range(0.035, 0.06) },
+  ];
+  for (const layer of layers) {
+    const pts = ridgePoints(W, H, layer.base, layer.amp, rng, horizonY);
+    out.push(`<path d="${ridgePath(pts, W, H)}" fill="${layer.color}"/>`);
+  }
+
+  // Title plate with abstract bar strips (no real lettering) and a small socket dot.
+  const plateH = Math.min(unit * range(0.2, 0.26), H * 0.24);
+  const plateW = Math.min(W * range(0.36, 0.5), plateH * range(2.4, 3.1));
+  const marginX = W * range(0.05, 0.09);
+  const marginY = H * range(0.05, 0.085);
+  const onRight = pick(2) === 1;
+  const px = onRight ? W - marginX - plateW : marginX;
+  const py = H - marginY - plateH;
+  const stripeW = Math.max(2, plateH * 0.1);
+  out.push(`<rect x="${fnum(px)}" y="${fnum(py)}" width="${fnum(plateW)}" height="${fnum(plateH)}" fill="${scheme.plate}"/>`);
+  out.push(`<rect x="${fnum(px)}" y="${fnum(py)}" width="${fnum(stripeW)}" height="${fnum(plateH)}" fill="${scheme.stripe}"/>`);
+
+  const pad = plateH * 0.2;
+  const socketR = Math.max(1.5, plateH * 0.085);
+  const barsX = px + stripeW + pad;
+  const barsAvail = plateW - stripeW - pad * 2 - socketR * 2 - pad * 0.6;
+  if (barsAvail > 2) {
+    const fractions = [range(0.68, 0.86), range(0.44, 0.62), range(0.24, 0.38)];
+    const barH = Math.max(1.5, plateH * 0.11);
+    const gap = Math.max(1.5, plateH * 0.09);
+    let by = py + (plateH - (barH * 3 + gap * 2)) / 2;
+    for (const frac of fractions) {
+      out.push(
+        `<rect x="${fnum(barsX)}" y="${fnum(by)}" width="${fnum(Math.max(2, barsAvail * frac))}" height="${fnum(barH)}" fill="${scheme.bar}"/>`
+      );
+      by += barH + gap;
+    }
+  }
+  out.push(
+    `<circle cx="${fnum(px + plateW - pad - socketR)}" cy="${fnum(py + plateH / 2)}" r="${fnum(socketR)}" fill="${scheme.socket}"/>`
+  );
+
+  out.push("</svg>");
+  return out.join("\n") + "\n";
+}
+
+// ---------------------------------------------------------------------------
+// Public adapter
+// ---------------------------------------------------------------------------
+
+function createDemo() {
+  async function listModels(capability) {
+    if (
+      capability === undefined ||
+      capability === null ||
+      capability === "" ||
+      capability === "demo" ||
+      capability === "all"
+    ) {
+      const all = [];
+      for (const cap of CAPABILITIES) for (const m of DEMO_MODELS[cap]) all.push({ id: m.id, name: m.name });
+      return all;
+    }
+    const list = DEMO_MODELS[String(capability).toLowerCase()] || [];
+    return list.map((m) => ({ id: m.id, name: m.name }));
+  }
+
+  async function chat(input) {
+    const { system, prompt } = input || {};
+    return { text: buildChatReply(system, prompt), model: DEFAULT_MODEL.llm };
+  }
+
+  async function transcribe(input) {
+    const { file } = input || {};
+    const bytes = bufferBytes(file && file.buffer);
+    const durationSec = Math.min(120, Math.max(1, bytes / 32000));
+    const filename = file && file.filename ? String(file.filename) : "";
+    return { text: buildTranscript(filename, durationSec), model: DEFAULT_MODEL.stt, durationSec };
+  }
+
+  async function speak(input) {
+    const { text } = input || {};
+    const result = synthesizeSpeech(text);
+    return { audio: result.audio, mime: "audio/wav", durationSec: result.durationSec, model: DEFAULT_MODEL.tts };
+  }
+
+  async function generate(input) {
+    const { prompt, width, height, seed } = input || {};
+    const W = clampDim(width, 768);
+    const H = clampDim(height, 512);
+    const seedInt = normalizeSeed(seed);
+    const svg = buildPoster(prompt, seedInt, W, H);
+    return {
+      image: Buffer.from(svg, "utf8"),
+      mime: "image/svg+xml",
+      width: W,
+      height: H,
+      seed: seedInt,
+    };
+  }
+
+  return { listModels, chat, transcribe, speak, generate };
+}
+
+module.exports = {
+  createDemo,
+  PALETTE,
+  DEMO_MODELS,
+  DEFAULT_MODEL,
+  SAMPLE_RATE,
+  hashString,
+};
+
+};
+
 __modules["engines/a1111.js"] = function (module, exports, require) {
 "use strict";
 
