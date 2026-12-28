@@ -78,9 +78,13 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    and notes opening with a non-question heading plus task lines still extract. Markdown
    emphasis and inline code markers are dropped from each item (`- **Send the invoice** by
    Friday` → `Send the invoice by Friday`, `- [ ] Book the venue` → `Book the venue`) and
-   markdown headings such as `## Standup` are skipped.
+   markdown headings such as `## Standup` are skipped. A greeting addressed to a reader at the
+   start of a task sentence (`Hi team, I will send the slides by Friday.`) is dropped and the task
+   starts with a capital (`I will send the slides by Friday.`); text without that greeting comma
+   (`Hello kitty stickers should be ordered`) is left alone.
 2. **Draft reply** — if the system prompt describes reply drafting ("You draft email replies",
-   "You reply to customer emails", "Write a calm reply to the message"), or the prompt itself
+   "You reply to customer emails", "Write a calm reply to the message", "Turn this message into a
+   polite reply", "Rewrite the customer's note as a short reply"), or the prompt itself
    asks for a reply, email or message ("Reply to Sam: …", "Write a short, calm reply to …",
    "Please draft an email to …", "Help me write a reply to …"), it drafts a calm three-sentence
    reply that quotes the first sentence of the message (closing it with punctuation if the
@@ -123,8 +127,9 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    decides, so a block of notes that happens to mention a question later stays out of this
    branch. Domain nouns such as `action`, `item`, `task` and `list` are kept as keywords
    rather than treated as filler, while comparison filler (`between`, `difference`, `versus`,
-   `vs`), weak lead-ins (`way`, `keep`, `little`, `turn`, `new`, `actually`) and common
-   contractions (`i'm`, `you're`, `it's`, `don't`, `can't` and similar) are skipped so
+   `vs`), weak lead-ins (`way`, `keep`, `little`, `turn`, `new`, `actually`), filler verbs such as
+   `answer`/`answers` and common contractions (`i'm`, `you're`, `it's`, `don't`, `can't` and
+   similar) are skipped so
    "What's the difference between HTTP and HTTPS?" answers about `http` and `https`, and "What
    is a good way to keep patch cables tidy on a small bench?" answers about `patch`, `cables`,
    `tidy` and `small`.

@@ -1368,3 +1368,55 @@ test("chat question answers skip filler contractions when picking keywords", asy
   assert.ok(!/\bi'm\b/i.test(other.text.split("\n")[0]));
   assert.equal(other.text.split(DEMO_NOTE).length - 1, 1);
 });
+
+test("chat recognises system prompts that ask to turn or rewrite a message into a reply", async () => {
+  const prompt = "The heater is broken again. Please fix it.";
+  for (const system of [
+    "Turn this message into a polite reply.",
+    "Rewrite the customer's note as a short reply.",
+    "Transform the email into a calm, helpful reply.",
+    "Convert this complaint into a reply for the customer.",
+    "Rephrase the message into two friendly replies.",
+  ]) {
+    const res = await demo.chat({ system, prompt });
+    assert.match(res.text, /^Draft reply\n/, system);
+    assert.ok(res.text.includes('"The heater is broken again."'), system);
+    assert.equal(res.text.match(/built-in demo engine/gi).length, 1, system);
+    assert.equal((await demo.chat({ system, prompt })).text, res.text, `deterministic for: ${system}`);
+  }
+
+  // Turning notes into something that is not a reply stays in the generic branch.
+  const other = await demo.chat({ system: "Turn these notes into a short announcement.", prompt: "The studio opens at nine on Monday." });
+  assert.match(other.text, /^Here is a short, structured take/);
+  assert.ok(!other.text.startsWith("Draft reply"));
+});
+
+test("chat question answers skip answer and answers as filler keywords", async () => {
+  const res = await demo.chat({ prompt: "How do I make a local LLM answer faster on a laptop?" });
+  assert.match(res.text, /^Your question touches on local, llm, faster, and laptop, /);
+  assert.ok(!/\banswers?\b/i.test(res.text.split("touches on ")[1].split(", and the short answer")[0]));
+  assert.equal(res.text.split(DEMO_NOTE).length - 1, 1);
+  assert.equal((await demo.chat({ prompt: "How do I make a local LLM answer faster on a laptop?" })).text, res.text);
+
+  const other = await demo.chat({ prompt: "How can I answer customer emails faster?" });
+  assert.match(other.text, /^Your question touches on customer, emails, and faster, /);
+  assert.ok(!/\banswers?\b/i.test(other.text.split("touches on ")[1].split(", and the short answer")[0]));
+});
+
+test("chat action items drop a leading greeting from the extracted task", async () => {
+  const res = await demo.chat({
+    prompt:
+      "Can you list the action items from this email?\n" +
+      "Hi team, I will send the slides by Friday. Priya should book the room. Bob must confirm the caterer. Thanks!",
+  });
+  assert.match(res.text, /^Action items\n1\. I will send the slides by Friday\.\n2\. Priya should book the room\.\n3\. Bob must confirm the caterer\./);
+  assert.ok(!res.text.includes("Hi team"));
+
+  const bullet = await demo.chat({
+    prompt: "Action items:\n- Hi Sam, please send the deck by Friday\n- Hello kitty stickers should be ordered\n- Good morning team, we must review the budget tomorrow",
+  });
+  assert.ok(bullet.text.includes("1. Please send the deck by Friday"));
+  assert.ok(bullet.text.includes("2. Hello kitty stickers should be ordered"), "text without a greeting comma is untouched");
+  assert.ok(bullet.text.includes("3. We must review the budget tomorrow"));
+  assert.equal((await demo.chat({ prompt: "Action items:\n- Hi Sam, please send the deck by Friday" })).text.split("\n")[1], "1. Please send the deck by Friday");
+});

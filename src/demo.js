@@ -108,6 +108,7 @@ const STOP_WORDS = new Set(
     "how is are was were am be been being do does did done have has had can could should would " +
     "will shall may might must not no yes if as up out off all any both each few more most some " +
     "such only own same too very just also well like get got make made please thanks thank help " +
+    "answer answers answering answered " +
     "need want know tell explain describe compare give show write draft compose craft create " +
     "reply respond response email message note notes short brief calm polite friendly quick " +
     "simple summarize summary bullet bullets extract question questions wondering " +
@@ -223,6 +224,7 @@ const WANTS_REPLY_SYSTEM = new RegExp(
     "replies\\b(?!\\s+(?:in|with|using|as|concisely|briefly|plainly|only)\\b)" +
     `(?!\\s+to\\s+(?:the\\s+|each\\s+|every\\s+)?(?:user|users|question|questions)\\b)` +
     `|(?:draft|write|compose|craft|create|make|prepare|type|send|put together)\\b[^.\\n]{0,40}\\breply\\b` +
+    `|(?:turn|transform|convert|rewrite|reword|rephrase)\\b[^.\\n]{0,60}\\b(?:into|as)\\s+(?:a\\s+|an\\s+|the\\s+|my\\s+|our\\s+)?(?:\\w+,?\\s+){0,3}repl(?:y|ies)\\b` +
     `|repl(?:y|ying)\\s+to\\s+${REPLY_RECIPIENT}` +
     "|reply\\s+(?:drafts?|writers?|writing|composer|generator|assistants?|templates?)\\b" +
     "|write\\s+back\\b" +
@@ -311,6 +313,9 @@ const TRAILING_SUMMARY_REQUEST = new RegExp(
     "\\s*(?:please)?\\s*[.!]?$",
   "i"
 );
+// A greeting addressed to a reader ("Hi team, I will send the slides…") is not part of the task.
+const ACTION_GREETING =
+  /^(?:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening))\b(?:\s+(?:all|team|everyone|there|both|again|[A-Z][\w'’-]*)){0,3}\s*[,:]\s+/i;
 const ACTION_CUE =
   /\b(will|need(?:s)? to|should|must|have to|has to|had to|by (?:mon|tues|wednes|thurs|fri|satur|sun)day|by (?:tomorrow|tonight|next week|the end of (?:the )?(?:day|week|month))|end of (?:the )?(?:day|week|month)|tomorrow|next week|owner|follow[- ]?up)\b/i;
 const INSTRUCTION_WORDS = new Set(
@@ -366,7 +371,12 @@ function extractActionItems(prompt) {
   const lines = cleanText(prompt).replace(/\r/g, "").split("\n");
   const push = (raw) => {
     let candidate = stripInlineMarkdown(raw)
-      .replace(/^[\s"'“”]+|[\s"'“”]+$/g, "")
+      .replace(/^[\s"'“”]+|[\s"'“”]+$/g, "");
+    if (ACTION_GREETING.test(candidate)) {
+      candidate = candidate.replace(ACTION_GREETING, "");
+      candidate = candidate.charAt(0).toUpperCase() + candidate.slice(1);
+    }
+    candidate = candidate
       .replace(/\s+/g, " ")
       .replace(/[:\s]+$/, "");
     if (!candidate) return;
