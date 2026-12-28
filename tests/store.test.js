@@ -1318,6 +1318,12 @@ fs.writeFileSync(marker, "locked");
 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(holdMs));
 if (mode === "run") {
   db.prepare("UPDATE runs SET output = ?, ended_at = ? WHERE id = ?").run(JSON.stringify({ kind: "text", text: "from the other process" }), stamp, rowId);
+} else if (mode === "addPipeline") {
+  db.prepare("INSERT INTO pipelines (id, name, description, builtin, inputs, steps, created_at, updated_at) VALUES (?, 'From child', '', 1, '[]', '[]', ?, ?)").run(rowId, stamp, stamp);
+} else if (mode === "addRun") {
+  db.prepare("INSERT INTO runs (id, pipeline_id, pipeline_name, status, inputs, steps, created_at) VALUES (?, 'pip_child', 'Child run', 'queued', '{}', '[]', ?)").run(rowId, stamp);
+} else if (mode === "addArtifact") {
+  db.prepare("INSERT INTO artifacts (id, run_id, step_id, kind, mime, name, path, bytes, sha256, created_at) VALUES (?, 'run_shared', 's', 'text', 'text/plain', 'child.txt', '/tmp/child.txt', 1, 'h', ?)").run(rowId, stamp);
 } else {
   db.prepare("UPDATE pipelines SET description = ?, updated_at = ? WHERE id = ?").run("written by the other process", stamp, rowId);
 }
@@ -1400,6 +1406,40 @@ test("multi-process: updateRun and updatePipeline wait for a writer lock and mer
   assert.equal(updated.description, "written by the other process");
   assert.equal(updated.updatedAt, "2099-01-01T00:00:00.001Z", "updatedAt moves strictly past the newest stamp in the table");
   assert.deepEqual(updated.steps, [{ id: "out", type: "output" }]);
+});
+
+test("multi-process: addPipeline, addRun and addArtifact stamp strictly after rows another process commits first", (t) => {
+  const { store, dir, dbPath } = tempStore(t);
+  const future = new Date(Date.now() + 60_000).toISOString();
+
+  // Pipelines (builtin rows tie-break by rowid ASC, so only a strictly newer stamp keeps the
+  // later add first): the other process holds the write lock and commits a far-future stamp.
+  const childPipe = "pip_child_" + Date.now();
+  startLockHolder(t, dir, dbPath, { mode: "addPipeline", rowId: childPipe, stamp: "2099-01-01T00:00:00.000Z" });
+  const parentPipe = store.addPipeline({ name: "Parent", builtin: true });
+  assert.equal(parentPipe.updatedAt, "2099-01-01T00:00:00.001Z", "stamped after the row that committed while we waited");
+  let pipes = store.listPipelines();
+  assert.equal(pipes[0].id, parentPipe.id, "the later add lists first");
+  assert.equal(pipes[1].id, childPipe);
+  assert.equal(store.getPipeline(childPipe).name, "From child");
+
+  // Runs: the other process commits a plausible future stamp; the later add must land after it.
+  const childRun = "run_child_" + Date.now();
+  startLockHolder(t, dir, dbPath, { mode: "addRun", rowId: childRun, stamp: future });
+  const parentRun = store.addRun({ pipelineId: "pip_parent", pipelineName: "Parent", status: "queued" });
+  assert.equal(parentRun.createdAt, new Date(Date.parse(future) + 1).toISOString());
+  let runs = store.listRuns({ limit: 1 });
+  assert.equal(runs[0].id, parentRun.id, "listRuns newest-first puts the later add first");
+  assert.equal(store.getRun(childRun).status, "queued");
+
+  // Artifacts: the other process commits a future stamp; the later add sorts after it (oldest first).
+  const childArt = "art_child_" + Date.now();
+  startLockHolder(t, dir, dbPath, { mode: "addArtifact", rowId: childArt, stamp: future });
+  const parentArt = store.addArtifact({ runId: "run_shared", stepId: "s", kind: "text", mime: "text/plain", name: "parent.txt", path: "/tmp/parent.txt", bytes: 1, sha256: "h" });
+  assert.equal(parentArt.createdAt, new Date(Date.parse(future) + 1).toISOString());
+  const arts = store.listArtifactsByRun("run_shared");
+  assert.deepEqual(arts.map((a) => a.id), [childArt, parentArt.id], "listArtifactsByRun oldest-first keeps the later add last");
+  assert.equal(store._db.isTransaction, false);
 });
 
 // ---------------------------------------------------------------------------

@@ -351,18 +351,22 @@ function createStore({ dbPath = ":memory:" } = {}) {
     },
     addPipeline({ id, name, description = "", inputs = [], steps = [], builtin = false } = {}) {
       const pid = id || newId("pip_");
-      const ts = writeTransaction(() => nextStamp("pipelines", "updated_at"));
-      db.prepare("INSERT INTO pipelines (id, name, description, builtin, inputs, steps, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
-        pid,
-        String(name || "Untitled pipeline"),
-        String(description || ""),
-        builtin ? 1 : 0,
-        toJson(Array.isArray(inputs) ? inputs : []),
-        toJson(Array.isArray(steps) ? steps : []),
-        ts,
-        ts
-      );
-      return store.getPipeline(pid);
+      // Stamping and inserting in the same immediate transaction means a concurrent add in
+      // another process cannot commit a newer stamp between our read and our insert.
+      return writeTransaction(() => {
+        const ts = nextStamp("pipelines", "updated_at");
+        db.prepare("INSERT INTO pipelines (id, name, description, builtin, inputs, steps, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+          pid,
+          String(name || "Untitled pipeline"),
+          String(description || ""),
+          builtin ? 1 : 0,
+          toJson(Array.isArray(inputs) ? inputs : []),
+          toJson(Array.isArray(steps) ? steps : []),
+          ts,
+          ts
+        );
+        return store.getPipeline(pid);
+      });
     },
     updatePipeline(id, patch = {}) {
       return writeTransaction(() => {
@@ -444,24 +448,29 @@ function createStore({ dbPath = ":memory:" } = {}) {
     // ---------- runs ----------
     addRun(run = {}) {
       const id = run.id || newId("run_");
-      const createdAt = run.createdAt ? String(run.createdAt) : writeTransaction(() => nextStamp("runs", "created_at", { plausibleOnly: true }));
-      db.prepare(
-        "INSERT INTO runs (id, pipeline_id, pipeline_name, status, inputs, steps, output, error, created_at, started_at, ended_at, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-      ).run(
-        id,
-        String(run.pipelineId || ""),
-        String(run.pipelineName || ""),
-        String(run.status || "queued"),
-        toJson(isRecord(run.inputs) ? run.inputs : {}),
-        toJson(Array.isArray(run.steps) ? run.steps : []),
-        run.output === undefined || run.output === null ? null : toJson(run.output),
-        run.error === undefined || run.error === null ? null : String(run.error),
-        run.createdAt ? String(run.createdAt) : createdAt,
-        optTimestamp(run.startedAt),
-        optTimestamp(run.endedAt),
-        optNumber(run.durationMs)
-      );
-      return store.getRun(id);
+      const explicitCreatedAt = run.createdAt ? String(run.createdAt) : null;
+      // Stamp allocation and insert share one immediate transaction so concurrent adds in other
+      // processes are stamped strictly after rows that commit before them.
+      return writeTransaction(() => {
+        const createdAt = explicitCreatedAt ?? nextStamp("runs", "created_at", { plausibleOnly: true });
+        db.prepare(
+          "INSERT INTO runs (id, pipeline_id, pipeline_name, status, inputs, steps, output, error, created_at, started_at, ended_at, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        ).run(
+          id,
+          String(run.pipelineId || ""),
+          String(run.pipelineName || ""),
+          String(run.status || "queued"),
+          toJson(isRecord(run.inputs) ? run.inputs : {}),
+          toJson(Array.isArray(run.steps) ? run.steps : []),
+          run.output === undefined || run.output === null ? null : toJson(run.output),
+          run.error === undefined || run.error === null ? null : String(run.error),
+          createdAt,
+          optTimestamp(run.startedAt),
+          optTimestamp(run.endedAt),
+          optNumber(run.durationMs)
+        );
+        return store.getRun(id);
+      });
     },
     updateRun(id, patch = {}) {
       return writeTransaction(() => {
@@ -522,25 +531,28 @@ function createStore({ dbPath = ":memory:" } = {}) {
     // ---------- artifacts ----------
     addArtifact(meta = {}) {
       const id = meta.id || newId("art_");
-      const createdAt = meta.createdAt ? String(meta.createdAt) : writeTransaction(() => nextStamp("artifacts", "created_at", { plausibleOnly: true }));
-      db.prepare(
-        "INSERT INTO artifacts (id, run_id, step_id, kind, mime, name, path, bytes, sha256, width, height, duration_sec, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-      ).run(
-        id,
-        meta.runId === undefined || meta.runId === null ? null : String(meta.runId),
-        meta.stepId === undefined || meta.stepId === null ? null : String(meta.stepId),
-        String(meta.kind || "file"),
-        String(meta.mime || "application/octet-stream"),
-        String(meta.name || ""),
-        String(meta.path || ""),
-        optNumber(meta.bytes) ?? 0,
-        String(meta.sha256 || ""),
-        optNumber(meta.width),
-        optNumber(meta.height),
-        optNumber(meta.durationSec),
-        meta.createdAt ? String(meta.createdAt) : createdAt
-      );
-      return store.getArtifact(id);
+      const explicitCreatedAt = meta.createdAt ? String(meta.createdAt) : null;
+      return writeTransaction(() => {
+        const createdAt = explicitCreatedAt ?? nextStamp("artifacts", "created_at", { plausibleOnly: true });
+        db.prepare(
+          "INSERT INTO artifacts (id, run_id, step_id, kind, mime, name, path, bytes, sha256, width, height, duration_sec, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        ).run(
+          id,
+          meta.runId === undefined || meta.runId === null ? null : String(meta.runId),
+          meta.stepId === undefined || meta.stepId === null ? null : String(meta.stepId),
+          String(meta.kind || "file"),
+          String(meta.mime || "application/octet-stream"),
+          String(meta.name || ""),
+          String(meta.path || ""),
+          optNumber(meta.bytes) ?? 0,
+          String(meta.sha256 || ""),
+          optNumber(meta.width),
+          optNumber(meta.height),
+          optNumber(meta.durationSec),
+          createdAt
+        );
+        return store.getArtifact(id);
+      });
     },
     getArtifact(id) {
       return mapArtifact(db.prepare("SELECT * FROM artifacts WHERE id = ?").get(String(id)));
