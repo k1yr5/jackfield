@@ -8,7 +8,7 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (code at `b92d506`, twenty-ninth review pass; deltas re-checked since `aff6e04`: `47be0c4`/`e01aaa6`/`a0a8636`/`5180c4f`/`b92d506` in this pass, `06b7f5d`/`be70848`/`aff6e04`/`85197a1`/`8c90a4d` in the twenty-eighth, `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd`/`4fbadc7`/`9ff7593` in the twenty-seventh, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (code at `8792677`, thirtieth review pass; deltas re-checked since `5a76e29`: `b368bc6`/`bc33a33`/`7af1297` late from the previous pass, then `744334e`/`1db1908`/`a2d457e`/`80f3d3a`/`3c16e33`/`3690546`/`8792677` in this pass; before that `47be0c4`/`e01aaa6`/`a0a8636`/`5180c4f`/`b92d506` in the twenty-ninth, `06b7f5d`/`be70848`/`aff6e04`/`85197a1`/`8c90a4d` in the twenty-eighth, `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd`/`4fbadc7`/`9ff7593` in the twenty-seventh, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -37,7 +37,9 @@ canonical audio/image sets it serves and falls back to `audio/wav` or `image/png
 residual: still no checksum/signature verification — TOFU on `raw.githubusercontent.com` — and
 BusyBox wget has no `--https-only`) and **`SR-010`** (`src/ui/app.js` landed in `dcdc392` and
 was reviewed in the ninth pass: no HTML-string sinks, every dynamic value inserted as text, no
-token in web storage, artifact ids percent-encoded; details in §4.4).
+token in web storage, artifact ids percent-encoded; details in §4.4), and **`SR-021`** (`src/runner.js`
+caps rendered llm/stt/tts/image prompts and negative prompts at 100,000 characters before any
+adapter call, `a2d457e`).
 
 **No open finding.** `SR-002` was fixed in `77c4c18`: `src/engines/http.js` now reads every
 response body through `readCapped()` — a declared `Content-Length` over the cap is rejected before
@@ -48,8 +50,14 @@ bytes, not UTF-16 code units. `SR-013` is now closed end to end: besides the ada
 the canonical audio/image sets the server serves (aliases such as `audio/x-wav` → `audio/wav`,
 `image/jpg` → `image/jpeg`) and substitutes the kind's default for anything else before
 `saveBuffer` and `extForMime` see it; `saveBuffer` itself still stores what it is given
-(defense in depth only, covered by the serving allow-list). Details and line references are in
-the review notes (`security-findings.md`).
+(defense in depth only, covered by the serving allow-list). `SR-021` is fixed in `a2d457e`:
+`src/runner.js` applies `capText(render(...), MAX_TEXT)` to the LLM `system`/`prompt`, the STT
+audio reference, the TTS text and the image prompt/negative prompt before calling an adapter
+(`:934-935, 948, 978, 1005-1007`), matching the template and output steps (`:1055, 1059`). A large
+template of repeated references can therefore no longer send a multi-megabyte request body to an
+engine; the expanded string is still materialised transiently before truncation, which is a
+token-holder-only memory cost. Details and line references are in the review notes
+(`security-findings.md`).
 
 Re-checked at `cfb4c8f` (after `bf43a56`, `b9352bc`, `d82a55b`, `b867f9b`, `cfb4c8f`):
 `SR-002` is unchanged (`res.text()` at `src/engines/http.js:77`, error-body `res.text()` at
@@ -654,6 +662,51 @@ are anchored with closed literal alternatives and bounded runs (`[^:\n]{0,50}`,
 surface. `6b06fdc` only adds CI checks (image file bytes `cmp`, healthcheck probe branches with
 the logged token passed via `-e` inside the job, no new triggers, permissions or untrusted
 interpolation). No open finding; `SR-019`–`SR-021` remain informational and out of scope.
+
+Re-checked at `8792677` (thirtieth pass; commits `5a76e29`..`8792677`, including the late
+`b368bc6`/`bc33a33`/`7af1297` from the previous pass): **no open finding.**
+- `a2d457e` `src/runner.js` (+ `jackfield.js`, `tests/runner.test.js`): rendered engine inputs are
+  capped with `capText(render(...), MAX_TEXT)` before any adapter call — LLM `system` and `prompt`
+  (`:934-935`), STT audio reference (`:948`), TTS text (`:978`), image prompt and negative prompt
+  (`:1005-1007`) — the same 100,000-character limit already used for template/output steps.
+  `capText` never splits a surrogate pair. This closes `SR-021` (the response text caps remain as
+  before). The expanded string is still built transiently before truncation; only a token holder
+  or local process can author such a pipeline, so no finding.
+- `8792677` `src/engines/ollama.js` (+ `jackfield.js`, `tests/engines-llm.test.js`): three new
+  literal suffix tuples (`v1/completions`, `v1/embeddings`, `v1/responses`) are added to the
+  existing seven in the linear segment walk in `stripEndpointSuffix()` (`:39-76`). Only whole trailing path
+  segments are dropped, `/v1/<endpoint>` pairs only directly after `/v1`, so lookalike prefixes
+  such as `/llama/completions` stay intact; `scheme://authority` is untouched and the `^https?://`
+  check plus credential rejection in `apiBase()` (`:94-121`) are unchanged. Registry URL cap
+  (300 chars) still applies; no new target, header or body.
+- `b368bc6` `src/engines/ollama.js` (`:126-147`), `src/engines/openai.js` (`:89-108`) and
+  `80f3d3a` `src/engines/audio.js` (`:460-485`) (+ bundles, tests): `errorDetail()` also accepts
+  FastAPI-style validation lists (`detail:[{msg}]`). Only string `.message`/`.msg`/`.detail`
+  members are read (no coercion of arrays/objects), joined in order with `"; "`, and the loop
+  returns `slice(0, 400)` as soon as the accumulator reaches 400 characters. Work is linear in
+  the 16 MB-capped error body; the result goes through the existing `snippet()` (≤ 200 chars in LLM
+  and transcribe errors, ≤ 120 chars in audio rejection previews) and the normal ≤ 400-character
+  step-error text path, rendered as text by the UI. No new request or surface.
+- `3c16e33` `src/ui/app.css` (+ bundles): static `.type-badge` shares the `.type-tag` pill rule
+  with fallback colours only; no `url()`, data-driven selector or script change. `744334e`
+  `.github/workflows/ci.yml`: fixed regex matches the full one-time token notice line; no new
+  trigger, permission, secret or untrusted interpolation. `1db1908` tests only (`tests/server.test.js`
+  pins the 15 s SSE heartbeat and stream reuse after idle); `3690546` screenshots only;
+  `bc33a33`/`7af1297` documentation notes.
+
+Re-verified unchanged on the tree: token gate `src/server.js:901-951` (hashed `timingSafeEqual`,
+GET/HEAD-only `?token=`, same-path 303, `HttpOnly; SameSite=Strict` HMAC cookie), Host guard,
+artifact allow-list + `ARTIFACT_CSP` (`:37`) + `nosniff` + `Cross-Origin-Resource-Policy:
+same-origin`, upload cap, `JSON_LIMIT = 512 * 1024` (`:22`), `MAX_SSE_CLIENTS = 24` (`:19`),
+`MAX_RUNS_KEPT = 300` (`:26`), `maxConnections = 256` (`:977`); `src/engines/http.js:58` is the
+only engine `fetch(` call (`redirect: "error"`, `MAX_TIMEOUT_MS` clamp `:46, 55`, streaming
+`readCapped` `:82`); discovery in `src/engines/registry.js:230-238` is still the fixed 8-entry
+`127.0.0.1` list; sink scan over `src/*.js`, `src/engines/*.js`, `src/ui/app.js` returns only
+`cli.js:9` (`spawn` require for `--open`, fixed argument vector, no shell), `app.js:325`
+(same-origin `fetch` wrapper) and the `audio.js:77` comment. `node scripts/build.mjs --check`:
+OK (17 modules, bundles in sync). Full `node --test tests`: 584 tests, 581 pass, 0 fail, 3
+skipped (POSIX-only on Windows), 0 todo. `docs/SECURITY.md` and root `SECURITY.md` re-read:
+unchanged and accurate. `SR-020` remains informational for 0.1.x; `SR-021` is fixed.
 
 ## 1. What jackfield is (and is not)
 
