@@ -167,6 +167,8 @@ An engine is one HTTP endpoint you have already started. jackfield stores its ki
 | `a1111` | `image` | `http://127.0.0.1:7860` | Start AUTOMATIC1111 or Forge with `--api`. |
 | `demo` | all four | — | Built-in simulated engine. Used in `--demo` mode; URL is empty. |
 
+One thing that surprises people: the model-list check for `stt` and `tts` falls back to a default model name instead of failing, so an STT or TTS engine with a wrong URL still shows as online. If a speech step fails with a connection error, check the engine's URL and port first. [ENGINES.md](ENGINES.md) explains the exact behaviour.
+
 ### Discover what is running
 
 Discovery probes these addresses on `127.0.0.1` in parallel, each with a 700 ms timeout, and reports the ones whose model list succeeds:
@@ -294,7 +296,9 @@ Rules:
 
 - An unknown path or a value that is not a string renders as an empty string. `text` defaults to `""`.
 - Rendering is single-pass: text inserted from an input or step is never scanned again for `{{...}}`.
-- `{{prev}}` and `{{steps.<id>}}` are objects, not strings. Inside prose, use `.text` or `.artifact`; a bare object renders as empty. Use the bare form only as the whole `value` of an `output` step when you want a media result, for example `"value": "{{steps.voice}}"`.
+- `{{prev}}` and `{{steps.<id>}}` are shorthand for that step's text (the same as `{{prev.text}}` and `{{steps.<id>.text}}`). After an `image` step there is no text, so a later step that needs words should read an earlier step's `.text` explicitly.
+- `{{prev.artifact}}` and `{{steps.<id>.artifact}}` give the artifact id produced by a `tts` or `image` step.
+- In an `output` step, a `value` that is nothing but one reference to a step with an artifact — `{{prev}}`, `{{prev.artifact}}`, `{{steps.<id>}}` or `{{steps.<id>.artifact}}` — delivers that audio or image as the run output. Any other `value`, including one with words around the reference, becomes a text output.
 - `steps.<id>` only sees steps that have already completed.
 
 Examples:
@@ -497,7 +501,7 @@ A run object looks like this:
 
 Step outputs by type:
 
-- `template`, `llm`, `stt`: `{kind: "text", text}` (`llm` and `stt` also record the model used in the step record).
+- `template`: `{text}`. `llm` and `stt`: `{text, model}`; the model used is also stored on the step record as `step.model`.
 - `tts`: `{kind: "audio", artifactId, mime, name, text}` where `text` is the spoken text, truncated to 2000 characters for display.
 - `image`: `{kind: "image", artifactId, mime, name, width, height, seed}`.
 - `output`: either text or a media reference, as described above.
