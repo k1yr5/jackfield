@@ -48,6 +48,10 @@
 // bundle on 18160 probed with three scratch scripts plus a cap-body check (352 checks: 215 main + 84
 // runs/artifact/SSE + 49 token/CLI/restart + 4 cap bodies); one probe-side miss (expected >= 10 kept
 // runs, fresh data dir had 7), zero product divergences, F-01..F-16 remain fixed, suite 36/36 green.
+// Shift 2026-12-28 20:40Z (fresh clone @ 905e750, build --check OK, npm test 559 / 556 pass / 0 fail /
+// 3 skipped outside this file): real bundle on 18160 probed with three scratch scripts (215 checks: 104
+// main + 68 runs/SSE/Host + 43 CLI/token/restart); zero divergences, F-01..F-16 remain fixed, no new
+// regression tests needed (suite unchanged and green).
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
