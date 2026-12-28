@@ -1518,6 +1518,48 @@ test("updates: a joined caller-managed transaction commits or rolls back as a wh
   assert.equal(store._db.isTransaction, false);
 });
 
+test("pipelines: seedIfEmpty joins a caller-managed transaction and never nests one", (t) => {
+  const { store } = tempStore(t);
+  const starters = [
+    { name: "First starter", inputs: [{ id: "q", type: "text" }], steps: [{ id: "s1", type: "output" }] },
+    { name: "Second starter", steps: [] },
+  ];
+
+  // Inside a caller transaction the seed joins it: a rollback leaves the table empty...
+  store._db.exec("BEGIN IMMEDIATE");
+  assert.equal(store.seedIfEmpty(starters), 2);
+  assert.equal(store._db.isTransaction, true);
+  assert.deepEqual(store.listPipelines().map((p) => p.name), ["First starter", "Second starter"]);
+  store._db.exec("ROLLBACK");
+  assert.deepEqual(store.listPipelines(), []);
+  assert.equal(store._db.isTransaction, false);
+
+  // ...and because the rollback emptied the table, the next seed still populates it.
+  store._db.exec("BEGIN IMMEDIATE");
+  assert.equal(store.seedIfEmpty(starters), 2);
+  store._db.exec("COMMIT");
+  assert.equal(store._db.isTransaction, false);
+  const seeded = store.listPipelines();
+  assert.deepEqual(seeded.map((p) => p.name), ["First starter", "Second starter"]);
+  assert.ok(seeded.every((p) => p.builtin === true));
+  assert.deepEqual(seeded[0].inputs, [{ id: "q", type: "text" }]);
+  assert.deepEqual(seeded[0].steps, [{ id: "s1", type: "output" }]);
+
+  // Inside a transaction on a non-empty table it reports 0 and adds nothing.
+  store._db.exec("BEGIN IMMEDIATE");
+  assert.equal(store.seedIfEmpty([{ name: "Late starter", steps: [] }]), 0);
+  store._db.exec("COMMIT");
+  assert.deepEqual(store.listPipelines().map((p) => p.id), seeded.map((p) => p.id));
+
+  // A bad starter inside a caller transaction throws without closing the caller's transaction.
+  store._db.exec("BEGIN IMMEDIATE");
+  assert.throws(() => store.updatePipeline(seeded[0].id, { steps: [{ id: "x", value: 1n }] }), TypeError);
+  assert.equal(store._db.isTransaction, true);
+  store._db.exec("ROLLBACK");
+  assert.deepEqual(store.getPipeline(seeded[0].id).steps, [{ id: "s1", type: "output" }]);
+  assert.equal(store._db.isTransaction, false);
+});
+
 test("ordering: adds advance past the newest stamp so same-millisecond writes stay newest-first", (t) => {
   const { store } = tempStore(t);
 
