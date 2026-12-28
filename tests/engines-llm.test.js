@@ -2149,3 +2149,51 @@ test("both adapters accept numeric-string options and padded engine.urls, sendin
     }
   );
 });
+
+test("openai.chat reports a content-filtered reply with no text as a clear error", async () => {
+  await withServer(
+    (req, res, record) => {
+      const prompt = record.json.messages[record.json.messages.length - 1].content;
+      const reply = (message, finish_reason) =>
+        sendJson(res, 200, { model: "m", choices: [{ index: 0, message: { role: "assistant", ...message }, finish_reason }] });
+      if (prompt === "filtered-null") return reply({ content: null }, "content_filter");
+      if (prompt === "filtered-empty") return reply({ content: "" }, "content_filter");
+      if (prompt === "filtered-empty-array") return reply({ content: [] }, "content_filter");
+      if (prompt === "filtered-spelling") return reply({ content: null }, "  Content_Filter ");
+      if (prompt === "filtered-with-refusal") return reply({ content: null, refusal: "No can do." }, "content_filter");
+      if (prompt === "filtered-with-text") return reply({ content: "Partial answer." }, "content_filter");
+      if (prompt === "filtered-with-text-part") return reply({ content: [{ type: "text", text: "Part answer." }] }, "content_filter");
+      if (prompt === "stop-empty") return reply({ content: "" }, "stop");
+      if (prompt === "stop-null") return reply({ content: null }, "stop");
+      return reply({ content: "fine" }, "stop");
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      const chat = (prompt) => openai.chat({ engine, model: "m", prompt });
+      const filtered = /^Error: OpenAI-compatible engine blocked the reply with its content filter \(finish_reason "content_filter"\) and returned no text\.$/;
+
+      await assert.rejects(chat("filtered-null"), filtered);
+      await assert.rejects(chat("filtered-empty"), filtered);
+      await assert.rejects(chat("filtered-empty-array"), filtered);
+      // finish_reason is matched trimmed and case-insensitively.
+      await assert.rejects(chat("filtered-spelling"), filtered);
+
+      // The engine's own refusal reason is more specific than the filter and wins.
+      await assert.rejects(chat("filtered-with-refusal"), /refused to answer: No can do\.$/);
+
+      // Any real text answer still comes through, even when the filter fired.
+      assert.deepEqual(await chat("filtered-with-text"), { text: "Partial answer.", model: "m" });
+      assert.deepEqual(await chat("filtered-with-text-part"), { text: "Part answer.", model: "m" });
+
+      // An empty answer with any other finish_reason keeps its existing behaviour.
+      assert.deepEqual(await chat("stop-empty"), { text: "", model: "m" });
+      await assert.rejects(chat("stop-null"), /replied without text content \(missing "choices\[0\]\.message\.content"\)/);
+
+      assert.equal(requests.length, 9);
+      for (const record of requests) {
+        assert.equal(record.url, "/v1/chat/completions");
+        assertNoAuthHeaders(record);
+      }
+    }
+  );
+});

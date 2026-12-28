@@ -297,8 +297,17 @@ async function chat(input) {
   // reported with the engine's reason. A reply that does carry text is returned even if a
   // refusal field is also present.
   const refusal = text === null || text === "" ? refusalFromMessage(message) : "";
-  if (text === null || (text === "" && refusal)) {
+  // Some OpenAI-compatible servers (Azure OpenAI and gateways in front of it) answer from the
+  // safety filter with finish_reason "content_filter" and no text at all: content null or "".
+  // Report the filter as the reason instead of the generic missing-content error or an empty
+  // answer. A reply that still carries text is returned as usual.
+  const filtered =
+    (text === null || text === "") &&
+    typeof first.finish_reason === "string" &&
+    first.finish_reason.trim().toLowerCase() === "content_filter";
+  if (text === null || (text === "" && (refusal || filtered))) {
     if (refusal) throw new Error(`${LABEL} refused to answer: ${snippet(refusal, 200)}`);
+    if (filtered) throw new Error(`${LABEL} blocked the reply with its content filter (finish_reason "content_filter") and returned no text.`);
     throw new Error(`${LABEL} at ${safeUrl(base)} replied without text content (missing "choices[0].message.content").`);
   }
   const replyModel = typeof json.model === "string" && json.model.trim() ? json.model.trim() : modelName;
