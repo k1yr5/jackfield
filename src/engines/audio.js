@@ -10,6 +10,10 @@ const { joinUrl, snippet, fetchJson, fetchBuffer } = require("./http.js");
 
 const DEFAULT_TIMEOUT_MS = 60000;
 const LIST_TIMEOUT_MS = 4000;
+// Largest delay AbortSignal.timeout handles as a plain 32-bit signed timer (about 24.8 days).
+// Bigger values either overflow to a 1 ms timer (2^31..2^32-1 ms) or make AbortSignal.timeout
+// throw a RangeError, which http.js would misreport as an unreachable engine, so clamp there.
+const MAX_TIMEOUT_MS = 2147483647;
 
 // ---------------------------------------------------------------------------
 // Small utilities
@@ -25,7 +29,8 @@ function timeoutFor(value, fallback, engine) {
     else if (typeof raw === "string" && raw.trim() !== "") n = Number(raw.trim());
     // Floor at 1 ms: a positive sub-millisecond value (0.5) must not round down to 0,
     // because http.js treats 0 as "unset" and would silently wait the 60 s default.
-    if (Number.isFinite(n) && n > 0) return Math.max(1, Math.floor(n));
+    // Huge values are clamped to MAX_TIMEOUT_MS instead of breaking the timer in http.js.
+    if (Number.isFinite(n) && n > 0) return Math.min(MAX_TIMEOUT_MS, Math.max(1, Math.floor(n)));
   }
   return fallback;
 }
@@ -495,6 +500,7 @@ async function listModels(engine, capability, options = {}) {
 module.exports = {
   DEFAULT_TIMEOUT_MS,
   LIST_TIMEOUT_MS,
+  MAX_TIMEOUT_MS,
   buildMultipart,
   transcribe,
   speak,

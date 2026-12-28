@@ -11,6 +11,7 @@ const {
   listModels,
   DEFAULT_TIMEOUT_MS,
   LIST_TIMEOUT_MS,
+  MAX_TIMEOUT_MS,
 } = require("../src/engines/audio.js");
 
 // ---------------------------------------------------------------------------
@@ -311,6 +312,7 @@ test("buildMultipart: filenames are reduced to their base name before they reach
 test("constants: default timeouts follow the spec", () => {
   assert.equal(DEFAULT_TIMEOUT_MS, 60000);
   assert.equal(LIST_TIMEOUT_MS, 4000);
+  assert.equal(MAX_TIMEOUT_MS, 2147483647);
 });
 
 // ---------------------------------------------------------------------------
@@ -1843,6 +1845,58 @@ test("speak: text error bodies with a missing, generic or unknown Content-Type a
       contentType = "application/octet-stream";
       body = Buffer.from([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
       assert.equal((await speak({ engine, model: "tts-1", text: "hi" })).mime, "audio/wav");
+    }
+  );
+});
+
+test("transcribe/speak/listModels clamp very large timeouts to a safe maximum instead of failing as unreachable", async () => {
+  await withServer(
+    (req, res) => {
+      if (req.url === "/v1/models") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "listed-a" }] }));
+      } else if (req.url === "/v1/audio/speech") {
+        res.writeHead(200, { "Content-Type": "audio/wav" });
+        res.end(SAMPLE_WAV);
+      } else {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ text: "clamped ok" }));
+      }
+    },
+    async (origin, requests) => {
+      // AbortSignal.timeout rejects delays above 2^32-1 ms (http.js would report that as
+      // "Could not reach ...") and turns 2^31..2^32-1 ms into a 1 ms timer, so huge values are
+      // clamped to the largest delay that still works as intended (2^31-1 ms) instead of
+      // failing as unreachable or timing out immediately.
+      const engine = { url: origin, config: {} };
+      const file = { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" };
+      for (const huge of [2147483647, 2147483648, 4294967296, 1e15, 1e300, "9007199254740991"]) {
+        assert.deepEqual(
+          await transcribe({ engine, model: "whisper-1", file, timeoutMs: huge }),
+          { text: "clamped ok", model: "whisper-1" },
+          "transcribe " + huge
+        );
+        const spoken = await speak({ engine, model: "tts-1", text: "hi", timeoutMs: huge });
+        assert.equal(spoken.mime, "audio/wav", "speak " + huge);
+        assert.equal(spoken.audio.equals(SAMPLE_WAV), true, "speak audio " + huge);
+        assert.deepEqual(await listModels(engine, "stt", { timeoutMs: huge }), { models: [{ id: "listed-a" }] }, "listModels " + huge);
+      }
+      // The same guard applies when the huge value comes from engine.config.timeoutMs.
+      for (const huge of [1e15, 4294967296, "9007199254740991"]) {
+        const configured = { url: origin, config: { timeoutMs: huge } };
+        assert.equal((await transcribe({ engine: configured, model: "whisper-1", file })).text, "clamped ok", "transcribe config " + huge);
+        assert.equal((await speak({ engine: configured, model: "tts-1", text: "hi" })).mime, "audio/wav", "speak config " + huge);
+        assert.deepEqual(await listModels(configured, "tts"), { models: [{ id: "listed-a" }] }, "listModels config " + huge);
+      }
+      // Non-finite numbers are still treated as unset and fall through to the adapter default,
+      // never as a 1 ms timer.
+      for (const junk of [Infinity, -Infinity, NaN]) {
+        assert.equal((await transcribe({ engine, model: "whisper-1", file, timeoutMs: junk })).text, "clamped ok");
+        assert.equal((await speak({ engine, model: "tts-1", text: "hi", timeoutMs: junk })).mime, "audio/wav");
+        assert.deepEqual(await listModels(engine, "stt", { timeoutMs: junk }), { models: [{ id: "listed-a" }] });
+      }
+      assert.equal(requests.length, 36);
+      assert.equal(MAX_TIMEOUT_MS, 2147483647);
     }
   );
 });
