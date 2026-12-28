@@ -18,6 +18,12 @@
 // and rebuilt the bundle, so the F-04 test is live again (checked against the rebuilt bundle).
 // F-06 (input `default` on runs), F-07 (discover 405 + Allow) and F-08 (inputPreview artifact
 // name) are fixed in src/server.js and their regression tests are live again.
+// Shift 2026-12-28 15:05Z (fresh clone @ a0713b2, build --check OK, npm test 473 tests / 470 pass /
+// 0 fail / 3 skipped outside this file): real bundle on 18160 probed end to end with four scratch
+// scripts (225 checks: 80 main + 55 runs/uploads + 43 SSE/hardening/Host + 47 CLI/token/restart);
+// no high/med divergence. New low finding F-15: demo discover reply omits `added` (docs say
+// {found, probed, added}); its regression test below is skipped until src/server.js reports it.
+// Note: in demo mode discover adds `demo: true` + `notice` (documented in docs/USAGE.md, intentional).
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -393,6 +399,27 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
     assert.ok(Array.isArray(disc.json.found));
     assert.ok(typeof disc.json.probed === "number" && disc.json.probed > 0);
     assert.ok(Date.now() - t0 < 4000, "discover should answer quickly");
+  });
+
+  // Regression (F-15, open, low): docs/USAGE.md documents the discover reply as
+  // `{found, probed, added}` plus `demo: true` and a notice in demo mode, and live mode always
+  // includes `added` (0 when nothing was registered). The demo branch in src/server.js returns
+  // only `{found, probed, demo, notice}`, so clients reading `added` get undefined in demo mode.
+  // Skipped because it is red on main; remove `skip` once the demo branch reports `added: 0`.
+  await t.test("engines: demo discover reports added: 0 like live mode (F-15)", { skip: "F-15 open: demo discover omits `added` (src/server.js demo branch)" }, async () => {
+    const srv = await startBundle();
+    try {
+      for (const body of [{ add: true }, { add: false }]) {
+        const disc = await request(srv.port, "POST", "/api/engines/discover", { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        assert.equal(disc.status, 200);
+        assert.equal(disc.json.demo, true);
+        assert.equal(disc.json.added, 0);
+        assert.deepEqual(disc.json.found, []);
+        assert.ok(disc.json.probed > 0);
+      }
+    } finally {
+      await srv.stop();
+    }
   });
 
   await t.test("uploads: wav/png/svg accepted with sha256, html 415, empty 400", async () => {
