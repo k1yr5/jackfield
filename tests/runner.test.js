@@ -1802,3 +1802,127 @@ test("engine-returned mime types are folded onto canonical media types per artif
     assert.equal(run.output.mime, mime, k);
   }
 });
+
+test("model resolution treats auto (any case) as unset for step.model and engine.config.defaultModel", async () => {
+  const adapter = makeAdapter({ chat: (args) => ({ text: "ok", model: args.model }) });
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: " AUTO " } })],
+    pipelines: [pipeline("pip_auto_step", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi", model: " Auto " }])],
+  });
+  const registry = createFakeRegistry({ adapters: { ollama: adapter }, models: { ollama: ["listed-first"] } });
+  const runner = createRunner({ store, artifacts: createFakeArtifacts(), registry, demo: false, emit: () => {} });
+
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_auto_step", inputs: {} }).id);
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.equal(run.steps[0].model, "listed-first");
+  assert.equal(adapter.calls[0].model, "listed-first");
+});
+
+test("image steps fail on an empty prompt and prefer step.workflowJson over engine config", async () => {
+  const adapter = makeAdapter({
+    generate: (args) => ({ image: Buffer.from("<svg/>"), mime: "image/svg+xml", width: args.width, height: args.height, seed: args.seed }),
+  });
+  const store = createFakeStore({
+    engines: [engine("eng_img", "a1111", { config: { defaultModel: "sd", workflowJson: '{"engine":true}' } })],
+    pipelines: [
+      pipeline("pip_empty", [{ id: "poster", type: "image", title: "Paint", prompt: "{{inputs.missing}}", width: 640, height: 480 }]),
+      pipeline("pip_step_wf", [{ id: "poster", type: "image", title: "Paint", prompt: "a bench", workflowJson: '{"step":true}' }]),
+      pipeline("pip_engine_wf", [{ id: "poster", type: "image", title: "Paint", prompt: "a bench" }]),
+    ],
+  });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { a1111: adapter } }),
+    demo: false,
+    emit: () => {},
+  });
+
+  const empty = await waitFor(store, runner.startRun({ pipelineId: "pip_empty", inputs: {} }).id);
+  assert.equal(empty.status, "failed");
+  assert.equal(empty.steps[0].status, "failed");
+  assert.equal(empty.steps[0].error, "Nothing to draw.");
+  assert.equal(empty.error, "Nothing to draw.");
+  assert.equal(adapter.calls.length, 0, "the image engine must not be called without a prompt");
+
+  const stepWf = await waitFor(store, runner.startRun({ pipelineId: "pip_step_wf", inputs: {} }).id);
+  assert.equal(stepWf.status, "succeeded", stepWf.error || "");
+  assert.equal(adapter.calls[0].workflowJson, '{"step":true}');
+  assert.equal(adapter.calls[0].width, 768);
+  assert.equal(adapter.calls[0].height, 512);
+  assert.equal(adapter.calls[0].steps, 20);
+
+  const engineWf = await waitFor(store, runner.startRun({ pipelineId: "pip_engine_wf", inputs: {} }).id);
+  assert.equal(engineWf.status, "succeeded", engineWf.error || "");
+  assert.equal(adapter.calls[1].workflowJson, '{"engine":true}');
+});
+
+test("stt fails clearly for a missing or non-audio artifact without calling the engine", async () => {
+  const adapter = makeAdapter({ transcribe: () => ({ text: "should not run", model: "whisper-1" }) });
+  const artifacts = createFakeArtifacts({
+    art_pic: { buffer: Buffer.from("<svg/>"), mime: "image/svg+xml", name: "pic.svg" },
+    art_txt: { buffer: Buffer.from("hello"), mime: "text/plain", name: "note.txt" },
+  });
+  const store = createFakeStore({
+    engines: [engine("eng_stt", "stt", { config: { defaultModel: "whisper-1" } })],
+    pipelines: [
+      pipeline("pip_missing", [
+        { id: "hear", type: "stt", title: "Hear", audio: "art_does_not_exist" },
+        { id: "after", type: "template", title: "After", template: "never" },
+      ]),
+      pipeline("pip_pic", [{ id: "hear", type: "stt", title: "Hear", audio: "art_pic" }]),
+      pipeline("pip_txt", [{ id: "hear", type: "stt", title: "Hear", audio: "art_txt" }]),
+    ],
+  });
+  const runner = createRunner({
+    store,
+    artifacts,
+    registry: createFakeRegistry({ adapters: { stt: adapter } }),
+    demo: false,
+    emit: () => {},
+  });
+
+  const missing = await waitFor(store, runner.startRun({ pipelineId: "pip_missing", inputs: {} }).id);
+  assert.equal(missing.status, "failed");
+  assert.equal(missing.error, 'Audio artifact "art_does_not_exist" was not found.');
+  assert.deepEqual(missing.steps.map((s) => s.status), ["failed", "skipped"]);
+
+  const pic = await waitFor(store, runner.startRun({ pipelineId: "pip_pic", inputs: {} }).id);
+  assert.equal(pic.status, "failed");
+  assert.equal(pic.error, 'Artifact "art_pic" is not audio (image/svg+xml).');
+
+  const txt = await waitFor(store, runner.startRun({ pipelineId: "pip_txt", inputs: {} }).id);
+  assert.equal(txt.status, "failed");
+  assert.equal(txt.error, 'Artifact "art_txt" is not audio (text/plain).');
+  assert.equal(adapter.calls.length, 0);
+});
+
+test("cancel returns false for unknown, finished and already-cancelled runs", async () => {
+  const adapter = makeAdapter({ chat: () => ({ text: "ok", model: "m" }) });
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: "m" } })],
+    pipelines: [pipeline("pip_one", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi" }])],
+  });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { ollama: adapter } }),
+    demo: false,
+    emit: () => {},
+  });
+
+  assert.equal(runner.cancel("run_missing"), false);
+  assert.equal(runner.cancel(""), false);
+  assert.equal(runner.cancel(undefined), false);
+
+  const done = await waitFor(store, runner.startRun({ pipelineId: "pip_one", inputs: {} }).id);
+  assert.equal(done.status, "succeeded");
+  assert.equal(runner.cancel(done.id), false);
+
+  const queued = runner.startRun({ pipelineId: "pip_one", inputs: {} });
+  assert.equal(runner.cancel(queued.id), true);
+  assert.equal(runner.cancel(queued.id), false);
+  const cancelled = await waitFor(store, queued.id);
+  assert.equal(cancelled.status, "cancelled");
+  assert.equal(cancelled.steps[0].status, "cancelled");
+});
