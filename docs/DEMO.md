@@ -69,9 +69,13 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    `need to`, `should`, `must`, `by Friday`, `tomorrow`, `next week` or `owner`. Questions are
    skipped and duplicates are dropped. If nothing matches it says
    `No clear action items were found in the notes.`
-2. **Draft reply** — if the system prompt mentions replies (or the prompt says "write a reply
-   to …"), it drafts a calm three-sentence reply that quotes the first sentence of the message.
-   When the prompt is only an instruction, the reply refers to its topic keywords instead.
+2. **Draft reply** — if the system prompt mentions replies, or the prompt itself asks for a reply,
+   email or message ("Reply to Sam: …", "Write a short, calm reply to …", "Please draft an email
+   to …", "Help me write a reply to …"), it drafts a calm three-sentence reply that quotes the
+   first sentence of the message. When the prompt is only an instruction, the reply refers to its
+   topic keywords instead. A bare instruction verb is not enough: "Write a haiku", "Give me
+   ideas", "Make a packing list" or "Help me understand …" fall through to the question or
+   generic branch below.
 3. **Summary** — if the system prompt mentions summarize/summary/bullets (or the prompt asks for
    a summary), it answers with a `Summary` heading and exactly three short bullets taken from the
    first three sentences, padded with key terms or length notes for short inputs.

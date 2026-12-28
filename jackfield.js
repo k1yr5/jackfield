@@ -897,6 +897,12 @@ function cleanText(value) {
   return value === undefined || value === null ? "" : String(value);
 }
 
+function modelOrDefault(requested, fallback) {
+  if (requested === undefined || requested === null) return fallback;
+  const name = String(requested).trim();
+  return name || fallback;
+}
+
 function collapse(value) {
   return cleanText(value).replace(/\s+/g, " ").trim();
 }
@@ -940,7 +946,9 @@ const STOP_WORDS = new Set(
     "reply respond response email message note notes short brief calm polite friendly quick " +
     "simple summarize summary bullet bullets action actions item items task tasks extract list " +
     "based using use used better best good great thing things stuff really quite much many lot " +
-    "lots okay ok hi hello hey over"
+    "lots okay ok hi hello hey over understand understands say says said something anything " +
+    "someone anyone everyone sentences sentence words word paragraph paragraphs one two three " +
+    "four five six seven eight nine ten first second third example examples work works working"
   ).split(/\s+/)
 );
 
@@ -986,8 +994,26 @@ const WANTS_ACTIONS =
   /\b(action items?|action points?|task list|to-?do list|(?:extract|list|pull out|find|identify|collect|give me|create|make|turn)\b[^.\n]{0,48}\b(?:tasks?|todos?|to-dos?|action items?|next steps?))\b/i;
 const WANTS_REPLY_SYSTEM =
   /\b(repl(?:y|ies|ying)|respond(?:ing)?|response|write back|draft(?:ing)? (?:a |an |the )?(?:reply|response|email|message))\b/i;
-const REPLY_INSTRUCTION =
-  /^(?:please\s+)?(?:draft|write|compose|craft|create|make|prepare|reply|respond|give|help)\b|\b(?:draft|write|compose|craft)\s+(?:a\s+|an\s+|the\s+)?(?:\w+\s+){0,3}(?:reply|response|email|message)\b/i;
+// A prompt asks for a reply only when it actually names a reply, email or message
+// ("Reply to Sam: …", "Write a short, calm reply to …", "Help me draft an email to …").
+// Bare instruction verbs ("Write a haiku", "Give me ideas", "Help me understand") must fall
+// through to the question or generic branch instead of being treated as reply requests.
+const REPLY_LEAD =
+  "(?:(?:please|kindly|now|just|can you|could you|would you|will you|help me|help us|i need you to|i want you to|i'd like you to)\\s+)*";
+const REPLY_VERB = "(?:draft|write|compose|craft|create|make|prepare|type|send|put together)";
+const REPLY_QUALIFIER =
+  "(?:a|an|the|some|my|our|your|their|his|her|this|that|quick|short|brief|calm|polite|friendly|warm|kind|simple|clear|concise|thoughtful|careful|professional|formal|casual|new|good|nice|better),?";
+const REPLY_OBJECT = "(?:reply|response|e-?mail|message)";
+const REPLY_INSTRUCTION = new RegExp(
+  "^" +
+    REPLY_LEAD +
+    "(?:" +
+    "(?:reply|respond)(?:\\s+all)?(?:\\s+(?:to|with)\\b|\\s*[:,-]|\\s*$)" +
+    "|write\\s+back\\b" +
+    `|${REPLY_VERB}\\s+(?:${REPLY_QUALIFIER}\\s+){0,5}${REPLY_OBJECT}\\b` +
+    ")",
+  "i"
+);
 const WANTS_SUMMARY_SYSTEM =
   /\b(summari[sz]e|summari[sz]ing|summary|summaries|bullets?|key points|takeaways?|tl;?dr|condense|digest)\b/i;
 const SUMMARY_INSTRUCTION =
@@ -1627,22 +1653,31 @@ function createDemo() {
   }
 
   async function chat(input) {
-    const { system, prompt } = input || {};
-    return { text: buildChatReply(system, prompt), model: DEFAULT_MODEL.llm };
+    const { model, system, prompt } = input || {};
+    return { text: buildChatReply(system, prompt), model: modelOrDefault(model, DEFAULT_MODEL.llm) };
   }
 
   async function transcribe(input) {
-    const { file } = input || {};
+    const { model, file } = input || {};
     const bytes = bufferBytes(file && file.buffer);
     const durationSec = Math.min(120, Math.max(1, bytes / 32000));
     const filename = file && file.filename ? String(file.filename) : "";
-    return { text: buildTranscript(filename, durationSec), model: DEFAULT_MODEL.stt, durationSec };
+    return {
+      text: buildTranscript(filename, durationSec),
+      model: modelOrDefault(model, DEFAULT_MODEL.stt),
+      durationSec,
+    };
   }
 
   async function speak(input) {
-    const { text } = input || {};
+    const { model, text } = input || {};
     const result = synthesizeSpeech(text);
-    return { audio: result.audio, mime: "audio/wav", durationSec: result.durationSec, model: DEFAULT_MODEL.tts };
+    return {
+      audio: result.audio,
+      mime: "audio/wav",
+      durationSec: result.durationSec,
+      model: modelOrDefault(model, DEFAULT_MODEL.tts),
+    };
   }
 
   async function generate(input) {

@@ -188,6 +188,77 @@ test("chat handles reply instructions in the prompt itself", async () => {
   assert.ok(empty.text.trim().length > 40);
 });
 
+test("chat reply branch also recognises polite and qualified reply phrasings", async () => {
+  const replyRequests = [
+    ["Help me write a reply to Sam: Thanks for the update. Can we move the review to Thursday?", '"Thanks for the update."'],
+    ["Write a short, calm reply to the customer: My lamp arrived broken yesterday.", '"My lamp arrived broken yesterday."'],
+    ["Write a brief, calm, friendly reply to Priya: The invoice is attached.", '"The invoice is attached."'],
+    ["Reply all: sounds good, see you on Thursday.", '"sounds good, see you on Thursday."'],
+    ["Write back to Sam: Thanks for the update. Let us talk on Monday.", '"Thanks for the update."'],
+    ["I need you to reply to the team: The release moves to Thursday.", '"The release moves to Thursday."'],
+    ["Can you compose a message to the customer? Sorry for the delay.", '"Sorry for the delay."'],
+  ];
+  for (const [prompt, quote] of replyRequests) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Draft reply\n/, `reply branch for: ${prompt}`);
+    assert.ok(res.text.includes(quote), `quotes the message gist for: ${prompt}`);
+    const body = res.text.split("\n\n")[1];
+    const sentences = body.split(/(?<=[.!?])\s+/).filter(Boolean);
+    assert.ok(sentences.length >= 2 && sentences.length <= 3, `2-3 sentences for: ${prompt}`);
+    assert.equal(res.text.match(/built-in demo engine/gi).length, 1);
+    const again = await demo.chat({ prompt });
+    assert.equal(again.text, res.text, `deterministic for: ${prompt}`);
+  }
+
+  const email = await demo.chat({ prompt: "Write an email to the landlord about the broken heater." });
+  assert.match(email.text, /^Draft reply\n/);
+  assert.ok(email.text.includes("landlord"));
+  assert.ok(email.text.includes("heater"));
+  assert.ok(!email.text.includes("Write an email"));
+
+  const polite = await demo.chat({ prompt: "Please draft a short email to the team about Friday." });
+  assert.match(polite.text, /^Draft reply\n/);
+  assert.ok(polite.text.includes("team"));
+  assert.ok(polite.text.includes("friday"));
+});
+
+test("chat does not treat every instruction that starts with write, make, give, create or help as a reply", async () => {
+  const plain = [
+    "Write a haiku about rain on a tin roof.",
+    "Create a list of names for a small coffee shop.",
+    "Give me three ideas for a birthday gift for a gardener.",
+    "Make a packing list for a weekend hiking trip.",
+  ];
+  for (const prompt of plain) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Here is a short, structured take/, `generic branch for: ${prompt}`);
+    assert.ok(!res.text.startsWith("Draft reply"), `not a reply for: ${prompt}`);
+    assert.ok(res.text.includes(prompt), `gist quotes the note for: ${prompt}`);
+    assert.equal(res.text.match(/built-in demo engine/gi).length, 1);
+    const again = await demo.chat({ prompt });
+    assert.equal(again.text, res.text, `deterministic for: ${prompt}`);
+  }
+
+  const understand = await demo.chat({ prompt: "Help me understand how a heat pump works in winter." });
+  assert.match(understand.text, /^Your question touches on /);
+  assert.ok(understand.text.includes("heat"));
+  assert.ok(understand.text.includes("pump"));
+  assert.ok(understand.text.includes(DEMO_NOTE));
+  assert.equal(understand.text.split("built-in demo engine").length - 1, 1);
+
+  const summary = await demo.chat({
+    prompt: "Make a summary of these notes: The kitchen is over budget. The tiles arrived late. We picked a new date for the inspection.",
+  });
+  assert.match(summary.text, /^Summary\n/);
+  assert.equal(summary.text.split("\n").filter((l) => l.startsWith("- ")).length, 3);
+  assert.ok(summary.text.includes("- The kitchen is over budget."));
+  assert.ok(!summary.text.includes("Make a summary"));
+
+  // A system prompt that asks for a summary still wins over a prompt beginning with "Write ...".
+  const systemLed = await demo.chat({ system: "You summarize meeting notes into bullets.", prompt: "Write down the key points." });
+  assert.match(systemLed.text, /^Summary\n/);
+});
+
 // ---------------------------------------------------------------------------
 // chat: summary
 // ---------------------------------------------------------------------------
