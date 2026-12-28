@@ -67,7 +67,7 @@
       <section class="view" id="view-desk" aria-labelledby="desk-headline">
         <header class="view-head desk-hero">
           <p class="eyebrow">Workbench</p>
-          <h1 id="desk-headline">Plug your local models together</h1>
+          <h1 id="desk-headline" tabindex="-1">Plug your local models together</h1>
           <p id="desk-sub" class="lead">jackfield is a small workbench for the engines you already run. Chain language, speech and image models into short pipelines, then run them from this page or from the HTTP API.</p>
         </header>
 
@@ -142,7 +142,7 @@
         <header class="view-head">
           <div class="view-head-text">
             <p class="eyebrow">Library</p>
-            <h1 id="pipelines-title">Pipelines</h1>
+            <h1 id="pipelines-title" tabindex="-1">Pipelines</h1>
             <p class="lead">A pipeline is a short chain of steps — a prompt, a recording, a picture, a template. Starter pipelines are ready to run in demo mode; duplicate one or start from a blank page.</p>
           </div>
           <div class="view-actions">
@@ -167,7 +167,7 @@
               <a href="#/pipelines"><span aria-hidden="true">&larr;</span> All pipelines</a>
             </nav>
             <p class="eyebrow" aria-hidden="true">Pipeline editor</p>
-            <h1 class="sr-only">Pipeline editor</h1>
+            <h1 class="sr-only" tabindex="-1">Pipeline editor</h1>
             <h2 id="editor-title">New pipeline</h2>
             <p id="editor-meta" class="meta">Draft — not saved yet</p>
           </div>
@@ -277,7 +277,7 @@
         <header class="view-head">
           <div class="view-head-text">
             <p class="eyebrow">History</p>
-            <h1 id="runs-title">Runs</h1>
+            <h1 id="runs-title" tabindex="-1">Runs</h1>
             <p class="lead">Every run, newest first. Pick one to see each step, the engine and model it used, how long it took and what it produced.</p>
           </div>
         </header>
@@ -313,7 +313,7 @@
         <header class="view-head">
           <div class="view-head-text">
             <p class="eyebrow">Connections</p>
-            <h1 id="engines-title">Engines</h1>
+            <h1 id="engines-title" tabindex="-1">Engines</h1>
             <p class="lead">Engines are the local services that do the work: Ollama or an OpenAI-compatible server for text, a whisper server for speech, Kokoro for voices, ComfyUI or AUTOMATIC1111 for images. jackfield only reads from them over HTTP.</p>
           </div>
         </header>
@@ -379,7 +379,7 @@
                 </div>
                 <div class="field field-wide">
                   <label for="eng-config">Settings <span class="optional">JSON, optional</span></label>
-                  <textarea id="eng-config" name="config" rows="3" spellcheck="false" placeholder='{"defaultModel": ""}' aria-describedby="eng-config-hint"></textarea>
+                  <textarea id="eng-config" name="config" rows="3" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder='{"defaultModel": ""}' aria-describedby="eng-config-hint"></textarea>
                   <p class="hint" id="eng-config-hint">Optional JSON, such as <code>{"defaultModel": "llama3.2"}</code>. For ComfyUI, put your API workflow in <code>workflowJson</code>.</p>
                 </div>
               </div>
@@ -396,7 +396,7 @@
         <header class="view-head">
           <div class="view-head-text">
             <p class="eyebrow">Reference</p>
-            <h1 id="api-title">HTTP API</h1>
+            <h1 id="api-title" tabindex="-1">HTTP API</h1>
             <p class="lead">Everything this page does goes through a small JSON API on the same address. Scripts, shortcuts and other tools can start runs and read results with plain HTTP.</p>
           </div>
         </header>
