@@ -13,7 +13,7 @@ The first release: one file that connects the local engines you already run.
 - **Single-file server.** `jackfield.js` runs with Node.js 22.5 or newer and has zero npm
   dependencies. On Node 22.5–22.12 and 23.0–23.3, start it with
   `node --experimental-sqlite jackfield.js` because `node:sqlite` is behind that flag there;
-  Node 22.13+, 23.4+ and 24 LTS need no flag.
+  Node 22.13+, 23.4+ and everything from 24 LTS onward (25, 26) need no flag.
   It serves the page, the JSON API and the server-sent events stream from one
   process and stores everything in SQLite through Node's built-in `node:sqlite`.
 - **Command line.** `--port` (default 4340, `0` picks a free port), `--host` (default
@@ -37,7 +37,9 @@ The first release: one file that connects the local engines you already run.
 - **Runner.** Sequential execution with per-step status, timing, model and error reporting,
   cancellation of queued or running runs, and artifacts saved for audio and image outputs.
 - **Demo mode.** `--demo` runs every pipeline on built-in rule-based engines that never contact a
-  real model and produce real playable WAV audio and real SVG images.
+  real model and produce real playable WAV audio and real SVG images. The demo text pulls out
+  action items, summarizes, drafts short replies and evaluates plain arithmetic exactly; other
+  questions get an honest demo voice.
 - **Workbench page.** Desk, Pipelines, editor with a live run view, Runs, Engines and API views
   in a light bench / dark rail layout that works from phones to wide screens, with audio players,
   image previews and file uploads for audio and image inputs. No external fonts, images or CDNs;

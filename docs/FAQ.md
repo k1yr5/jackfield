@@ -43,8 +43,10 @@ No. Demo engines are rule-based simulations built into jackfield: text comes fro
 rules over your prompt, transcription is derived from the file name and size, and the picture is
 a procedural SVG poster rather than a diffusion model's output. The artifacts are real files,
 though — the speech is a playable WAV and the picture is a valid SVG — so you can exercise the
-whole pipeline, the run view and the API without installing a model. The demo text says plainly
-when it is the demo voice.
+whole pipeline, the run view and the API without installing a model. The text follows fixed
+rules: it pulls out action items and summaries, drafts short replies, and evaluates plain
+arithmetic questions such as "What is 17 * 23?" exactly with a small expression parser. Anything
+else is answered in the demo voice, which says plainly that it is the demo.
 
 ### Can I use it on a remote server?
 

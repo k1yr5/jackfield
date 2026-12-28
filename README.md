@@ -179,7 +179,9 @@ Details and non-goals: [docs/SECURITY.md](docs/SECURITY.md) and
 - **No branching pipelines.** Steps run top to bottom, one after another. There are no
   conditions, loops or parallel branches in v0.1.
 - **Demo engines are not models.** `--demo` gives rule-based text, a tone-pattern WAV and a
-  procedural SVG. They exercise the plumbing; they do not answer questions.
+  procedural SVG. The text follows fixed rules — summaries, action items, draft replies, and
+  plain arithmetic evaluated exactly — and otherwise says plainly that it is the demo voice.
+  Demo engines exercise the plumbing; connect a real model for real answers.
 
 ## Status
 

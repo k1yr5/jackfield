@@ -27,7 +27,7 @@ In demo mode:
 - The first start also seeds five starter pipelines: "Ask a local model", "Meeting notes → action items", "Voice memo → summary", "Draft reply → read aloud" and "Prompt → image".
 - Runs, artifacts and uploads go into `./jackfield-data` unless you pass `--data <dir>`.
 
-The demo engines are rule-based, not real models. Their audio and images are real files: playable 16-bit mono WAV and valid SVG posters.
+The demo engines are rule-based, not real models. The text follows fixed rules (action items, summaries, draft replies, and plain arithmetic such as "What is 17 * 23?" evaluated exactly) and otherwise says it is the demo voice. Their audio and images are real files: playable 16-bit mono WAV and valid SVG posters.
 
 ### Use real engines
 
