@@ -262,6 +262,37 @@ describe("single-file bundle jackfield.js", { skip }, () => {
     assert.ok(res.stderr.trim().length > 0);
   });
 
+  test("malformed argument shapes exit 2 with a usage hint and start nothing", { timeout: 40000 }, () => {
+    const cases = [
+      ["port above 65535", ["--port", "70000"], /65535/],
+      ["negative port", ["--port", "-1"], /--port|65535/],
+      ["missing port value", ["--port"], /needs a value/],
+      ["missing token value", ["--demo", "--token"], /needs a value/],
+      ["empty token", ["--token=", "--demo"], /needs a value/],
+      ["boolean flag with a value", ["--demo=yes"], /does not take a value/],
+      ["stray positional argument", ["bench", "--demo"], /Unexpected argument/],
+      ["unknown short flag", ["-x"], /Unknown option/],
+      ["removed --json flag", ["--json", "--demo"], /--json/],
+    ];
+    for (const [label, args, pattern] of cases) {
+      const res = spawnSync(NODE, [bundleFile, ...args], { cwd: workDir, encoding: "utf8", timeout: 15000 });
+      assert.equal(res.status, 2, `${label}: expected exit 2, got ${res.status}; stdout=${res.stdout}; stderr=${res.stderr}`);
+      assert.equal(res.stdout, "", `${label}: nothing should be printed to stdout`);
+      assert.match(res.stderr, pattern, `${label}: unexpected stderr ${JSON.stringify(res.stderr)}`);
+      assert.match(res.stderr, /--help/, `${label}: the error should point at --help`);
+    }
+    assert.ok(!fs.existsSync(path.join(workDir, "jackfield-data")), "rejected invocations must not create a data directory");
+  });
+
+  test("-h prints the same help as --help and exits 0", { timeout: 20000 }, () => {
+    const long = spawnSync(NODE, [bundleFile, "--help"], { cwd: workDir, encoding: "utf8", timeout: 15000 });
+    const short = spawnSync(NODE, [bundleFile, "-h"], { cwd: workDir, encoding: "utf8", timeout: 15000 });
+    assert.equal(short.status, 0, `-h exited ${short.status}: ${short.stderr}`);
+    assert.equal(short.stdout, long.stdout, "-h and --help should print identical text");
+    assert.equal(short.stderr, "");
+    assert.ok(!fs.existsSync(path.join(workDir, "jackfield-data")), "printing help must not create a data directory");
+  });
+
   test("--demo --no-open --port 0 --data <tmp> serves healthz and demo state, then stops", { timeout: 30000 }, async () => {
     const dataDir = path.join(workDir, "data-demo");
     const { child, state } = launchBundle(bundleFile, ["--demo", "--no-open", "--port", "0", "--data", dataDir], { cwd: workDir });
@@ -484,5 +515,57 @@ describe("single-file bundle jackfield.js", { skip }, () => {
       await killChild(child);
     }
     assert.ok(state.exited, "server process should exit after being stopped");
+  });
+
+  test("a second copy on an already-used port exits 1 with a clear message", { timeout: 30000 }, async () => {
+    const dataA = path.join(workDir, "data-holder");
+    const dataB = path.join(workDir, "data-contender");
+    const { child, state } = launchBundle(bundleFile, ["--demo", "--no-open", "--port", "0", "--data", dataA], { cwd: workDir });
+    try {
+      const { url, port } = await waitForUrl(state);
+      await waitForHealth(url);
+      const contender = spawnSync(NODE, [bundleFile, "--demo", "--no-open", "--port", String(port), "--data", dataB], {
+        cwd: workDir,
+        encoding: "utf8",
+        timeout: 15000,
+        env: cleanEnv(),
+      });
+      assert.equal(
+        contender.status,
+        1,
+        `expected exit 1 when the port is taken, got ${contender.status}; stdout=${contender.stdout}; stderr=${contender.stderr}`
+      );
+      assert.match(contender.stderr, /already in use/i, `stderr should explain the conflict: ${contender.stderr}`);
+      assert.ok(contender.stderr.includes(String(port)), `stderr should name the port: ${contender.stderr}`);
+      assert.match(contender.stderr, /--port/, "stderr should suggest picking another port");
+      assert.ok(!/local\s+http/.test(contender.stdout), "a failed start must not print a listening banner");
+      assert.equal(state.exited, false, "the first copy should keep running");
+      const still = await fetch(`${url}/api/healthz`);
+      assert.equal(still.status, 200);
+      await still.arrayBuffer();
+    } finally {
+      await killChild(child);
+    }
+    assert.ok(state.exited, "server process should exit after being stopped");
+  });
+
+  test("without --data the bundle stores state in ./jackfield-data under the working directory", { timeout: 30000 }, async () => {
+    const cwd = path.join(workDir, "default-cwd");
+    fs.mkdirSync(cwd, { recursive: true });
+    const { child, state } = launchBundle(bundleFile, ["--demo", "--no-open", "--port", "0"], { cwd });
+    try {
+      const { url } = await waitForUrl(state);
+      await waitForHealth(url);
+      const defaultDir = path.join(cwd, "jackfield-data");
+      assert.ok(fs.existsSync(path.join(defaultDir, "jackfield.db")), "the SQLite file should be created in ./jackfield-data");
+      await sleep(150);
+      assert.ok(state.out.includes(defaultDir), `banner should show the absolute data directory: ${state.out}`);
+      const snapshot = await (await fetch(`${url}/api/state`)).json();
+      assert.equal(snapshot.meta.mode, "demo");
+    } finally {
+      await killChild(child);
+    }
+    assert.ok(state.exited, "server process should exit after being stopped");
+    assert.ok(!fs.existsSync(path.join(workDir, "jackfield-data")), "nothing should be written to the launch directory of other tests");
   });
 });

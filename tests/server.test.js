@@ -418,6 +418,45 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.equal(after.json.pipelines.length, countBefore, "rejected bodies must not create pipelines");
   });
 
+  test("JSON routes refuse missing or blank bodies with 400 and leave stored state untouched", async () => {
+    const pipelinesBefore = (await get(srv.base, "/api/pipelines")).json.pipelines;
+    const enginesBefore = (await get(srv.base, "/api/engines")).json.engines;
+    const runsBefore = (await get(srv.base, "/api/runs?limit=100")).json.runs;
+    const starter = pipelinesBefore[0];
+    const demo = enginesBefore.find((e) => e.kind === "demo");
+    assert.ok(starter && demo, "expected a seeded starter pipeline and demo engine");
+
+    const routes = [
+      ["POST", "/api/pipelines"],
+      ["PUT", `/api/pipelines/${starter.id}`],
+      ["POST", "/api/engines"],
+      ["PATCH", `/api/engines/${demo.id}`],
+      ["POST", "/api/runs"],
+    ];
+    for (const [method, pathname] of routes) {
+      // No body at all, with or without a JSON content type.
+      for (const headers of [{ "content-type": "application/json" }, {}]) {
+        const res = await request(srv.base, method, pathname, { headers });
+        assert.equal(res.status, 400, `${method} ${pathname} without a body should be 400, got ${res.status}: ${res.text.slice(0, 160)}`);
+        assert.match(res.headers.get("content-type") || "", /application\/json/);
+        assert.equal(typeof res.json.error, "string");
+        assert.ok(res.json.error.length > 0);
+      }
+      // A whitespace-only body is not valid JSON.
+      const blank = await request(srv.base, method, pathname, {
+        body: "   \n",
+        headers: { "content-type": "application/json" },
+      });
+      assert.equal(blank.status, 400, `${method} ${pathname} with a blank body should be 400, got ${blank.status}`);
+      assert.equal(typeof blank.json.error, "string");
+    }
+
+    assert.deepEqual((await get(srv.base, "/api/pipelines")).json.pipelines, pipelinesBefore, "pipelines must be unchanged");
+    assert.deepEqual((await get(srv.base, "/api/engines")).json.engines, enginesBefore, "engines must be unchanged");
+    const runsAfter = (await get(srv.base, "/api/runs?limit=100")).json.runs;
+    assert.deepEqual(runsAfter.map((r) => r.id), runsBefore.map((r) => r.id), "no run should have been started");
+  });
+
   test("JSON bodies require the exact application/json media type (parameters allowed)", async () => {
     const send = (contentType) =>
       request(srv.base, "POST", "/api/pipelines", {
