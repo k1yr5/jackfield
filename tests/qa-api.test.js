@@ -56,6 +56,10 @@
 // outside this file): real bundle on 18160 probed with three scratch scripts plus a restart pass and edge checks
 // (204 checks: 71 main + 78 runs/SSE/Host + 36 CLI/token/heartbeat + 12 restart + 8 edge); zero divergences
 // (one probe expectation was too strict on optional starter input fields), F-01..F-16 remain fixed, suite unchanged.
+// Shift 2026-12-28 21:38Z (fresh clone @ 1db1908, build --check OK, npm test 582 / 579 pass / 0 fail / 3 skipped
+// outside this file): real bundle on 18160 probed with five scratch scripts plus a raw heartbeat probe
+// (180 checks: 61 main + 29 runs/artifacts + 49 SSE/cap/filters/hardening/Host + 35 CLI/token + 11 restart/512KB,
+// heartbeats seen at ~14.1 s); zero product divergences, F-01..F-16 remain fixed, suite unchanged and green.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
