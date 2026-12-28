@@ -1421,3 +1421,65 @@ test("openai.chat joins nested content part arrays and responses-style { value }
     }
   );
 });
+
+test("openai.listModels rejects non-object JSON replies and both adapters map non-JSON list replies", async () => {
+  for (const body of ["[]", "null", '"nope"', "42"]) {
+    await withServer(
+      (req, res) => sendJson(res, 200, body),
+      async (origin) => {
+        await assert.rejects(
+          openai.listModels({ url: origin }),
+          /OpenAI-compatible engine at http:\/\/127\.0\.0\.1:\d+\/v1 sent a reply in an unexpected shape \(expected a JSON object listing models\)\./
+        );
+      }
+    );
+  }
+  await withServer(
+    (req, res, record) => {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(record.url === "/api/tags" ? "<html>not json</html>" : "<html>not json either</html>");
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      await assert.rejects(ollama.listModels(engine), /The Ollama at http:\/\/127\.0\.0\.1:\d+\/api\/tags sent a reply that is not JSON\./);
+      await assert.rejects(openai.listModels(engine), /The OpenAI-compatible engine at http:\/\/127\.0\.0\.1:\d+\/v1\/models sent a reply that is not JSON\./);
+      assert.deepEqual(
+        requests.map((r) => `${r.method} ${r.url}`),
+        ["GET /api/tags", "GET /v1/models"]
+      );
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
+
+test("both adapters clamp very large timeouts to a safe maximum instead of failing as unreachable", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/api/tags") return sendJson(res, 200, { models: [{ name: "m1" }] });
+      if (record.url === "/api/chat") return sendJson(res, 200, { message: { content: "ok" } });
+      if (record.url === "/v1/models") return sendJson(res, 200, { data: [{ id: "m1" }] });
+      return sendJson(res, 200, { choices: [{ message: { content: "ok" } }] });
+    },
+    async (origin, requests) => {
+      // AbortSignal.timeout rejects delays above 2^32-1 ms (http.js would report that as
+      // "Could not reach ...") and turns 2^31..2^32-1 ms into a 1 ms timer, so huge values are
+      // clamped to the largest delay that still works as intended (2^31-1 ms).
+      const engine = { url: origin, config: {} };
+      for (const huge of [2147483648, 4294967296, 1e15, "9007199254740991"]) {
+        assert.deepEqual(await ollama.listModels(engine, { timeoutMs: huge }), { models: [{ id: "m1", name: "m1" }] }, `ollama listModels ${huge}`);
+        assert.deepEqual(await ollama.chat({ engine, model: "m1", prompt: "hi", timeoutMs: huge }), { text: "ok", model: "m1" }, `ollama chat ${huge}`);
+        assert.deepEqual(await openai.listModels(engine, { timeoutMs: huge }), { models: [{ id: "m1" }] }, `openai listModels ${huge}`);
+        assert.deepEqual(await openai.chat({ engine, model: "m1", prompt: "hi", timeoutMs: huge }), { text: "ok", model: "m1" }, `openai chat ${huge}`);
+      }
+      // The same guard applies when the huge value comes from engine.config.timeoutMs.
+      const configured = { url: origin, config: { timeoutMs: 1e15 } };
+      assert.deepEqual(await ollama.listModels(configured), { models: [{ id: "m1", name: "m1" }] });
+      assert.deepEqual(await ollama.chat({ engine: configured, model: "m1", prompt: "hi" }), { text: "ok", model: "m1" });
+      assert.deepEqual(await openai.listModels(configured), { models: [{ id: "m1" }] });
+      assert.deepEqual(await openai.chat({ engine: configured, model: "m1", prompt: "hi" }), { text: "ok", model: "m1" });
+      assert.equal(requests.length, 20);
+      assert.equal(ollama.MAX_TIMEOUT_MS, 2147483647);
+      assert.equal(openai.MAX_TIMEOUT_MS, 2147483647);
+    }
+  );
+});

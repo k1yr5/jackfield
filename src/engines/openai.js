@@ -12,18 +12,23 @@ const DEFAULT_TIMEOUT_MS = 60000;
 const LIST_TIMEOUT_MS = 4000;
 const DEFAULT_TEMPERATURE = 0.7;
 const DEFAULT_MAX_TOKENS = 1024;
+// Largest delay AbortSignal.timeout handles as a plain 32-bit signed timer (about 24.8 days).
+// Bigger values either overflow to a 1 ms timer (2^31..2^32-1 ms) or make AbortSignal.timeout
+// throw a RangeError, which http.js would misreport as an unreachable engine, so clamp there.
+const MAX_TIMEOUT_MS = 2147483647;
 
 // Explicit timeoutMs wins, then engine.config.timeoutMs, then the default. Only positive finite
 // numbers (or numeric strings) count: booleans, arrays and objects are ignored instead of being
 // coerced (Number(true) is 1, which would cut every request down to the 50 ms floor).
 // A positive sub-millisecond value is kept at 1 ms so http.js still applies its 50 ms floor;
 // rounding it down to 0 would make http.js treat it as unset and wait the full 60 s default.
+// Huge values are clamped to MAX_TIMEOUT_MS instead of breaking the timer in http.js.
 function timeoutFor(value, fallback, engine) {
   for (const raw of [value, engine && engine.config && engine.config.timeoutMs]) {
     let n = NaN;
     if (typeof raw === "number") n = raw;
     else if (typeof raw === "string" && raw.trim() !== "") n = Number(raw.trim());
-    if (Number.isFinite(n) && n > 0) return Math.max(1, Math.floor(n));
+    if (Number.isFinite(n) && n > 0) return Math.min(MAX_TIMEOUT_MS, Math.max(1, Math.floor(n)));
   }
   return fallback;
 }
@@ -229,4 +234,5 @@ module.exports = {
   LIST_TIMEOUT_MS,
   DEFAULT_TEMPERATURE,
   DEFAULT_MAX_TOKENS,
+  MAX_TIMEOUT_MS,
 };
