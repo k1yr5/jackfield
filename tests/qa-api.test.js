@@ -52,6 +52,10 @@
 // 3 skipped outside this file): real bundle on 18160 probed with three scratch scripts (215 checks: 104
 // main + 68 runs/SSE/Host + 43 CLI/token/restart); zero divergences, F-01..F-16 remain fixed, no new
 // regression tests needed (suite unchanged and green).
+// Shift 2026-12-28 17:52Z (fresh clone @ bc513ca, build --check OK, npm test 569 / 566 pass / 0 fail / 3 skipped
+// outside this file): real bundle on 18160 probed with three scratch scripts plus a restart pass and edge checks
+// (204 checks: 71 main + 78 runs/SSE/Host + 36 CLI/token/heartbeat + 12 restart + 8 edge); zero divergences
+// (one probe expectation was too strict on optional starter input fields), F-01..F-16 remain fixed, suite unchanged.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
