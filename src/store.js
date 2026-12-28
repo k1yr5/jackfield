@@ -190,7 +190,8 @@ function createStore({ dbPath = ":memory:" } = {}) {
   const store = {
     // ---------- engines ----------
     listEngines() {
-      return db.prepare("SELECT * FROM engines ORDER BY created_at ASC, id ASC").all().map(mapEngine);
+      // rowid keeps registration order when engines are added within the same millisecond.
+      return db.prepare("SELECT * FROM engines ORDER BY created_at ASC, rowid ASC").all().map(mapEngine);
     },
     getEngine(id) {
       return mapEngine(db.prepare("SELECT * FROM engines WHERE id = ?").get(String(id)));
@@ -234,7 +235,13 @@ function createStore({ dbPath = ":memory:" } = {}) {
 
     // ---------- pipelines ----------
     listPipelines() {
-      return db.prepare("SELECT * FROM pipelines ORDER BY builtin DESC, updated_at DESC, id ASC").all().map(mapPipeline);
+      // builtin first, then most recently updated. Ties on updated_at are broken by insertion
+      // order: builtins seeded together keep their authored order (rowid ASC), while user
+      // pipelines created together list newest first (-rowid ASC).
+      return db
+        .prepare("SELECT * FROM pipelines ORDER BY builtin DESC, updated_at DESC, CASE WHEN builtin = 1 THEN rowid ELSE -rowid END ASC")
+        .all()
+        .map(mapPipeline);
     },
     getPipeline(id) {
       return mapPipeline(db.prepare("SELECT * FROM pipelines WHERE id = ?").get(String(id)));
@@ -264,7 +271,13 @@ function createStore({ dbPath = ":memory:" } = {}) {
         inputs: patch.inputs !== undefined ? (Array.isArray(patch.inputs) ? patch.inputs : []) : existing.inputs,
         steps: patch.steps !== undefined ? (Array.isArray(patch.steps) ? patch.steps : []) : existing.steps,
       };
-      const ts = nowIso();
+      // updatedAt must move strictly forward — even when add + update land in the same
+      // millisecond, or a sibling pipeline was touched in that same millisecond — so change
+      // detection and "most recently updated first" ordering stay reliable.
+      const latest = db.prepare("SELECT MAX(updated_at) AS ts FROM pipelines").get();
+      const latestMs = latest && latest.ts ? Date.parse(latest.ts) : NaN;
+      let ts = nowIso();
+      if (Number.isFinite(latestMs) && Date.parse(ts) <= latestMs) ts = new Date(latestMs + 1).toISOString();
       db.prepare("UPDATE pipelines SET name = ?, description = ?, builtin = ?, inputs = ?, steps = ?, updated_at = ? WHERE id = ?").run(
         next.name,
         next.description,
@@ -283,16 +296,38 @@ function createStore({ dbPath = ":memory:" } = {}) {
     seedIfEmpty(starters = []) {
       const row = db.prepare("SELECT COUNT(*) AS n FROM pipelines").get();
       if (row && Number(row.n) > 0) return 0;
+      // All-or-nothing: a starter that fails to serialize must not leave a half-seeded table
+      // behind (a partial table counts as non-empty and would block seeding on the next start).
+      // The starters are stamped newest-first (first authored gets the latest timestamp) so the
+      // updated_at DESC listing keeps their authored order even across a millisecond boundary.
+      const list = Array.from(starters);
       let added = 0;
-      for (const s of starters) {
-        store.addPipeline({
-          name: s.name,
-          description: s.description || "",
-          inputs: s.inputs || [],
-          steps: s.steps || [],
-          builtin: true,
-        });
-        added += 1;
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const base = Date.now();
+        for (let i = 0; i < list.length; i++) {
+          const s = list[i];
+          const ts = new Date(base + (list.length - i)).toISOString();
+          db.prepare("INSERT INTO pipelines (id, name, description, builtin, inputs, steps, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+            newId("pip_"),
+            String(s.name || "Untitled pipeline"),
+            String(s.description || ""),
+            1,
+            toJson(Array.isArray(s.inputs) ? s.inputs : []),
+            toJson(Array.isArray(s.steps) ? s.steps : []),
+            ts,
+            ts
+          );
+          added += 1;
+        }
+        db.exec("COMMIT");
+      } catch (err) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // transaction already closed
+        }
+        throw err;
       }
       return added;
     },
@@ -352,10 +387,14 @@ function createStore({ dbPath = ":memory:" } = {}) {
       return mapRun(db.prepare("SELECT * FROM runs WHERE id = ?").get(String(id)));
     },
     listRuns({ limit = 50, pipelineId = null } = {}) {
-      const lim = Math.min(500, Math.max(1, Number(limit) || 50));
+      // Finite limits are truncated and clamped to 1..500 (a fractional LIMIT bound makes
+      // SQLite fail with "datatype mismatch"); anything non-numeric falls back to 50.
+      const raw = limit === null || limit === undefined || limit === "" ? NaN : Number(limit);
+      const lim = Number.isFinite(raw) ? Math.min(500, Math.max(1, Math.trunc(raw))) : 50;
+      // rowid DESC keeps newest-first true for runs created within the same millisecond.
       const rows = pipelineId
-        ? db.prepare("SELECT * FROM runs WHERE pipeline_id = ? ORDER BY created_at DESC, id DESC LIMIT ?").all(String(pipelineId), lim)
-        : db.prepare("SELECT * FROM runs ORDER BY created_at DESC, id DESC LIMIT ?").all(lim);
+        ? db.prepare("SELECT * FROM runs WHERE pipeline_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?").all(String(pipelineId), lim)
+        : db.prepare("SELECT * FROM runs ORDER BY created_at DESC, rowid DESC LIMIT ?").all(lim);
       return rows.map(mapRun);
     },
     deleteRun(id) {
@@ -390,7 +429,7 @@ function createStore({ dbPath = ":memory:" } = {}) {
       return mapArtifact(db.prepare("SELECT * FROM artifacts WHERE id = ?").get(String(id)));
     },
     listArtifactsByRun(runId) {
-      return db.prepare("SELECT * FROM artifacts WHERE run_id = ? ORDER BY created_at ASC, id ASC").all(String(runId)).map(mapArtifact);
+      return db.prepare("SELECT * FROM artifacts WHERE run_id = ? ORDER BY created_at ASC, rowid ASC").all(String(runId)).map(mapArtifact);
     },
     deleteArtifact(id) {
       const res = db.prepare("DELETE FROM artifacts WHERE id = ?").run(String(id));
