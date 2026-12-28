@@ -2443,11 +2443,11 @@ function printableType(value) {
 
 /**
  * Build a multipart/form-data body.
- * @param {Record<string, unknown>} fields plain text fields (undefined/null values are skipped)
+ * @param {Record<string, unknown>} fieldsIn plain text fields (undefined/null values are skipped)
  * @param {{fieldName?: string, buffer: Buffer|Uint8Array, filename?: string, mime?: string}} file
  * @returns {{body: Buffer, contentType: string}}
  */
-function buildMultipart(fields, file) {
+function buildMultipart(fieldsIn, file) {
   if (!file || typeof file !== "object") {
     throw new Error("buildMultipart: a file part {buffer, filename, mime} is required");
   }
@@ -2458,30 +2458,54 @@ function buildMultipart(fields, file) {
       : null;
   if (!buffer) throw new Error("buildMultipart: file.buffer must be a Buffer or Uint8Array");
 
-  const boundary = "----jackfield-" + crypto.randomBytes(16).toString("hex");
-  const chunks = [];
-
-  if (fields && typeof fields === "object") {
-    for (const [name, value] of Object.entries(fields)) {
+  const fields = [];
+  if (fieldsIn && typeof fieldsIn === "object") {
+    for (const [name, value] of Object.entries(fieldsIn)) {
       if (value === undefined || value === null) continue;
       const fieldName = headerSafe(name);
       if (!fieldName) continue;
-      chunks.push(
-        Buffer.from(
-          `--${boundary}\r\n` +
-            `Content-Disposition: form-data; name="${fieldName}"\r\n` +
-            `\r\n` +
-            `${String(value)}\r\n`,
-          "utf8"
-        )
-      );
+      fields.push({ name: fieldName, value: String(value) });
     }
   }
 
   const fieldName = headerSafe(file.fieldName || "file") || "file";
   const mime = normalizeMime(file.mime, "application/octet-stream");
+  // Keep only the base name: callers sometimes pass a full client path ("C:\fakepath\memo.wav")
+  // or a hostile relative one ("../../secret.wav"); engines only ever need the leaf name.
   const rawName = String(file.filename == null ? "" : file.filename).trim();
-  const filename = headerSafe(rawName || defaultFilename(mime)) || "audio.wav";
+  const baseName = rawName.replace(/^.*[\\/]/, "");
+  const leafName = baseName === "." || baseName === ".." ? "" : baseName;
+  const filename = headerSafe(leafName || defaultFilename(mime)) || "audio.wav";
+
+  // Pick a random boundary that does not occur inside any field value or the file bytes, so a
+  // payload can never be mistaken for a part delimiter and truncate or split the upload.
+  let boundary = "";
+  let delimiter = null;
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const candidate = "----jackfield-" + crypto.randomBytes(16).toString("hex");
+    const candidateDelimiter = Buffer.from("--" + candidate, "latin1");
+    if (buffer.includes(candidateDelimiter)) continue;
+    if (fields.some((f) => Buffer.from(f.value, "utf8").includes(candidateDelimiter))) continue;
+    boundary = candidate;
+    delimiter = candidateDelimiter;
+    break;
+  }
+  if (!delimiter) {
+    throw new Error("buildMultipart: could not pick a boundary that is absent from the payload");
+  }
+
+  const chunks = [];
+  for (const field of fields) {
+    chunks.push(
+      Buffer.from(
+        `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="${field.name}"\r\n` +
+          `\r\n` +
+          `${field.value}\r\n`,
+        "utf8"
+      )
+    );
+  }
 
   chunks.push(
     Buffer.from(

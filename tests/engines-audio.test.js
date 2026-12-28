@@ -219,6 +219,95 @@ test("buildMultipart: file mime is reduced to a plain type/subtype and cannot in
   }
 });
 
+test("buildMultipart: boundary is re-drawn when a random candidate occurs in the file bytes or a field value", () => {
+  const crypto = require("node:crypto");
+  const realRandomBytes = crypto.randomBytes;
+  const candidate = (byte) => "----jackfield-" + String(byte).padStart(2, "0").repeat(16);
+  const special = (byte) => Buffer.alloc(16, byte);
+  const fileBytes = Buffer.from("RIFF payload " + "x".repeat(8), "utf8");
+
+  try {
+    // First candidate (0x00) occurs in the file bytes, second (0x01) in a field value, third is clean.
+    const payloadWithFirst = Buffer.concat([fileBytes, Buffer.from("\r\n--" + candidate(0) + "\r\n", "latin1"), Buffer.from([0x00, 0xff])]);
+    const calls = [];
+    const plan = [special(0), special(1), special(2)];
+    crypto.randomBytes = (n) => {
+      calls.push(n);
+      return plan[Math.min(calls.length - 1, plan.length - 1)];
+    };
+    const out = buildMultipart(
+      { model: "whisper-1", language: "en", note: "keeps --" + candidate(1) + "-- inline" },
+      { buffer: payloadWithFirst, filename: "memo.wav", mime: "audio/wav" }
+    );
+    assert.equal(calls.length, 3, "two colliding candidates were rejected before the clean one");
+    const boundary = boundaryOf(out.contentType);
+    assert.equal(boundary, candidate(2));
+    assert.equal(out.body.includes(Buffer.from("--" + candidate(0))), true, "payload keeps its own delimiter-like bytes");
+    const parts = parseMultipart(out.body, boundary);
+    assert.deepEqual(parts.map((p) => p.name), ["model", "language", "note", "file"]);
+    assert.equal(parts[1].text, "en");
+    assert.equal(parts[2].text, "keeps --" + candidate(1) + "-- inline");
+    assert.deepEqual(parts[3].content, payloadWithFirst, "file bytes survive byte-for-byte");
+
+    // A payload that matches every candidate is refused with a clear error instead of a corrupt body.
+    crypto.randomBytes = () => special(0);
+    const alwaysCollides = Buffer.from("--" + candidate(0) + "\r\n", "latin1");
+    assert.throws(
+      () => buildMultipart({ model: "m" }, { buffer: alwaysCollides, filename: "a.wav", mime: "audio/wav" }),
+      /boundary/i
+    );
+    assert.throws(
+      () => buildMultipart({ model: "--" + candidate(0) }, { buffer: fileBytes, filename: "a.wav", mime: "audio/wav" }),
+      /boundary/i
+    );
+    // File bytes still win over a clean prefix: only the actual "--boundary" delimiter counts.
+    const harmless = buildMultipart({ model: "m" }, { buffer: Buffer.from(candidate(3), "latin1"), filename: "a.wav", mime: "audio/wav" });
+    assert.equal(boundaryOf(harmless.contentType), candidate(0), "a boundary-looking string without the leading dashes is not a collision");
+    assert.deepEqual(parseMultipart(harmless.body, candidate(0))[1].content, Buffer.from(candidate(3), "latin1"));
+  } finally {
+    crypto.randomBytes = realRandomBytes;
+  }
+});
+
+test("buildMultipart: filenames are reduced to their base name before they reach the part header", () => {
+  const bytes = Buffer.from("RIFFdata");
+  const nameFor = (filename, mime = "audio/wav") => {
+    const out = buildMultipart({ model: "m" }, { buffer: bytes, filename, mime });
+    const parts = parseMultipart(out.body, boundaryOf(out.contentType));
+    assert.deepEqual(parts[1].content, bytes);
+    return parts[1].filename;
+  };
+  assert.equal(nameFor("C:\\Users\\me\\memo.wav"), "memo.wav");
+  assert.equal(nameFor("C:\\fakepath\\voice memo.wav"), "voice memo.wav");
+  assert.equal(nameFor("../../secret/memo.wav"), "memo.wav");
+  assert.equal(nameFor("/abs/path/clip.mp3", "audio/mpeg"), "clip.mp3");
+  assert.equal(nameFor("..\\..\\memo.ogg"), "memo.ogg");
+  assert.equal(nameFor("dir/"), "audio.wav", "a bare directory falls back to the mime default name");
+  assert.equal(nameFor("C:\\dir\\", "audio/mpeg"), "audio.mp3");
+  assert.equal(nameFor("weird\\x\r\nX-Injected: y.wav"), "x X-Injected: y.wav");
+  assert.equal(nameFor("../../.."), "audio.wav", "dot-only base names fall back too");
+  assert.equal(nameFor("C:\\dir\\..", "audio/mpeg"), "audio.mp3");
+
+  // The same sanitising applies to transcripts: engines receive only the leaf filename.
+  return withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ text: "ok" }));
+    },
+    async (origin, requests) => {
+      await transcribe({
+        engine: { url: origin },
+        model: "whisper-1",
+        file: { buffer: bytes, filename: "C:\\fakepath\\voice memo.wav", mime: "audio/wav" },
+      });
+      const parts = parseMultipart(requests[0].body, boundaryOf(requests[0].headers["content-type"]));
+      const filePart = parts.find((p) => p.name === "file");
+      assert.equal(filePart.filename, "voice memo.wav");
+      assert.deepEqual(filePart.content, bytes);
+    }
+  );
+});
+
 test("constants: default timeouts follow the spec", () => {
   assert.equal(DEFAULT_TIMEOUT_MS, 60000);
   assert.equal(LIST_TIMEOUT_MS, 4000);
