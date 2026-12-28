@@ -438,18 +438,18 @@
                   <tr><td><code>GET</code></td><td><code>/api/state</code></td><td>Mode, engines with their status, pipelines and recent runs in one reply.</td></tr>
                   <tr><td><code>GET</code> <code>POST</code></td><td><code>/api/pipelines</code></td><td>List pipelines, or create one from <code>{"name", "description", "inputs", "steps"}</code>.</td></tr>
                   <tr><td><code>GET</code> <code>PUT</code> <code>DELETE</code></td><td><code>/api/pipelines/:id</code></td><td>Read, replace or remove a pipeline.</td></tr>
-                  <tr><td><code>POST</code></td><td><code>/api/pipelines/:id/duplicate</code></td><td>Copy any pipeline so it can be changed without touching the original.</td></tr>
+                  <tr><td><code>POST</code></td><td><code>/api/pipelines/:id/duplicate</code></td><td>Copy a pipeline so a starter can be changed without losing the original.</td></tr>
                   <tr><td><code>POST</code></td><td><code>/api/runs</code></td><td>Start a run with <code>{"pipelineId", "inputs"}</code>. Answers 202 with the queued run.</td></tr>
                   <tr><td><code>GET</code></td><td><code>/api/runs</code></td><td>List recent runs, newest first. Accepts <code>limit</code> and <code>pipelineId</code>.</td></tr>
                   <tr><td><code>GET</code> <code>DELETE</code></td><td><code>/api/runs/:id</code></td><td>Read a run with every step and output, or delete it together with its artifacts.</td></tr>
                   <tr><td><code>POST</code></td><td><code>/api/runs/:id/cancel</code></td><td>Stop a queued or running run.</td></tr>
-                  <tr><td><code>GET</code></td><td><code>/api/stream</code></td><td>Server-sent events: <code>hello</code> on connect, then a <code>run</code> event whenever a run changes.</td></tr>
+                  <tr><td><code>GET</code></td><td><code>/api/stream</code></td><td>Server-sent events: <code>hello</code> on connect, then <code>run</code> whenever a run changes.</td></tr>
                   <tr><td><code>GET</code> <code>POST</code></td><td><code>/api/engines</code></td><td>List registered engines, or register one with <code>{"kind", "name", "url", "config"}</code>.</td></tr>
                   <tr><td><code>GET</code> <code>PATCH</code> <code>DELETE</code></td><td><code>/api/engines/:id</code></td><td>Read an engine (checking it again), change it, or remove it.</td></tr>
                   <tr><td><code>POST</code></td><td><code>/api/engines/:id/refresh</code></td><td>Check an engine again without changing anything.</td></tr>
                   <tr><td><code>POST</code></td><td><code>/api/engines/discover</code></td><td>Probe this machine for engines on their usual ports. Pass <code>{"add": true}</code> to register what it finds.</td></tr>
                   <tr><td><code>POST</code></td><td><code>/api/uploads?name=…</code></td><td>Upload audio or an image (20 MB at most) and get an artifact id to pass as an audio or image input.</td></tr>
-                  <tr><td><code>GET</code></td><td><code>/api/artifacts/:id</code></td><td>Play, view or download a generated or uploaded file. Add <code>?download=1</code> to save it.</td></tr>
+                  <tr><td><code>GET</code></td><td><code>/api/artifacts/:id</code></td><td>Play or download a generated file. Add <code>?download=1</code> to save it.</td></tr>
                 </tbody>
               </table>
             </div>
