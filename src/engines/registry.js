@@ -219,7 +219,11 @@ async function refreshEngine(engine, { timeoutMs } = {}) {
     const adapter = adapterFor(engine.kind);
     if (!adapter || typeof adapter.listModels !== "function") throw new Error("The adapter for " + engine.kind + " is not available.");
     const cap = capabilityOfKind(engine.kind);
-    const result = engine.kind === "stt" || engine.kind === "tts" ? await adapter.listModels(engine, cap) : await adapter.listModels(engine);
+    const options = { timeoutMs: t };
+    const result =
+      engine.kind === "stt" || engine.kind === "tts"
+        ? await adapter.listModels(engine, cap, options)
+        : await adapter.listModels(engine, options);
     const models = normalizeModels(result && result.models ? result.models : result);
     return { online: true, models, checkedAt, error: null };
   } catch (err) {
