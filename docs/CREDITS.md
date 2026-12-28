@@ -45,3 +45,6 @@ mustard `#D9A21B`, blue `#4C7FB8`.
 Product screenshots under `docs/screenshots/` are captures of jackfield running in demo mode.
 Demo-mode image and audio artifacts are produced locally by the built-in demo engines described in
 `docs/DEMO.md`; they are not part of `docs/assets/`.
+| `docs/assets/illustrations/record-player.png` | 1200 × 900 | Mustard portable record player with a cream platter, an ink vinyl disc with groove rings and a blank cream centre label, an ink tone arm and carry bar, beside one closed teal rolled cable coil |
+| `docs/assets/illustrations/birdhouse.png` | 1200 × 900 | Mustard gabled birdhouse with a teal roof, one round ink entry hole, a mustard perch peg and a cream post, beside one closed signal-orange rolled cable coil |
+| `docs/assets/illustrations/fishbowl.png` | 1200 × 900 | Round cream glass fishbowl holding flat teal water and one signal-orange fish, on a mustard ring stand, beside one closed mustard rolled cable coil |
