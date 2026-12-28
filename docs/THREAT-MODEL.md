@@ -8,7 +8,7 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (code at `8792677`, thirtieth review pass; deltas re-checked since `5a76e29`: `b368bc6`/`bc33a33`/`7af1297` late from the previous pass, then `744334e`/`1db1908`/`a2d457e`/`80f3d3a`/`3c16e33`/`3690546`/`8792677` in this pass; before that `47be0c4`/`e01aaa6`/`a0a8636`/`5180c4f`/`b92d506` in the twenty-ninth, `06b7f5d`/`be70848`/`aff6e04`/`85197a1`/`8c90a4d` in the twenty-eighth, `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd`/`4fbadc7`/`9ff7593` in the twenty-seventh, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (code at `8792677` plus late `2f89775`/`1e35be4`, thirtieth review pass; deltas re-checked since `5a76e29`: `b368bc6`/`bc33a33`/`7af1297` late from the previous pass, then `744334e`/`1db1908`/`a2d457e`/`80f3d3a`/`3c16e33`/`3690546`/`8792677` in this pass and `2f89775`/`1e35be4` late during the push; before that `47be0c4`/`e01aaa6`/`a0a8636`/`5180c4f`/`b92d506` in the twenty-ninth, `06b7f5d`/`be70848`/`aff6e04`/`85197a1`/`8c90a4d` in the twenty-eighth, `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd`/`4fbadc7`/`9ff7593` in the twenty-seventh, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -663,8 +663,9 @@ surface. `6b06fdc` only adds CI checks (image file bytes `cmp`, healthcheck prob
 the logged token passed via `-e` inside the job, no new triggers, permissions or untrusted
 interpolation). No open finding; `SR-019`–`SR-021` remain informational and out of scope.
 
-Re-checked at `8792677` (thirtieth pass; commits `5a76e29`..`8792677`, including the late
-`b368bc6`/`bc33a33`/`7af1297` from the previous pass): **no open finding.**
+Re-checked at `8792677` plus late `2f89775`/`1e35be4` pulled during the pass push (thirtieth pass;
+commits `5a76e29`..`1e35be4`, including the late `b368bc6`/`bc33a33`/`7af1297` from the previous
+pass): **no open finding.**
 - `a2d457e` `src/runner.js` (+ `jackfield.js`, `tests/runner.test.js`): rendered engine inputs are
   capped with `capText(render(...), MAX_TEXT)` before any adapter call — LLM `system` and `prompt`
   (`:934-935`), STT audio reference (`:948`), TTS text (`:978`), image prompt and negative prompt
@@ -693,6 +694,13 @@ Re-checked at `8792677` (thirtieth pass; commits `5a76e29`..`8792677`, including
   trigger, permission, secret or untrusted interpolation. `1db1908` tests only (`tests/server.test.js`
   pins the 15 s SSE heartbeat and stream reuse after idle); `3690546` screenshots only;
   `bc33a33`/`7af1297` documentation notes.
+- Late deltas pulled during the push: `1e35be4` `src/demo.js` (+ `jackfield.js`, tests,
+  `docs/DEMO.md`) replaces the three fixed fallback topic strings in `questionReply()` with a
+  frozen `QUESTION_FALLBACKS` table keyed by the existing `questionShape()` result and defaulting
+  to the advice entry. Output is still plain demo string text via the existing text-only renderer;
+  no new regex, request, path or DOM surface. `2f89775` updates `docs/USAGE.md`, `docs/FAQ.md`
+  and `docs/ENGINES.md` only (documents the 100,000-character cap on engine inputs and the joined
+  validation-list errors; no command, flag, URL or security-claim change).
 
 Re-verified unchanged on the tree: token gate `src/server.js:901-951` (hashed `timingSafeEqual`,
 GET/HEAD-only `?token=`, same-path 303, `HttpOnly; SameSite=Strict` HMAC cookie), Host guard,
