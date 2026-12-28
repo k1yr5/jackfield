@@ -156,18 +156,24 @@ function contentToText(content) {
 }
 
 // Newer chat-completions replies can decline to answer instead of producing text: the message
-// then carries a `refusal` string (content is null or absent), or a content array holds parts
-// shaped { type: "refusal", refusal: "..." }. Such replies are errors with the engine's own
-// reason rather than an empty answer. The content array is walked with an explicit stack, the
-// same way collectParts does, so deeply nested junk cannot overflow the call stack.
+// then carries a `refusal` string (content is null or absent), or a content part shaped
+// { type: "refusal", refusal: "..." } (in a content array, or on its own the way a lone text
+// part may be serialized). Such replies are errors with the engine's own reason rather than an
+// empty answer. The content array is walked with an explicit stack, the same way collectParts
+// does, so deeply nested junk cannot overflow the call stack.
 function refusalFromMessage(message) {
   if (!message || typeof message !== "object") return "";
   const direct = typeof message.refusal === "string" ? message.refusal.trim() : "";
   if (direct) return direct;
-  if (!Array.isArray(message.content)) return "";
+  const content = message.content;
+  if (content && typeof content === "object" && !Array.isArray(content)) {
+    if (content.type === "refusal" && typeof content.refusal === "string") return content.refusal.trim();
+    return "";
+  }
+  if (!Array.isArray(content)) return "";
   const found = [];
   const stack = [];
-  for (let i = message.content.length - 1; i >= 0; i--) stack.push(message.content[i]);
+  for (let i = content.length - 1; i >= 0; i--) stack.push(content[i]);
   while (stack.length > 0) {
     const item = stack.pop();
     if (Array.isArray(item)) {

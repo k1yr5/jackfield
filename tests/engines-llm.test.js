@@ -1741,6 +1741,8 @@ test("openai.chat reports refusals from message.refusal and refusal content part
       if (prompt === "empty-array") return reply({ content: [], refusal: "No." });
       if (prompt === "empty-string") return reply({ content: "", refusal: "Nope." });
       if (prompt === "refusal-part") return reply({ content: [{ type: "refusal", refusal: "Not allowed." }] });
+      if (prompt === "lone-refusal-part") return reply({ content: { type: "refusal", refusal: "  Solo no.  " } });
+      if (prompt === "lone-text-part") return reply({ content: { type: "text", text: "Solo answer." } });
       if (prompt === "nested-refusal-part") {
         return reply({ content: [[{ type: "refusal", refusal: 7 }], [{ type: "refusal", refusal: "Deep no." }], [{ type: "refusal", refusal: "Second reason." }]] });
       }
@@ -1768,6 +1770,8 @@ test("openai.chat reports refusals from message.refusal and refusal content part
       await assert.rejects(chat("empty-array"), /refused to answer: No\.$/);
       await assert.rejects(chat("empty-string"), /refused to answer: Nope\.$/);
       await assert.rejects(chat("refusal-part"), /refused to answer: Not allowed\.$/);
+      // A lone refusal part object (not wrapped in an array) carries its reason the same way.
+      await assert.rejects(chat("lone-refusal-part"), /^Error: OpenAI-compatible engine refused to answer: Solo no\.$/);
       // Nested refusal parts are flattened in order, joined by a space; non-string refusals are skipped.
       await assert.rejects(chat("nested-refusal-part"), /refused to answer: Deep no\. Second reason\.$/);
       // Long refusals are trimmed like other error details (200 characters plus an ellipsis).
@@ -1784,8 +1788,9 @@ test("openai.chat reports refusals from message.refusal and refusal content part
       assert.deepEqual(await chat("text-and-refusal"), { text: "Here you go.", model: "m" });
       assert.deepEqual(await chat("text-part-and-refusal"), { text: "Real answer.", model: "m" });
       assert.deepEqual(await chat("whitespace-content-and-refusal"), { text: "  ", model: "m" });
+      assert.deepEqual(await chat("lone-text-part"), { text: "Solo answer.", model: "m" });
 
-      assert.equal(requests.length, 12);
+      assert.equal(requests.length, 14);
       for (const record of requests) assertNoAuthHeaders(record);
     }
   );
