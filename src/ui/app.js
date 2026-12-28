@@ -376,6 +376,7 @@
     var cls = "toast";
     if (kind === "error") cls += " is-error";
     else if (kind === "ok") cls += " is-ok";
+    else if (kind === "warn") cls += " is-warn";
     els.toast.className = cls + " is-visible";
     els.toast.textContent = String(message);
     toastTimer = setTimeout(function () {
@@ -384,7 +385,7 @@
         els.toast.textContent = "";
         els.toast.className = "toast";
       }
-    }, kind === "error" ? 6500 : 4000);
+    }, kind === "error" || kind === "warn" ? 6500 : 4000);
   }
 
   function setBtnBusy(btn, busy, busyLabel) {
@@ -3447,7 +3448,7 @@
         var online = Boolean(status && status.online);
         var label = engine ? engine.name : name || info.option;
         var message = 'Added "' + label + '" — ' + (online ? "online." : "offline" + (status && status.error ? ": " + status.error : "."));
-        toast(message, online ? "ok" : "error");
+        toast(message, online ? "ok" : "warn");
         els.formEngine.reset();
         if (els.engConfig) els.engConfig.value = "{}";
         syncEngineUrlForKind(false);

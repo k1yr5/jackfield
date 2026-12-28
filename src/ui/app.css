@@ -429,6 +429,7 @@ textarea.code, input.code, .code-input { font-family: var(--font-mono); font-siz
 .toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
 .toast.is-error { background: var(--err); color: #fff; }
 .toast.is-ok { background: var(--ok); color: #fff; }
+.toast.is-warn { background: var(--mustard); color: var(--ink); }
 
 /* ---------- workbench cards, run rows, run summary and editor inputs (classes emitted by app.js) ---------- */
 .ui-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
