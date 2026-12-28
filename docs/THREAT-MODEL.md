@@ -8,7 +8,7 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `df29ee4`, fifteenth review pass; deltas re-checked at
+Review status at the time of writing (commit `a0713b2`, fifteenth review pass; deltas re-checked at
 `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
@@ -229,6 +229,38 @@ add no new exposure:
   fixed `127.0.0.1` list; `src/ui/app.js` unchanged since `6e57a0b`; `src/artifacts.js` id
   pattern `^art_[a-z0-9]{6,32}$` (`:47`) and the 20 MB upload cap (`:40-41`) unchanged.
   `node scripts/build.mjs --check` at `df29ee4`: OK (17 modules).
+
+Late deltas landed on `main` while this pass was being pushed (reviewed at `e0442f8`; these notes
+are committed on top), no new issue:
+- `3168d3e` `src/engines/ollama.js` / `src/engines/openai.js`: `timeoutFor` now clamps to
+  `MAX_TIMEOUT_MS = 2147483647` (largest 32-bit signed timer). Verified in Node at `e0442f8`:
+  `AbortSignal.timeout(2147483648)` overflows to a 1 ms timer (`TimeoutOverflowWarning`), and
+  `AbortSignal.timeout(1e12)` throws `RangeError`, which `http.js` reports as "Could not reach the
+  engine"; the clamp removes both for the LLM adapters. Defense in depth only: `validateEngineInput`
+  (`src/engines/registry.js:159-160`) already limits `config.timeoutMs` to 250–600000 ms and
+  `src/runner.js` passes no step-level timeout. `audio.js` `timeoutFor`, `comfyui.js` / `a1111.js`
+  `resolveTimeout` and `src/engines/http.js:49` still take a caller-supplied value as is —
+  unreachable through the HTTP API, programmatic-only, recorded as `SR-017` (INFO) with a suggested
+  central clamp in `rawFetch`. A configured `2147483647` ms now really waits about 24.8 days until
+  the run is cancelled; that is the value the token holder asked for.
+- `f55037f` `src/engines/audio.js`: `listModels` offers `config.model` then `config.defaultModel`
+  (trimmed, non-strings and "auto" ignored, deduplicated) ahead of listed ids and as fallback when
+  `/v1/models` fails or is empty. Both come from validator-checked engine config (`defaultModel`
+  ≤ 80 chars, `registry.js:156-157`), are returned as `{id}` entries rendered as text, and the
+  runner caps the model it sends at 80 chars; no new request target or header.
+- `e0442f8` `src/ui/index.html:152`: a `sr-only` `h2` heading for the pipeline list; static markup
+  only, `src/ui/bundle.js` / `jackfield.js` rebuilt in sync (`build.mjs --check` OK at `e0442f8`).
+- Second wave landed while pushing (reviewed at `a0713b2`): **`SR-016` is fixed in `d3e3bcb`.**
+  `src/engines/openai.js` `collectParts` now walks nested part arrays with an explicit stack
+  (nested arrays pushed back in reverse, so order is preserved) instead of recursing; a malformed
+  reply with thousands of nested arrays ends in the normal "without text content" error, and
+  `tests/engines-llm.test.js` covers it (47/47 pass at `a0713b2`). `8c8e2ec` `src/demo.js` adds
+  framing words to `STOP_WORDS` and extends the two `questionShape` regexes with flat literal
+  alternatives (`good\s+(?:way|place|…)`, `best\s+(?:…)`, `explain|describe|tell\s+me\s+about|walk\s+me\s+through`);
+  timed at `a0713b2` on 98,000–150,000-character adversarial inputs: 0–3 ms each, still plain
+  string output. `4526556` is a `CREDITS.md` line only, `71ac515` adds a documentation PNG,
+  `987e406` edits `CHANGELOG.md` / `CONTRIBUTING.md`, `a28ea08` and `a0713b2` are tests only
+  (the latter runs a starter through the standalone bundle in a temp dir).
 
 ## 1. What jackfield is (and is not)
 
@@ -585,7 +617,8 @@ dependencies to pull in at build time:
 | Hostile engine redirects request elsewhere | `redirect: "error"` in `http.js`, used by every adapter | In place (`src/engines/http.js`; SR-011 fixed in `5e0a959`, SR-012 fixed in `51585b1`) |
 | Hostile engine picks artifact mime (`text/html`, `image/svg+xml`) | Artifact CSP `sandbox` + `nosniff` + serve-side allow-list; ComfyUI sniffs raster bytes, TTS rejects non-audio types, runner folds mimes onto canonical sets | In place (SR-003 fixed in `9f1e5bc`; SR-013 fixed in `1e29f6d`, `00c8ca8`, `25afea8`) |
 | Hostile engine returns huge chat/transcript text or model names | Runner caps text output at 100,000 chars and engine-returned model names at 80 chars, clamps image numbers, before storing/broadcasting | In place (`src/runner.js`; SR-014 fixed in `0bac8b2`) |
-| Hostile engine returns odd JSON shapes (nested content-part arrays) | OpenAI reply parsing tolerates nested arrays and `{ value }` text parts; recursion depth is unconstrained (`SR-016`, INFO) but a `RangeError` only fails that step with a short error | Noted, accepted for 0.1.x (`src/engines/openai.js`; depth cap suggested) |
+| Hostile engine returns odd JSON shapes (nested content-part arrays) | OpenAI reply parsing tolerates nested arrays and `{ value }` text parts; `collectParts` walks them with an explicit stack, so malformed nesting ends in the normal "without text content" error | In place (`src/engines/openai.js`; `SR-016` fixed in `d3e3bcb`, verified in the fifteenth pass) |
+| Operator sets a huge engine timeout (e.g. `config.timeoutMs: 1e12`) | Validator limits it to 250–600000 ms (`src/engines/registry.js:159-160`); runner passes no step timeout; ollama/openai additionally clamp to the 32-bit timer limit (`3168d3e`) | In place for the HTTP API; audio/image adapters rely on the validator (`SR-017`, INFO, programmatic-only; central clamp in `http.js:49` suggested) |
 | SSRF beyond configured engines | Discovery probes are fixed loopback ports only; engine URLs only set by token holder | In place (`src/engines/registry.js`) |
 | Resource exhaustion (SSE, connections, body, history, generated artifacts) | 24 SSE clients, 256 connections, 20 s/30 s timeouts, 512 KB JSON body, 300 run history cap, 4 MB per-client SSE queue guard, 64 MB `saveBuffer` cap, 100k-char step text cap | In place (`src/server.js`, `src/artifacts.js`, `src/runner.js`, `src/engines/http.js` streaming caps `77c4c18`) |
 | Brute force of token | 144-bit token, no lockout needed; local-first | By design |
