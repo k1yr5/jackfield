@@ -22,6 +22,7 @@ were created for this project and are distributed under the same license.
 | `docs/assets/illustrations/kettle.png` | 1200 × 900 | Warm kitchen-corner still life: teal enamel kettle with an arched orange handle and mustard knob, a folded mustard tea towel with three teal stripes, and one closed orange rolled cable coil |
 | `docs/assets/illustrations/plant.png` | 1200 × 900 | Teal ceramic planter on a cream saucer holding a five-leaf rubber plant beside one closed signal-orange rolled cable coil |
 | `docs/assets/illustrations/spools.png` | 1200 × 900 | Three cable reels in orange, teal and mustard wound with braided cable, one loose muted-blue lead looping down into a rolled coil |
+| `docs/assets/illustrations/radio.png` | 1200 × 900 | Mid-century tabletop radio in muted blue with mustard five-slot speaker panel, cream round tuning dial and two knobs, beside one closed teal rolled cable coil |
 
 Art direction palette: putty `#EFEAE1`, ink `#1C1B18`, signal orange `#E4572E`, teal `#1E7F78`,
 mustard `#D9A21B`, blue `#4C7FB8`.
