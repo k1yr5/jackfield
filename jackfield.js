@@ -988,7 +988,10 @@ const STOP_WORDS = new Set(
     "between difference differences versus vs way ways keep keeps keeping little turn turns turning " +
     "new actually basically simply bit sort kind " +
     "someone anyone everyone sentences sentence words word paragraph paragraphs one two three " +
-    "four five six seven eight nine ten first second third example examples work works working"
+    "four five six seven eight nine ten first second third example examples work works working " +
+    "i'm i've i'd i'll you're you've you'll we're we've we'll they're they've they'll " +
+    "it's that's there's here's what's who's let's don't doesn't didn't can't couldn't won't " +
+    "wouldn't shouldn't isn't aren't wasn't weren't haven't hasn't hadn't"
   ).split(/\s+/)
 );
 
@@ -1387,20 +1390,46 @@ function summarySentences(body) {
   return out;
 }
 
+// A prompt that is nothing but the summarising instruction ("Summarize:", "Summarize the
+// following:", "Please summarize the text below:", "TL;DR:") has no content to condense, even
+// when it ends with a colon or names the document. Anything that carries real content after the
+// instruction ("Summarize this: The bench is tidy.") or spans several lines is still summarized.
+const SUMMARY_ONLY = new RegExp(
+  "^(?:(?:please|kindly)\\s+)?" +
+    "(?:(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?)?" +
+    "(?:" +
+    "(?:summari[sz]e|condense|digest|tl;?dr)" +
+      "(?:\\s+(?:(?:the|these|this|those|that|my|our|your)\\s+)?" +
+      "(?:[\\w'’-]+\\s+){0,4}?" +
+      "(?:notes?|text|document|article|page|content|paragraph|passage|e-?mails?|transcript|following|below|above|it|this|that)" +
+      "(?:\\s+(?:below|above|for me|please|in bullets?|in bullet points?|into bullets?|as bullets?))*" +
+    ")?" +
+    "|(?:give|write|make|pull|produce|create|draft|prepare|build|put together|get)\\s+(?:me\\s+|us\\s+)?" +
+      "(?:a\\s+|an\\s+|the\\s+)?(?:quick\\s+|short\\s+|brief\\s+)?(?:summary|summaries|tl;?dr|digest|bullets?|bullet points?|key points|takeaways?)" +
+      "(?:\\s+(?:please|for me))?" +
+    "|(?:i\\s+(?:need|want)|i(?:'d| would)\\s+like)\\s+(?:a\\s+|an\\s+|the\\s+)?(?:quick\\s+|short\\s+)?(?:summary|summaries|tl;?dr|digest)" +
+    ")$",
+  "i"
+);
+
+function isSummaryInstructionOnly(compact) {
+  if (!compact || /\n/.test(compact)) return false;
+  const s = collapse(compact).replace(/[\s:;,.!]+$/, "");
+  return Boolean(s) && SUMMARY_ONLY.test(s);
+}
+
 function summaryReply(prompt) {
   const raw = cleanText(prompt).replace(/\r/g, "").trim();
   const compact = raw.split("\n").map((l) => l.trim()).filter(Boolean).join("\n");
   const stripped = stripLeadInstruction(raw, SUMMARY_INSTRUCTION);
-  // A prompt that is only the instruction ("Give me a summary", "Can you summarize the key
-  // points of this article?", "Summarize the meeting notes please") has nothing to condense;
-  // quoting the instruction back as a bullet would be noise, so treat it as an empty input.
-  // "Summarize the bench is tidy" carries real content and is still summarized normally.
+  // A prompt that is only the instruction ("Give me a summary", "Summarize the following:",
+  // "Can you summarize the key points of this article?", "Summarize the meeting notes please")
+  // has nothing to condense; quoting the instruction back as a bullet would be noise, so treat
+  // it as an empty input. "Summarize the bench is tidy" carries real content and is still
+  // summarized normally.
   const nounRequest =
     /\b(?:give|write|make|create|draft|prepare|produce|build|need|want|like|get)\b[^.\n]{0,36}\b(?:summary|summaries|tl;?dr|digest|bullets?|bullet points?|key points|takeaways?)\b/i.test(compact);
-  const docOnly =
-    /^(?:summari[sz]e|condense|digest)\s+(?:the|these|this|my|our|your|that|those)?\s*(?:\w+\s+){0,2}(?:notes?|text|document|article|page|content|paragraph|passage|e-?mail|transcript|following|it|this|that)\s*(?:please)?\s*[.!]?$/i.test(
-      compact
-    );
+  const docOnly = isSummaryInstructionOnly(compact);
   const questionForm = /\?\s*$/.test(compact);
   const bareInstruction =
     stripped === compact && !/\n/.test(compact) && PROMPT_SUMMARY_REQUEST.test(compact) && (nounRequest || docOnly || questionForm);

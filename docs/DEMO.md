@@ -99,7 +99,10 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    length notes for short inputs. A prompt that is only the instruction ("Give me a summary",
    "Can you summarize the key points of this article?", "Summarize the meeting notes please")
    has nothing to condense, so it is answered with the empty-input bullets instead of quoting
-   the instruction back. A prompt that carries content after the instruction ("Summarize the
+   the instruction back. The same applies when the bare instruction ends with a colon or names
+   the document without supplying it ("Summarize:", "Summarize:⏎⏎", "Summarize the following:",
+   "Please summarize the following:", "Summarize the text below:", "Summarize the key points of
+   this article", "TL;DR:", "Summarize the meeting notes:"). A prompt that carries content after the instruction ("Summarize the
    bench is tidy", "Summarize this: …") is summarized normally. List markers (`- `, `1. `),
    checkboxes, emphasis markers and markdown headings are stripped before sentences are
    split, so a numbered list stays one bullet per item instead of turning `1.` into a bullet,
@@ -116,7 +119,8 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    decides, so a block of notes that happens to mention a question later stays out of this
    branch. Domain nouns such as `action`, `item`, `task` and `list` are kept as keywords
    rather than treated as filler, while comparison filler (`between`, `difference`, `versus`,
-   `vs`) and weak lead-ins (`way`, `keep`, `little`, `turn`, `new`, `actually`) are skipped so
+   `vs`), weak lead-ins (`way`, `keep`, `little`, `turn`, `new`, `actually`) and common
+   contractions (`i'm`, `you're`, `it's`, `don't`, `can't` and similar) are skipped so
    "What's the difference between HTTP and HTTPS?" answers about `http` and `https`, and "What
    is a good way to keep patch cables tidy on a small bench?" answers about `patch`, `cables`,
    `tidy` and `small`.

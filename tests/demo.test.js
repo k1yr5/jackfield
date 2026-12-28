@@ -1265,3 +1265,64 @@ test("chat extracts numbered lines written without a space after the marker", as
   const plain = await demo.chat({ prompt: "3.5 hours were spent on planning. The kettle is warm." });
   assert.ok(plain.text.includes("- Gist: 3.5 hours were spent on planning."));
 });
+
+test("chat does not quote a bare summary instruction with a colon or document reference", async () => {
+  for (const prompt of [
+    "Summarize:",
+    "Summarize:\n\n",
+    "Summarize the following:",
+    "Please summarize the following:",
+    "Summarize the text below:",
+    "Summarize these notes below:",
+    "Please summarize the notes below.",
+    "Summarize the key points of this article",
+    "TL;DR:",
+    "Summarize the meeting notes:",
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Summary\n/, JSON.stringify(prompt));
+    const bullets = res.text.split("\n").filter((l) => l.startsWith("- "));
+    assert.equal(bullets.length, 3, JSON.stringify(prompt));
+    assert.ok(bullets[0].includes("No text was provided"), `empty-input bullets for: ${JSON.stringify(prompt)}`);
+    const instruction = prompt.trim().replace(/[:.]+$/, "").toLowerCase();
+    assert.ok(!bullets.some((b) => b.toLowerCase().startsWith(`- ${instruction}`)), `instruction not echoed for: ${JSON.stringify(prompt)}`);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, JSON.stringify(prompt));
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${JSON.stringify(prompt)}`);
+  }
+
+  // Real content after the instruction, with or without a colon or a newline, is still summarized.
+  const colon = await demo.chat({ prompt: "Summarize the following: The bench is tidy. The cables are labeled. The kettle is warm." });
+  assert.match(colon.text, /^Summary\n/);
+  assert.deepEqual(
+    colon.text.split("\n").filter((l) => l.startsWith("- ")),
+    ["- The bench is tidy.", "- The cables are labeled.", "- The kettle is warm."]
+  );
+  const lines = await demo.chat({ prompt: "Summarize:\nThe launch is Friday. Testing starts Monday. Tickets go live Tuesday." });
+  assert.match(lines.text, /^Summary\n/);
+  assert.ok(lines.text.includes("- The launch is Friday."));
+  assert.ok(!lines.text.includes("No text was provided"));
+
+  // A request written as the closing line after the notes keeps working too.
+  const closing = await demo.chat({ prompt: "The kitchen is over budget. The tiles arrived late.\nSummarize the notes above." });
+  assert.match(closing.text, /^Summary\n/);
+  assert.ok(closing.text.includes("- The kitchen is over budget."));
+  assert.ok(closing.text.includes("- The tiles arrived late."));
+  assert.ok(!closing.text.includes("above."));
+});
+
+test("chat question answers skip filler contractions when picking keywords", async () => {
+  const res = await demo.chat({ prompt: "Explain event loops like I'm five." });
+  assert.match(res.text, /^Your question touches on event and loops, /);
+  const opening = res.text.split("\n")[0];
+  assert.ok(!/\bi'm\b/i.test(opening));
+  assert.ok(!/\bfive\b/i.test(opening));
+  assert.equal(res.text.split(DEMO_NOTE).length - 1, 1);
+
+  const other = await demo.chat({ prompt: "How do I keep a sourdough starter healthy if I'm away?" });
+  assert.match(other.text, /^Your question touches on /);
+  assert.ok(other.text.includes("sourdough"));
+  assert.ok(other.text.includes("starter"));
+  assert.ok(other.text.includes("healthy"));
+  assert.ok(!/\bi'm\b/i.test(other.text.split("\n")[0]));
+  assert.equal(other.text.split(DEMO_NOTE).length - 1, 1);
+});
