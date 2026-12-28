@@ -3601,7 +3601,7 @@
       [{ items: ["POST"] }, { code: "/api/uploads?name=…" }, "Upload audio or an image (20 MB at most) and get an artifact id to pass as an audio or image input."],
       [{ items: ["GET"] }, { code: "/api/artifacts/:id" }, "Play or download a generated file. Add ?download=1 to save it."]
     ];
-    els.apiContent.appendChild(apiCard("api-endpoints-heading", "Endpoints", "Main routes. Uploads take a raw body with the file's own content type; artifacts are served back as files.", [apiTable(["Method", "Path", "What it does"], endpoints, { label: "API endpoints", caption: "Main routes. Uploads take a raw body with the file's own content type; artifacts are served back as files." })]));
+    els.apiContent.appendChild(apiCard("api-endpoints-heading", "Endpoints", null, [apiTable(["Method", "Path", "What it does"], endpoints, { label: "API endpoints", caption: "Main routes. Uploads take a raw body with the file's own content type; artifacts are served back as files." })]));
 
     var curl = [
       "# Start a run (202 Accepted; the reply carries the run id)",
