@@ -54,9 +54,19 @@ refused by `fetch()` anyway, so embedded credentials never worked and nothing is
 `demo.js` gist extraction strips list markers and markdown headings line by line with bounded
 single-pass regexes over already-capped text; `index.html` only adds `aria-required`,
 `aria-expanded` and `tabindex`/`role`/`aria-label` on the static API example; the UI commits
-`dcdc392` and `cfb4c8f` are covered in §4.4. `src/server.js`, the engine client, the adapters'
-HTTP paths, `runner.js`, `artifacts.js`, `store.js` and `cli.js` did not change after
-`0e2e738`; the checks in the eighth pass still hold.
+`dcdc392` and `cfb4c8f` are covered in §4.4. `src/engines/http.js`, the adapters' HTTP paths,
+`artifacts.js`, `store.js`, `cli.js` and `template.js` did not change after `0e2e738`; the
+checks in the eighth pass still hold.
+
+Late deltas landed on `main` while this pass was being pushed (reviewed at `377c272`; this
+commit is rebased on top, `5c004af`), no new issues: `server.js` now accepts a JSON body only
+when the media type is exactly `application/json` (parameters ignored) rather than a substring
+match, which is strictly tighter against cross-site form posts; `runner.js` selects engines
+registry-first and passes any preset model through the same 80-character `capModel` (only
+store-backed engines and step capability/kind feed the choice); `openai.js` accepts a lone
+`{type, text}` content part object as plain text; `demo.js` detects a request on the closing
+line with bounded regexes over runner-capped text. The remaining commits in that range are
+tests and docs.
 
 ## 1. What jackfield is (and is not)
 
