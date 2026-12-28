@@ -778,6 +778,8 @@ describe("jackfield server (demo mode)", { skip }, () => {
         ["empty name", { name: "" }, /name/i],
         ["name over 60 chars", { name: "n".repeat(61) }, /name/i],
         ["config not an object", { config: ["nope"] }, /config/i],
+        ["enabled not a boolean", { enabled: "false" }, /enabled/i],
+        ["enabled numeric", { enabled: 1 }, /enabled/i],
         ["timeoutMs out of range", { config: { timeoutMs: 5 } }, /timeoutMs/i],
         ["defaultModel not text", { config: { defaultModel: 42 } }, /defaultModel/i],
       ];
@@ -2989,6 +2991,85 @@ describe("jackfield server (live mode with a local Ollama stub)", { skip }, () =
     assert.ok(!/\n\s+at\s/.test(run.error), "run error must not contain a stack trace");
     assert.ok(!/ECONNREFUSED|EADDRNOTAVAIL|node:internal|fetch failed/i.test(run.error), `run error should be a readable message, not a raw socket error: ${run.error}`);
     assert.match(run.error, /Stub Ollama|model/i, "run error should name the engine or the missing model");
+  });
+});
+
+describe("live discovery against an Ollama stub on the default port", { skip }, () => {
+  const DISCOVER_MODEL = "discover-stub:latest";
+
+  function listenOnDefaultOllamaPort() {
+    return new Promise((resolve, reject) => {
+      const s = http.createServer((req, res) => {
+        const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+        if (req.method === "GET" && pathname === "/api/tags") {
+          res.writeHead(200, { "content-type": "application/json" });
+          return res.end(JSON.stringify({ models: [{ name: DISCOVER_MODEL, model: DISCOVER_MODEL, size: 4096 }] }));
+        }
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "not found" }));
+      });
+      s.once("error", reject);
+      s.listen(11434, "127.0.0.1", () => resolve(s));
+    });
+  }
+
+  test("POST /api/engines/discover probes localhost, reports registered, and add:true registers the engine", { timeout: 20000 }, async (t) => {
+    let stub;
+    try {
+      stub = await listenOnDefaultOllamaPort();
+    } catch (err) {
+      if (err && err.code === "EADDRINUSE") {
+        t.skip("port 11434 is already in use on this machine; cannot bind the discovery stub");
+        return;
+      }
+      throw err;
+    }
+    let srv = null;
+    try {
+      srv = await startServer({ demo: false });
+      const initial = await get(srv.base, "/api/engines");
+      assert.equal(initial.status, 200);
+      assert.deepEqual(initial.json.engines, [], "live mode starts with no registered engines");
+
+      const dry = await post(srv.base, "/api/engines/discover", { add: false });
+      assert.equal(dry.status, 200, dry.text.slice(0, 240));
+      assert.equal(typeof dry.json.probed, "number");
+      assert.ok(dry.json.probed >= 1, "probed count should be reported");
+      assert.equal(dry.json.added, 0, "add:false must not register anything");
+      const found = dry.json.found.find((f) => f.kind === "ollama" && f.url === "http://127.0.0.1:11434");
+      assert.ok(found, `expected the Ollama stub on 11434 to be discovered; got: ${JSON.stringify(dry.json.found)}`);
+      assert.equal(found.registered, false);
+      assert.equal(typeof found.name, "string");
+      assert.ok(found.models.some((m) => m.id === DISCOVER_MODEL), `discovered models should include ${DISCOVER_MODEL}`);
+      assert.deepEqual((await get(srv.base, "/api/engines")).json.engines, [], "a dry-run discovery must not add engines");
+
+      const added = await post(srv.base, "/api/engines/discover", { add: true });
+      assert.equal(added.status, 200, added.text.slice(0, 240));
+      const again = added.json.found.find((f) => f.kind === "ollama" && f.url === "http://127.0.0.1:11434");
+      assert.ok(again, "the stub should still be reported on the add:true pass");
+      assert.equal(again.registered, true, "a registered engine should be flagged in the reply");
+      assert.ok(added.json.added >= 1, `add:true should register at least the Ollama stub, got added=${added.json.added}`);
+
+      const registered = (await get(srv.base, "/api/engines")).json.engines;
+      const ollama = registered.filter((e) => e.kind === "ollama" && e.url === "http://127.0.0.1:11434");
+      assert.equal(ollama.length, 1, "the discovered Ollama stub should be registered exactly once");
+      assert.match(ollama[0].id, ENGINE_ID_RE);
+      assert.equal(ollama[0].enabled, true);
+      assert.equal(ollama[0].status.online, true, `the discovered engine should be online: ${JSON.stringify(ollama[0].status)}`);
+      assert.ok(ollama[0].status.models.some((m) => m.id === DISCOVER_MODEL));
+
+      const repeat = await post(srv.base, "/api/engines/discover", { add: true });
+      assert.equal(repeat.status, 200, repeat.text.slice(0, 240));
+      assert.equal(repeat.json.added, 0, "a second add:true pass must not register duplicates");
+      const still = (await get(srv.base, "/api/engines")).json.engines;
+      assert.equal(still.filter((e) => e.kind === "ollama" && e.url === "http://127.0.0.1:11434").length, 1);
+    } finally {
+      if (srv) await srv.close();
+      if (stub) {
+        if (typeof stub.closeAllConnections === "function") stub.closeAllConnections();
+        await new Promise((resolve) => stub.close(() => resolve()));
+      }
+    }
   });
 });
 

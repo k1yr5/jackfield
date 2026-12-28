@@ -290,6 +290,30 @@ describe("single-file bundle jackfield.js", { skip }, () => {
     assert.ok(state.exited, "server process should exit after being stopped");
   });
 
+  test("JACKFIELD_PORT, JACKFIELD_HOST and JACKFIELD_DATA configure the standalone bundle", { timeout: 30000 }, async () => {
+    const dataDir = path.join(workDir, "data-env");
+    const { child, state } = launchBundle(bundleFile, ["--demo", "--no-open"], {
+      cwd: workDir,
+      env: { JACKFIELD_PORT: "0", JACKFIELD_HOST: "127.0.0.1", JACKFIELD_DATA: dataDir },
+    });
+    try {
+      const { url, port } = await waitForUrl(state);
+      assert.ok(port > 0 && port < 65536, `JACKFIELD_PORT=0 should pick an ephemeral port, got ${port}`);
+      await waitForHealth(url);
+      await sleep(200);
+      assert.ok(!state.out.includes(":0\n"), `the banner must show the chosen port, not the configured 0: ${state.out}`);
+      assert.ok(state.out.includes(dataDir), `the banner should show the JACKFIELD_DATA directory: ${state.out}`);
+
+      const snapshot = await (await fetch(`${url}/api/state`)).json();
+      assert.equal(snapshot.meta.mode, "demo", "--demo on the command line still enables demo mode with env config");
+      assert.ok(fs.existsSync(dataDir), "JACKFIELD_DATA should be created on startup");
+      assert.ok(fs.existsSync(path.join(dataDir, "jackfield.db")), "the SQLite database should live in JACKFIELD_DATA");
+    } finally {
+      await killChild(child);
+    }
+    assert.ok(state.exited, "server process should exit after being stopped");
+  });
+
   test("JACKFIELD_TOKEN is never echoed in the banner", { timeout: 30000 }, async () => {
     const token = `s3cret-${crypto.randomBytes(8).toString("hex")}`;
     const dataDir = path.join(workDir, "data-token");
