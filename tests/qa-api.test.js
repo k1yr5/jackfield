@@ -3,6 +3,8 @@
 // qa-api regression suite: drives the real single-file bundle (`jackfield.js`) over HTTP.
 // Every test here maps to a check in research/jackfield/qa-api.md. Tests marked `skip` with a
 // TODO describe real divergences that are still open in src/ (fixing the product turns them on).
+// Shift 2026-12-28 (later pass): runner, input-type and 405 checks are live again; open items are
+// F-04 (/assets/app.js empty), F-06 (input `default` ignored on runs) and F-07 (discover shadowed).
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -261,32 +263,78 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
     await request(srv.port, "DELETE", "/api/pipelines/" + cr.json.pipeline.id);
   });
 
-  // Regression: invalid input `type` is silently coerced to "text" (201) instead of 400.
-  // SPEC Â§8: inputs type is text|audio|image. Fix in src/server.js validatePipeline.
+  // Regression (F-02, fixed): invalid input `type` used to be silently coerced to "text" (201).
+  // SPEC §8: inputs type is text|audio|image.
+  await t.test("pipelines: invalid input type is rejected with 400", async () => {
+    const r = await request(srv.port, "POST", "/api/pipelines", {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...VALID_PIPELINE, inputs: [{ key: "a", label: "A", type: "video", required: false }] }),
+    });
+    assert.equal(r.status, 400);
+    assert.match(r.json.error, /type/);
+    const numeric = await request(srv.port, "POST", "/api/pipelines", {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...VALID_PIPELINE, inputs: [{ key: "a", label: "A", type: 7, required: false }] }),
+    });
+    assert.equal(numeric.status, 400);
+  });
+
+  // Regression (F-03, fixed for existing resources): known routes used to fall through to 404.
+  // SPEC §8: non-GET on known routes -> 405 JSON + Allow. A request body is sent on every method.
+  await t.test("known routes answer unsupported methods with 405 and Allow", async () => {
+    const cr = await request(srv.port, "POST", "/api/pipelines", { headers: { "Content-Type": "application/json" }, body: JSON.stringify(VALID_PIPELINE) });
+    const pid = cr.json.pipeline.id;
+    const cases = [
+      ["PATCH", "/api/pipelines/" + pid, "GET, PUT, DELETE"],
+      ["POST", "/api/pipelines/" + pid, "GET, PUT, DELETE"],
+      ["DELETE", "/api/pipelines", "GET, POST"],
+      ["GET", "/api/uploads", "POST"],
+      ["POST", "/api/stream", "GET, HEAD"],
+      ["PUT", "/api/engines/eng_x", "GET, PATCH, DELETE"],
+      ["GET", "/api/runs/run_x/cancel", "POST"],
+      ["POST", "/api/artifacts/art_x", "GET"],
+      ["GET", "/api/engines/x/refresh", "POST"],
+      ["GET", "/api/pipelines/x/duplicate", "POST"],
+    ];
+    for (const [method, urlPath, allow] of cases) {
+      const r = await request(srv.port, method, urlPath, { headers: { "Content-Type": "application/json" }, body: "{}" });
+      assert.equal(r.status, 405, `${method} ${urlPath} -> ${r.status}`);
+      assert.equal(typeof r.json.error, "string");
+      assert.equal(r.headers.allow, allow, `${method} ${urlPath} Allow`);
+    }
+    const runStart = await request(srv.port, "POST", "/api/runs", { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pipelineId: pid, inputs: { name: "method probe" } }) });
+    assert.equal(runStart.status, 202);
+    const runMethod = await request(srv.port, "POST", "/api/runs/" + runStart.json.run.id, { headers: { "Content-Type": "application/json" }, body: "{}" });
+    assert.equal(runMethod.status, 405, "POST /api/runs/<real id>");
+    assert.equal(runMethod.headers.allow, "GET, DELETE");
+    await request(srv.port, "DELETE", "/api/pipelines/" + pid);
+  });
+
+  // Regression (F-07, open): /api/engines/discover is shadowed by the /api/engines/:id route, so
+  // GET/PATCH/DELETE answer 404 instead of 405 + Allow: POST.
   await t.test(
-    "pipelines: invalid input type is rejected with 400",
-    { skip: "TODO qa-api: invalid input type 'video' is coerced to 'text' and accepted (201); see research/jackfield/qa-api.md F-02" },
+    "methods on /api/engines/discover answer 405 with Allow: POST",
+    { skip: "TODO qa-api: GET/PATCH/DELETE /api/engines/discover return 404 instead of 405 + Allow: POST; see research/jackfield/qa-api.md F-07" },
     async () => {
-      const r = await request(srv.port, "POST", "/api/pipelines", {
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...VALID_PIPELINE, inputs: [{ key: "a", label: "A", type: "video", required: false }] }),
-      });
-      assert.equal(r.status, 400);
+      for (const method of ["GET", "PATCH", "DELETE"]) {
+        const r = await request(srv.port, method, "/api/engines/discover", { headers: { "Content-Type": "application/json" }, body: "{}" });
+        assert.equal(r.status, 405, `${method} /api/engines/discover`);
+        assert.equal(r.headers.allow, "POST");
+        assert.equal(typeof r.json.error, "string");
+      }
     }
   );
 
-  // Regression: PATCH on a known pipeline route falls through to 404 instead of 405 + Allow.
-  // SPEC Â§8: non-GET on known routes -> 405 JSON + Allow.
+  // Regression (F-04, open): src/ui/app.js is not on main, so /assets/app.js is an empty 200 and
+  // the single-page interface cannot boot.
   await t.test(
-    "known routes answer unsupported methods with 405 and Allow",
-    { skip: "TODO qa-api: PATCH /api/pipelines/:id, POST /api/stream, PUT /api/engines/:id etc. return 404 instead of 405; see research/jackfield/qa-api.md F-03" },
+    "static: /assets/app.js is served non-empty",
+    { skip: "TODO qa-api: src/ui/app.js is missing from main; /assets/app.js is 0 bytes; see research/jackfield/qa-api.md F-04" },
     async () => {
-      const cr = await request(srv.port, "POST", "/api/pipelines", { headers: { "Content-Type": "application/json" }, body: JSON.stringify(VALID_PIPELINE) });
-      const r = await request(srv.port, "PATCH", "/api/pipelines/" + cr.json.pipeline.id, { headers: { "Content-Type": "application/json" }, body: "{}" });
-      assert.equal(r.status, 405);
-      assert.equal(typeof r.json.error, "string");
-      assert.ok(r.headers.allow);
-      await request(srv.port, "DELETE", "/api/pipelines/" + cr.json.pipeline.id);
+      const r = await request(srv.port, "GET", "/assets/app.js");
+      assert.equal(r.status, 200);
+      assert.match(r.headers["content-type"], /^text\/javascript/);
+      assert.ok(r.buf.length > 0, "app.js should not be empty");
     }
   );
 
@@ -445,56 +493,284 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
     again.sockets.forEach((s) => s.destroy());
   });
 
-  // The runner module is missing from main, so POST /api/runs answers 503. The rest of the run
-  // contract (template output, artifacts, cancel, filters) stays covered under the same flag.
-  const RUNNER_TODO = "TODO qa-api: src/runner.js is not in main (POST /api/runs -> 503); see research/jackfield/qa-api.md F-01";
+  // ----- runs (the runner ships in the bundle; SPEC §7.2 and §8) -----
 
-  await t.test("runs: template pipeline returns the input literally and reports 202", { skip: RUNNER_TODO }, async () => {
-    const cr = await request(srv.port, "POST", "/api/pipelines", { headers: { "Content-Type": "application/json" }, body: JSON.stringify(VALID_PIPELINE) });
-    const pid = cr.json.pipeline.id;
-    const start = await request(srv.port, "POST", "/api/runs", { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pipelineId: pid, inputs: { name: "<script>alert(1)</script> {{prev}}" } }) });
-    assert.equal(start.status, 202);
-    let run;
-    for (let i = 0; i < 60; i++) {
-      const r = await request(srv.port, "GET", "/api/runs/" + start.json.run.id);
-      run = r.json.run;
-      if (["succeeded", "failed", "cancelled"].includes(run.status)) break;
-      await new Promise((z) => setTimeout(z, 100));
+  async function waitRun(port, id, ms = 10000) {
+    const end = Date.now() + ms;
+    let run = null;
+    while (Date.now() < end) {
+      const r = await request(port, "GET", "/api/runs/" + id);
+      run = r.json && r.json.run;
+      if (run && ["succeeded", "failed", "cancelled"].includes(run.status)) return run;
+      await new Promise((z) => setTimeout(z, 50));
     }
-    assert.equal(run.status, "succeeded");
-    assert.deepEqual(run.output, { kind: "text", text: "<script>alert(1)</script> {{prev}}" });
-    const missing = await request(srv.port, "POST", "/api/runs", { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pipelineId: pid, inputs: {} }) });
+    return run;
+  }
+
+  function postJson(port, urlPath, payload) {
+    return request(port, "POST", urlPath, { headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  }
+
+  await t.test("runs: template pipeline returns the input literally and reports 202", async () => {
+    const cr = await postJson(srv.port, "/api/pipelines", VALID_PIPELINE);
+    assert.equal(cr.status, 201, cr.text);
+    const pid = cr.json.pipeline.id;
+    const xss = "<script>alert(1)</script> {{prev}}";
+    const start = await postJson(srv.port, "/api/runs", { pipelineId: pid, inputs: { name: xss } });
+    assert.equal(start.status, 202, start.text);
+    assert.match(start.json.run.id, /^run_[0-9a-f]{10}$/);
+    assert.equal(start.json.run.status, "queued");
+    const run = await waitRun(srv.port, start.json.run.id);
+    assert.equal(run.status, "succeeded", run.error || "");
+    assert.deepEqual(run.output, { kind: "text", text: xss });
+    assert.equal(run.steps[0].output.text, xss);
+    assert.equal(run.inputs.name, xss);
+    // 20000 characters are accepted and come back untruncated
+    const long = "L".repeat(19999) + "Z";
+    const longStart = await postJson(srv.port, "/api/runs", { pipelineId: pid, inputs: { name: long } });
+    assert.equal(longStart.status, 202);
+    const longRun = await waitRun(srv.port, longStart.json.run.id);
+    assert.equal(longRun.status, "succeeded");
+    assert.equal(longRun.output.text, long);
+    const tooLong = await postJson(srv.port, "/api/runs", { pipelineId: pid, inputs: { name: "x".repeat(20001) } });
+    assert.equal(tooLong.status, 400);
+    const missing = await postJson(srv.port, "/api/runs", { pipelineId: pid, inputs: {} });
     assert.equal(missing.status, 400);
     assert.match(missing.json.error, /Name/);
-    const unknown = await request(srv.port, "POST", "/api/runs", { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pipelineId: "pip_nope", inputs: {} }) });
+    const blank = await postJson(srv.port, "/api/runs", { pipelineId: pid, inputs: { name: "   " } });
+    assert.equal(blank.status, 400);
+    const unknown = await postJson(srv.port, "/api/runs", { pipelineId: "pip_nope", inputs: {} });
     assert.equal(unknown.status, 404);
     await request(srv.port, "DELETE", "/api/pipelines/" + pid);
   });
 
-  await t.test("runs: image and tts pipelines emit real svg / wav artifacts", { skip: RUNNER_TODO }, async () => {
-    const img = await request(srv.port, "POST", "/api/pipelines", {
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: "QA image", inputs: [{ key: "prompt", label: "Prompt", type: "text", required: true }], steps: [{ id: "pic", type: "image", title: "Pic", prompt: "{{inputs.prompt}}" }, { id: "out", type: "output", title: "Out", value: "{{steps.pic.artifact}}" }] }),
-    });
-    const start = await request(srv.port, "POST", "/api/runs", { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pipelineId: img.json.pipeline.id, inputs: { prompt: "sunrise" } }) });
-    assert.equal(start.status, 202);
-    let run;
-    for (let i = 0; i < 80; i++) {
-      run = (await request(srv.port, "GET", "/api/runs/" + start.json.run.id)).json.run;
-      if (["succeeded", "failed", "cancelled"].includes(run.status)) break;
-      await new Promise((z) => setTimeout(z, 100));
-    }
-    assert.equal(run.status, "succeeded");
+  await t.test("runs: image pipeline emits an inline svg artifact and DELETE removes it", async () => {
+    const img = await postJson(srv.port, "/api/pipelines", { name: "QA image", inputs: [{ key: "prompt", label: "Prompt", type: "text", required: true }], steps: [{ id: "pic", type: "image", title: "Pic", prompt: "{{inputs.prompt}}" }, { id: "out", type: "output", title: "Out", value: "{{steps.pic.artifact}}" }] });
+    assert.equal(img.status, 201, img.text);
+    const start = await postJson(srv.port, "/api/runs", { pipelineId: img.json.pipeline.id, inputs: { prompt: "sunrise" } });
+    assert.equal(start.status, 202, start.text);
+    const run = await waitRun(srv.port, start.json.run.id);
+    assert.equal(run.status, "succeeded", run.error || "");
     assert.equal(run.output.kind, "image");
     assert.equal(run.output.mime, "image/svg+xml");
+    assert.match(run.output.artifactId, /^art_[0-9a-f]{10}$/);
     const art = await request(srv.port, "GET", "/api/artifacts/" + run.output.artifactId);
     assert.equal(art.status, 200);
     assert.match(art.headers["content-type"], /^image\/svg\+xml/);
-    assert.match(art.headers["content-disposition"], /^inline; filename="/);
+    assert.match(art.headers["content-disposition"], /^inline; filename="pic\.svg"$/);
+    assert.match(String(art.headers["content-security-policy"] || ""), /default-src 'none'/);
     assert.match(art.text, /^<svg/);
+    assert.equal(Number(art.headers["content-length"]), art.buf.length);
+    const summary = (await request(srv.port, "GET", "/api/runs?pipelineId=" + img.json.pipeline.id)).json.runs[0];
+    assert.equal(summary.outputKind, "image");
+    assert.equal(summary.outputPreview, "pic.svg");
     const del = await request(srv.port, "DELETE", "/api/runs/" + run.id);
     assert.equal(del.status, 200);
+    assert.deepEqual(del.json, { ok: true });
+    assert.equal((await request(srv.port, "GET", "/api/runs/" + run.id)).status, 404);
     assert.equal((await request(srv.port, "GET", "/api/artifacts/" + run.output.artifactId)).status, 404, "deleting a run removes its artifact");
+    await request(srv.port, "DELETE", "/api/pipelines/" + img.json.pipeline.id);
+  });
+
+  await t.test("runs: tts pipeline emits a valid RIFF wav; audio inputs reject non-audio upload ids", async () => {
+    const tts = await postJson(srv.port, "/api/pipelines", { name: "QA tts", inputs: [{ key: "say", label: "Say", type: "text", required: true }], steps: [{ id: "spk", type: "tts", title: "Speak", text: "{{inputs.say}}" }, { id: "out", type: "output", title: "Out", value: "{{prev}}" }] });
+    assert.equal(tts.status, 201, tts.text);
+    const start = await postJson(srv.port, "/api/runs", { pipelineId: tts.json.pipeline.id, inputs: { say: "Hello from QA." } });
+    assert.equal(start.status, 202, start.text);
+    const run = await waitRun(srv.port, start.json.run.id);
+    assert.equal(run.status, "succeeded", run.error || "");
+    assert.equal(run.output.kind, "audio");
+    assert.equal(run.output.mime, "audio/wav");
+    assert.equal(run.steps[0].output.text, "Hello from QA.");
+    const art = await request(srv.port, "GET", "/api/artifacts/" + run.output.artifactId);
+    assert.equal(art.status, 200);
+    assert.match(art.headers["content-type"], /^audio\/wav/);
+    assert.match(art.headers["content-disposition"], /^inline; filename="spk\.wav"$/);
+    assert.equal(art.buf.subarray(0, 4).toString("ascii"), "RIFF");
+    assert.equal(art.buf.subarray(8, 12).toString("ascii"), "WAVE");
+    assert.ok(art.buf.length > 44, "wav payload is not empty");
+    assert.equal(art.buf.readUInt32LE(4), art.buf.length - 8, "RIFF size field matches the payload");
+
+    const wav = makeWav();
+    const upWav = await request(srv.port, "POST", "/api/uploads?name=memo.wav", { headers: { "Content-Type": "audio/wav" }, body: wav });
+    assert.equal(upWav.status, 201, upWav.text);
+    const png = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082", "hex");
+    const upPng = await request(srv.port, "POST", "/api/uploads?name=dot.png", { headers: { "Content-Type": "image/png" }, body: png });
+    assert.equal(upPng.status, 201, upPng.text);
+
+    const stt = await postJson(srv.port, "/api/pipelines", { name: "QA stt", inputs: [{ key: "memo", label: "Voice memo", type: "audio", required: true }], steps: [{ id: "hear", type: "stt", title: "Transcribe", audio: "{{inputs.memo}}" }, { id: "out", type: "output", title: "Out", value: "{{prev}}" }] });
+    assert.equal(stt.status, 201, stt.text);
+    const wrong = await postJson(srv.port, "/api/runs", { pipelineId: stt.json.pipeline.id, inputs: { memo: upPng.json.artifact.id } });
+    assert.equal(wrong.status, 400, "image upload id for an audio input must be rejected");
+    assert.equal(typeof wrong.json.error, "string");
+    const wrongRunArtifact = await postJson(srv.port, "/api/runs", { pipelineId: stt.json.pipeline.id, inputs: { memo: run.output.artifactId } });
+    assert.equal(wrongRunArtifact.status, 400, "a run artifact that is not an upload must be rejected");
+    const missingUpload = await postJson(srv.port, "/api/runs", { pipelineId: stt.json.pipeline.id, inputs: { memo: "art_0000000000" } });
+    assert.equal(missingUpload.status, 400);
+    const okStart = await postJson(srv.port, "/api/runs", { pipelineId: stt.json.pipeline.id, inputs: { memo: upWav.json.artifact.id } });
+    assert.equal(okStart.status, 202, okStart.text);
+    const okRun = await waitRun(srv.port, okStart.json.run.id);
+    assert.equal(okRun.status, "succeeded", okRun.error || "");
+    assert.equal(okRun.output.kind, "text");
+    assert.ok(okRun.output.text.length > 0);
+    for (const id of [tts.json.pipeline.id, stt.json.pipeline.id]) await request(srv.port, "DELETE", "/api/pipelines/" + id);
+  });
+
+  await t.test("runs: cancel right after start is race tolerant; finished runs answer 409; unknown 404", async () => {
+    const cr = await postJson(srv.port, "/api/pipelines", { name: "QA cancel", inputs: [{ key: "say", label: "Say", type: "text", required: true }], steps: [{ id: "spk", type: "tts", title: "Speak", text: "{{inputs.say}}" }, { id: "out", type: "output", title: "Out", value: "{{prev}}" }] });
+    assert.equal(cr.status, 201, cr.text);
+    const pid = cr.json.pipeline.id;
+    let lastId = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const start = await postJson(srv.port, "/api/runs", { pipelineId: pid, inputs: { say: "cancel me immediately " + attempt } });
+      assert.equal(start.status, 202, start.text);
+      lastId = start.json.run.id;
+      const c = await postJson(srv.port, "/api/runs/" + lastId + "/cancel", {});
+      if (c.status === 409) {
+        // the run finished before the cancel arrived: it must be a succeeded run that refused
+        assert.equal(typeof c.json.error, "string");
+        const finished = await waitRun(srv.port, lastId);
+        assert.equal(finished.status, "succeeded", "only a run that already finished may refuse cancellation");
+        continue;
+      }
+      assert.equal(c.status, 200, c.text);
+      assert.ok(["queued", "running", "cancelled", "succeeded"].includes(c.json.run.status), "cancel response status " + c.json.run.status);
+      const final = await waitRun(srv.port, lastId);
+      assert.ok(["cancelled", "succeeded"].includes(final.status), "final status " + final.status);
+      if (final.status === "cancelled") {
+        assert.ok(final.steps.every((s) => s.status === "cancelled" || s.status === "done"), "cancelled run steps are cancelled/done");
+        assert.equal(final.output, null);
+      }
+    }
+    // whatever the race produced, cancelling a finished run afterwards answers 409
+    const settled = await waitRun(srv.port, lastId);
+    assert.ok(["succeeded", "cancelled"].includes(settled.status));
+    const late = await postJson(srv.port, "/api/runs/" + lastId + "/cancel", {});
+    assert.equal(late.status, 409);
+    assert.equal(typeof late.json.error, "string");
+    const unknown = await postJson(srv.port, "/api/runs/run_nope/cancel", {});
+    assert.equal(unknown.status, 404);
+    await request(srv.port, "DELETE", "/api/pipelines/" + pid);
+  });
+
+  await t.test("runs: limit, pipelineId filters and summary shape", async () => {
+    const a = await postJson(srv.port, "/api/pipelines", VALID_PIPELINE);
+    const b = await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, name: "QA filter B" });
+    assert.equal(a.status, 201);
+    assert.equal(b.status, 201);
+    const pidA = a.json.pipeline.id;
+    const pidB = b.json.pipeline.id;
+    for (let i = 0; i < 3; i++) assert.equal((await postJson(srv.port, "/api/runs", { pipelineId: pidA, inputs: { name: "alpha " + i } })).status, 202);
+    for (let i = 0; i < 2; i++) assert.equal((await postJson(srv.port, "/api/runs", { pipelineId: pidB, inputs: { name: "beta " + i } })).status, 202);
+    const all = await request(srv.port, "GET", "/api/runs");
+    assert.equal(all.status, 200);
+    assert.ok(all.json.runs.length >= 5);
+    for (const r of all.json.runs) {
+      for (const key of ["id", "pipelineId", "pipelineName", "status", "createdAt", "startedAt", "endedAt", "durationMs", "inputPreview", "outputKind", "outputPreview"]) {
+        assert.ok(key in r, "RunSummary key " + key);
+      }
+      assert.equal("inputs" in r, false);
+      assert.equal("steps" in r, false);
+    }
+    for (let i = 1; i < all.json.runs.length; i++) assert.ok(all.json.runs[i - 1].createdAt >= all.json.runs[i].createdAt, "newest first");
+    const two = await request(srv.port, "GET", "/api/runs?limit=2");
+    assert.equal(two.json.runs.length, 2);
+    assert.deepEqual(two.json.runs.map((r) => r.id), all.json.runs.slice(0, 2).map((r) => r.id));
+    const capped = await request(srv.port, "GET", "/api/runs?limit=500");
+    assert.equal(capped.status, 200);
+    assert.ok(capped.json.runs.length <= 100, "limit is capped at 100");
+    assert.equal((await request(srv.port, "GET", "/api/runs?limit=abc")).status, 400);
+    const onlyB = await request(srv.port, "GET", "/api/runs?pipelineId=" + pidB);
+    assert.equal(onlyB.status, 200);
+    assert.ok(onlyB.json.runs.length >= 2);
+    assert.ok(onlyB.json.runs.every((r) => r.pipelineId === pidB));
+    const onlyA = await request(srv.port, "GET", "/api/runs?pipelineId=" + pidA);
+    assert.ok(onlyA.json.runs.length >= 3 && onlyA.json.runs.every((r) => r.pipelineId === pidA));
+    const none = await request(srv.port, "GET", "/api/runs?pipelineId=pip_nope");
+    assert.equal(none.status, 200);
+    assert.deepEqual(none.json.runs, []);
+    const combo = await request(srv.port, "GET", `/api/runs?limit=1&pipelineId=${pidB}`);
+    assert.equal(combo.json.runs.length, 1);
+    assert.equal(combo.json.runs[0].pipelineId, pidB);
+    await request(srv.port, "DELETE", "/api/pipelines/" + pidA);
+    await request(srv.port, "DELETE", "/api/pipelines/" + pidB);
+  });
+
+  // Regression (F-06, open): inputs can declare a `default` (SPEC §8), but POST /api/runs ignores it
+  // when the input is omitted and stores "" instead. Fix in src/server.js validateRunInputs.
+  await t.test(
+    "runs: omitted optional text input falls back to its declared default",
+    { skip: "TODO qa-api: input `default` is validated and stored but never applied when a run omits the input; see research/jackfield/qa-api.md F-06" },
+    async () => {
+      const cr = await postJson(srv.port, "/api/pipelines", { name: "QA default", inputs: [{ key: "tone", label: "Tone", type: "text", required: false, default: "calm" }], steps: [{ id: "tpl", type: "template", title: "T", template: "[{{inputs.tone}}]" }, { id: "out", type: "output", title: "O", value: "{{steps.tpl}}" }] });
+      assert.equal(cr.status, 201, cr.text);
+      const start = await postJson(srv.port, "/api/runs", { pipelineId: cr.json.pipeline.id, inputs: {} });
+      assert.equal(start.status, 202, start.text);
+      const run = await waitRun(srv.port, start.json.run.id);
+      assert.equal(run.status, "succeeded");
+      assert.equal(run.output.text, "[calm]");
+      await request(srv.port, "DELETE", "/api/pipelines/" + cr.json.pipeline.id);
+    }
+  );
+
+  await t.test("sse: hello event and full run events for a new run", async () => {
+    const events = [];
+    let upstream = null;
+    const stream = http.request({ host: "127.0.0.1", port: srv.port, path: "/api/stream", method: "GET", agent: false }, (res) => {
+      upstream = res;
+      let buf = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf("\n\n")) >= 0) {
+          const block = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          const m = /^event: (.+)$/m.exec(block);
+          const d = /^data: (.+)$/m.exec(block);
+          if (m) events.push({ event: m[1], data: d ? d[1] : null });
+        }
+      });
+    });
+    stream.on("error", () => {});
+    stream.end();
+    try {
+      for (let i = 0; i < 80 && !events.some((e) => e.event === "hello"); i++) await new Promise((z) => setTimeout(z, 25));
+      assert.ok(upstream, "stream connected");
+      assert.equal(upstream.statusCode, 200);
+      assert.match(String(upstream.headers["content-type"]), /^text\/event-stream; charset=utf-8/);
+      const hello = events.find((e) => e.event === "hello");
+      assert.ok(hello, "hello event arrives on connect");
+      const helloData = JSON.parse(hello.data);
+      assert.equal(helloData.mode, "demo");
+      assert.match(helloData.version, /^\d+\.\d+\.\d+/);
+
+      const cr = await postJson(srv.port, "/api/pipelines", VALID_PIPELINE);
+      assert.equal(cr.status, 201);
+      const start = await postJson(srv.port, "/api/runs", { pipelineId: cr.json.pipeline.id, inputs: { name: "sse probe" } });
+      assert.equal(start.status, 202, start.text);
+      const done = await waitRun(srv.port, start.json.run.id);
+      assert.equal(done.status, "succeeded");
+      const mine = () => events.filter((e) => e.event === "run" && e.data && JSON.parse(e.data).id === done.id).map((e) => JSON.parse(e.data));
+      for (let i = 0; i < 80; i++) {
+        const seen = mine();
+        if (seen.length && ["succeeded", "failed", "cancelled"].includes(seen[seen.length - 1].status)) break;
+        await new Promise((z) => setTimeout(z, 25));
+      }
+      const runEvents = mine();
+      assert.ok(runEvents.length >= 3, "queued, intermediate and final run events (saw " + runEvents.length + ")");
+      assert.equal(runEvents[0].status, "queued");
+      assert.equal(runEvents[runEvents.length - 1].status, "succeeded");
+      for (const r of runEvents) {
+        assert.ok(Array.isArray(r.steps) && r.steps.length === 2);
+        assert.equal(typeof r.inputs, "object");
+        assert.ok("output" in r);
+      }
+      assert.deepEqual(runEvents[runEvents.length - 1], done, "final SSE run event equals GET /api/runs/:id");
+      await request(srv.port, "DELETE", "/api/pipelines/" + cr.json.pipeline.id);
+    } finally {
+      stream.destroy();
+    }
   });
 });
 
