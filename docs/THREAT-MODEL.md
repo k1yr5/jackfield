@@ -8,7 +8,7 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `6c3be51`, sixth review pass): `src/server.js`,
+Review status at the time of writing (commit `0e2e738`, eighth review pass): `src/server.js`,
 `src/cli.js`, `src/artifacts.js`, `src/store.js`, `src/engines/http.js`, `src/engines/registry.js`,
 all six engine adapters (`registry.js`, `ollama.js`, `openai.js`, `audio.js`, `comfyui.js`,
 `a1111.js`), the runner (`src/runner.js`, `src/template.js`), the demo engines (`src/demo.js`),
@@ -27,16 +27,31 @@ as `application/octet-stream` + `attachment`, with `Cross-Origin-Resource-Policy
 characters, and clamps engine-returned image dimensions/seed, `0bac8b2`). `SR-013` is fixed at
 the adapter layer: ComfyUI derives the image type from magic bytes and accepts only PNG/JPEG/GIF/
 WebP (`1e29f6d`), and `speak()` folds known audio types onto a canonical allowlist, sniffs
-missing/generic types and rejects explicit non-audio replies (`00c8ca8`). Still open: `SR-002`
+missing/generic types and rejects explicit non-audio replies (`00c8ca8`). `SR-009` is fixed
+(`904b4b3`): the container healthcheck probes `/api/healthz` from Node with the token read from
+`JACKFIELD_TOKEN` (never on a command line), the image creates `/data` with mode `0700`, and
+`scripts/install.sh` passes `--https-only` to GNU wget; the residual is that there is still no
+checksum/signature verification (TOFU on `raw.githubusercontent.com`) and BusyBox wget has no
+`--https-only`. Still open: `SR-002`
 (engine response caps in `http.js` are enforced only after the whole body is buffered; all
-adapters inherit this), `SR-009` (packaging token windows in the container healthcheck and
-installer transport), the residual of `SR-013` (`runner.js` still stores `result.mime`
+adapters inherit this), the residual of `SR-013` (`runner.js` still stores `result.mime`
 unconstrained and `artifacts.saveBuffer` accepts any mime — no shipped adapter can now produce a
 non-image/non-audio mime and the serving allow-list makes an unexpected type a download, so this
 is defense in depth), and `SR-010`: **`src/ui/app.js` is still not on `main`** — `src/ui/bundle.js`
 ships `js` of length 0, `/assets/app.js` is an empty 200, so the browser UI has no behaviour and
 every rendering claim in §4.4 remains unverified until that file lands and is reviewed. Details
 and line references are in the review notes (`security-findings.md`).
+
+Re-checked at `0e2e738` (after `ea814cc`, `a4d58b4`, `904b4b3`..`0e2e738`): `SR-002` is still
+open exactly as described (`src/engines/http.js` `res.text()` / `res.arrayBuffer()` before the
+cap check; `redirect: "error"` and the 50 ms timeout floor unchanged). `SR-010` is still open:
+`src/ui/app.js` has never been committed and `src/ui/bundle.js` still exports `js` of length 0.
+`SR-009` is fixed as described above (residual: no checksum verification). The newer commits
+only tightened input handling: `audio.js` rejects a missing, wrong-scheme or malformed engine
+URL before any request, the Ollama/OpenAI adapters report empty HTTP replies as short errors
+using `safeUrl()`, `server.js` allows STT `language` up to 80 characters (still a bounded
+`optString`), `demo.js` markdown cleanup uses bounded single-pass regexes over already-capped
+text, and the UI wording/icon changes are static HTML/SVG with no script.
 
 Re-checked at `d12d0f5` (after `ab07d6d`, `b0ea31c`, `290ac0f`, `d12d0f5`): the open items above
 are unchanged — `http.js` still buffers with `res.text()` / `res.arrayBuffer()` before applying
@@ -303,8 +318,8 @@ engine names, prompts and workflow JSON are never interpreted by a shell.
 - `<data>` holds `jackfield.db` (WAL) and `artifacts/`. Contents are not encrypted: anything that
   can read the directory can read every prompt, upload and output.
 - Recommended: run under a dedicated user with a data directory mode `0700` (the systemd unit
-  uses `UMask=0077`; the container runs as the unprivileged `node` user with `/data` as the only
-  writable path). New data and artifact directories are created `0700`, stored artifact files
+  uses `UMask=0077`; the container runs as the unprivileged `node` user with `/data` created
+  `0700` as the only writable path, `Dockerfile`). New data and artifact directories are created `0700`, stored artifact files
   `0600`, and the SQLite database with its `-wal`/`-shm` sidecars `0600` on POSIX (`mode` option
   on creation, best-effort `chmod` for the database files; no-op on Windows), so with the plain
   CLI other local users cannot read prompts, uploads or outputs even under umask `022` (SR-007,
@@ -340,7 +355,7 @@ engine names, prompts and workflow JSON are never interpreted by a shell.
 | Resource exhaustion (SSE, connections, body, history, generated artifacts) | 24 SSE clients, 256 connections, 20 s/30 s timeouts, 512 KB JSON body, 300 run history cap, 4 MB per-client SSE queue guard, 64 MB `saveBuffer` cap, 100k-char step text cap | In place (`src/server.js`, `src/artifacts.js`, `src/runner.js`); unbounded engine response buffering pending SR-002 |
 | Brute force of token | 144-bit token, no lockout needed; local-first | By design |
 | Other local users reading data | Dedicated user, `0700` data/artifact dirs, `0600` artifact files, database and WAL/SHM sidecars, `UMask=0077` in systemd unit, container non-root | In place for directories and files created by this version (SR-007 fixed in `09cd715`, verified); pre-existing directories keep their old modes until `chmod 700` (§4.10) |
-| Token in process list / logs | Prefer `JACKFIELD_TOKEN` env or env file; unit file uses `EnvironmentFile`; banner never echoes | In place (`packaging/jackfield.service`, `src/cli.js`) |
+| Token in process list / logs | Prefer `JACKFIELD_TOKEN` env or env file; unit file uses `EnvironmentFile`; container healthcheck reads the env var from Node (not argv); banner never echoes; installer uses HTTPS-only redirects where wget supports it | In place (`packaging/jackfield.service`, `src/cli.js`, `Dockerfile`, `scripts/install.sh`; SR-009 fixed in `904b4b3`; no checksum verification yet) |
 | Prompt leakage into stored errors | Short error strings (≤ 400 chars, no stack), rendered as text | In place (`http.js` caps engine error echoes; `runner.js` `formatError` verified) |
 
 ## 6. Explicit non-goals
