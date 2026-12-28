@@ -82,6 +82,7 @@ function apiBase(engine) {
 function errorDetail(raw) {
   if (typeof raw === "string") return raw.trim();
   if (raw && typeof raw === "object" && typeof raw.message === "string") return raw.message.trim();
+  if (raw && typeof raw === "object" && typeof raw.detail === "string") return raw.detail.trim();
   return "";
 }
 
@@ -128,7 +129,7 @@ async function listModels(engine, options = {}) {
     throw new Error(`Ollama at ${safeUrl(base)} sent a reply in an unexpected shape (expected a JSON object listing models).`);
   }
   if (!Array.isArray(json.models)) {
-    const detail = errorDetail(json.error);
+    const detail = errorDetail(json.error) || errorDetail(json.detail);
     if (detail) throw new Error(`Ollama reported an error: ${snippet(detail, 200)}`);
     throw new Error(`Ollama at ${safeUrl(base)} did not return a model list (missing "models" array).`);
   }
@@ -193,7 +194,7 @@ async function chat(input) {
   }
   const message = json.message;
   if (!message || typeof message !== "object" || Array.isArray(message)) {
-    const detail = errorDetail(json.error);
+    const detail = errorDetail(json.error) || errorDetail(json.detail);
     if (detail) throw new Error(`Ollama reported an error: ${snippet(detail, 200)}`);
     throw new Error(`Ollama at ${safeUrl(base)} replied without a message (missing "message" field).`);
   }

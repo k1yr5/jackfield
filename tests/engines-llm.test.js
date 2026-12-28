@@ -1729,3 +1729,94 @@ test("ollama.chat rejects unusable think values with a clear message before send
     }
   );
 });
+
+test("openai.chat reports refusals from message.refusal and refusal content parts with the engine's reason", async () => {
+  const longRefusal = "x".repeat(300);
+  await withServer(
+    (req, res, record) => {
+      const prompt = record.json.messages[record.json.messages.length - 1].content;
+      const reply = (message) => sendJson(res, 200, { choices: [{ index: 0, message: { role: "assistant", ...message } }] });
+      if (prompt === "null-refusal") return reply({ content: null, refusal: "I can't help with that." });
+      if (prompt === "missing-content") return reply({ refusal: "  Policy says no.  " });
+      if (prompt === "empty-array") return reply({ content: [], refusal: "No." });
+      if (prompt === "empty-string") return reply({ content: "", refusal: "Nope." });
+      if (prompt === "refusal-part") return reply({ content: [{ type: "refusal", refusal: "Not allowed." }] });
+      if (prompt === "nested-refusal-part") {
+        return reply({ content: [[{ type: "refusal", refusal: 7 }], [{ type: "refusal", refusal: "Deep no." }], [{ type: "refusal", refusal: "Second reason." }]] });
+      }
+      if (prompt === "bad-refusal-part") return reply({ content: [{ type: "refusal", refusal: 7 }] });
+      if (prompt === "blank-refusal") return reply({ content: null, refusal: "   " });
+      if (prompt === "text-and-refusal") return reply({ content: "Here you go.", refusal: "ignored" });
+      if (prompt === "text-part-and-refusal") {
+        return reply({ content: [{ type: "text", text: "Real answer." }, { type: "refusal", refusal: "side note" }] });
+      }
+      if (prompt === "whitespace-content-and-refusal") return reply({ content: "  ", refusal: "Stop." });
+      if (prompt === "long-refusal") return reply({ content: null, refusal: longRefusal });
+      return reply({ content: "fine" });
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      const chat = (prompt) => openai.chat({ engine, model: "m", prompt });
+
+      // A refusal with no text answer is an error carrying the engine's own reason.
+      await assert.rejects(chat("null-refusal"), (err) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.message, "OpenAI-compatible engine refused to answer: I can't help with that.");
+        return true;
+      });
+      await assert.rejects(chat("missing-content"), /^Error: OpenAI-compatible engine refused to answer: Policy says no\.$/);
+      await assert.rejects(chat("empty-array"), /refused to answer: No\.$/);
+      await assert.rejects(chat("empty-string"), /refused to answer: Nope\.$/);
+      await assert.rejects(chat("refusal-part"), /refused to answer: Not allowed\.$/);
+      // Nested refusal parts are flattened in order, joined by a space; non-string refusals are skipped.
+      await assert.rejects(chat("nested-refusal-part"), /refused to answer: Deep no\. Second reason\.$/);
+      // Long refusals are trimmed like other error details (200 characters plus an ellipsis).
+      await assert.rejects(chat("long-refusal"), (err) => {
+        assert.equal(err.message, `OpenAI-compatible engine refused to answer: ${"x".repeat(200)}…`);
+        return true;
+      });
+
+      // No usable refusal text: the original "without text content" error is unchanged.
+      await assert.rejects(chat("bad-refusal-part"), /replied without text content \(missing "choices\[0\]\.message\.content"\)/);
+      await assert.rejects(chat("blank-refusal"), /replied without text content/);
+
+      // Any real text answer wins, even when refusal fields are present alongside it.
+      assert.deepEqual(await chat("text-and-refusal"), { text: "Here you go.", model: "m" });
+      assert.deepEqual(await chat("text-part-and-refusal"), { text: "Real answer.", model: "m" });
+      assert.deepEqual(await chat("whitespace-content-and-refusal"), { text: "  ", model: "m" });
+
+      assert.equal(requests.length, 12);
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
+
+test("both adapters surface FastAPI-style {detail} error payloads in HTTP 200 replies", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/api/tags") return sendJson(res, 200, { detail: "model store is busy" });
+      if (record.url === "/v1/models") return sendJson(res, 200, { detail: "auth required" });
+      if (record.url === "/api/chat") return sendJson(res, 200, { detail: "nested failure" });
+      return sendJson(res, 200, { detail: "overloaded" });
+    },
+    async (origin) => {
+      const engine = { url: origin, config: {} };
+      await assert.rejects(ollama.listModels(engine), (err) => {
+        assert.equal(err.message, "Ollama reported an error: model store is busy");
+        return true;
+      });
+      await assert.rejects(openai.listModels(engine), (err) => {
+        assert.equal(err.message, "OpenAI-compatible engine reported an error: auth required");
+        return true;
+      });
+      await assert.rejects(ollama.chat({ engine, model: "m", prompt: "hi" }), (err) => {
+        assert.equal(err.message, "Ollama reported an error: nested failure");
+        return true;
+      });
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "hi" }), (err) => {
+        assert.equal(err.message, "OpenAI-compatible engine reported an error: overloaded");
+        return true;
+      });
+    }
+  );
+});

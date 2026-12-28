@@ -82,9 +82,12 @@ function apiBase(engine) {
   return base;
 }
 
+// Error payloads seen in the wild: Ollama's {error:"..."}, OpenAI/vLLM's {error:{message:"..."}}
+// and FastAPI-style {detail:"..."} (used by several Python servers and local proxies).
 function errorDetail(raw) {
   if (typeof raw === "string") return raw.trim();
   if (raw && typeof raw === "object" && typeof raw.message === "string") return raw.message.trim();
+  if (raw && typeof raw === "object" && typeof raw.detail === "string") return raw.detail.trim();
   return "";
 }
 
@@ -152,6 +155,33 @@ function contentToText(content) {
   return pieces.join("");
 }
 
+// Newer chat-completions replies can decline to answer instead of producing text: the message
+// then carries a `refusal` string (content is null or absent), or a content array holds parts
+// shaped { type: "refusal", refusal: "..." }. Such replies are errors with the engine's own
+// reason rather than an empty answer. The content array is walked with an explicit stack, the
+// same way collectParts does, so deeply nested junk cannot overflow the call stack.
+function refusalFromMessage(message) {
+  if (!message || typeof message !== "object") return "";
+  const direct = typeof message.refusal === "string" ? message.refusal.trim() : "";
+  if (direct) return direct;
+  if (!Array.isArray(message.content)) return "";
+  const found = [];
+  const stack = [];
+  for (let i = message.content.length - 1; i >= 0; i--) stack.push(message.content[i]);
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (Array.isArray(item)) {
+      for (let i = item.length - 1; i >= 0; i--) stack.push(item[i]);
+      continue;
+    }
+    if (item && typeof item === "object" && item.type === "refusal" && typeof item.refusal === "string") {
+      const piece = item.refusal.trim();
+      if (piece) found.push(piece);
+    }
+  }
+  return found.join(" ").trim();
+}
+
 // GET /v1/models -> { models: [{ id }] } sorted by id.
 async function listModels(engine, options = {}) {
   const base = apiBase(engine);
@@ -164,7 +194,7 @@ async function listModels(engine, options = {}) {
     throw new Error(`${LABEL} at ${safeUrl(base)} sent a reply in an unexpected shape (expected a JSON object listing models).`);
   }
   if (!Array.isArray(json.data)) {
-    const detail = errorDetail(json.error);
+    const detail = errorDetail(json.error) || errorDetail(json.detail);
     if (detail) throw new Error(`${LABEL} reported an error: ${snippet(detail, 200)}`);
     throw new Error(`${LABEL} at ${safeUrl(base)} did not return a model list (missing "data" array).`);
   }
@@ -221,7 +251,7 @@ async function chat(input) {
   }
   const choices = json.choices;
   if (!Array.isArray(choices) || choices.length === 0) {
-    const detail = errorDetail(json.error);
+    const detail = errorDetail(json.error) || errorDetail(json.detail);
     if (detail) throw new Error(`${LABEL} reported an error: ${snippet(detail, 200)}`);
     throw new Error(`${LABEL} at ${safeUrl(base)} replied without choices (missing "choices" array).`);
   }
@@ -234,7 +264,12 @@ async function chat(input) {
     throw new Error(`${LABEL} at ${safeUrl(base)} replied without a message (missing "choices[0].message").`);
   }
   const text = contentToText(message.content);
-  if (text === null) {
+  // A refusal with no text answer (content null, missing, an empty array or an empty string) is
+  // reported with the engine's reason. A reply that does carry text is returned even if a
+  // refusal field is also present.
+  const refusal = text === null || text === "" ? refusalFromMessage(message) : "";
+  if (text === null || (text === "" && refusal)) {
+    if (refusal) throw new Error(`${LABEL} refused to answer: ${snippet(refusal, 200)}`);
     throw new Error(`${LABEL} at ${safeUrl(base)} replied without text content (missing "choices[0].message.content").`);
   }
   const replyModel = typeof json.model === "string" && json.model.trim() ? json.model.trim() : modelName;
