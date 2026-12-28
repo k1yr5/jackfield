@@ -245,6 +245,8 @@ Rules for engine input:
   - `timeoutMs` (number, 250–600000): optional timeout override for the `ollama`, `openai`, `stt` and `tts` adapters. For those four kinds it replaces both the 4 s model-list timeout and the 60 s generation timeout. The `comfyui` and `a1111` adapters ignore it in v0.1 and keep the fixed 4 s model-list and 60 s generation limits.
 - `enabled` (boolean, always `true` when an engine is added; change it with `PATCH`): disabled engines stay listed but are not chosen for runs.
 
+Send real JSON types: `name` must be a string and `enabled` must be `true` or `false`, not `"true"` or `1`. `config.timeoutMs` is checked against the 250–600000 range.
+
 Status is refreshed on registration, on demand, and in a background sweep every 30 seconds. `POST /api/engines/:id/refresh` checks one engine right away. `DELETE /api/engines/:id` removes it.
 
 `PATCH /api/engines/:id` updates the fields you send and leaves the rest as they are: `name`, `url`, `config` and/or `enabled`. Two details:
@@ -297,7 +299,7 @@ A pipeline is a name, a short description, up to 8 typed inputs and 1–16 steps
 | | `negative` | At most 4000 characters. |
 | | `workflowJson` | At most 60000 characters. |
 
-Unknown fields are dropped. Validation failures return `400` with a message naming the problem.
+Send JSON values of the right type: text fields must be strings, numeric fields (`temperature`, `maxTokens`, `width`, `height`, `steps`, `seed`) must be JSON numbers rather than quoted strings, `required` must be `true` or `false`, and `null` is not accepted for optional fields. Unknown fields are dropped. Validation failures return `400` with a message naming the problem.
 
 ### Step types
 
