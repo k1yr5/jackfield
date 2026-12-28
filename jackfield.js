@@ -1322,6 +1322,8 @@ function extractActionItems(prompt) {
       .replace(/\s+/g, " ")
       .replace(/[:\s]+$/, "");
     if (!candidate) return;
+    // A marker-only line ("- - -", "* ...", "1. 7") is punctuation or a placeholder, not a task.
+    if ((candidate.match(/[\p{L}\p{N}]/gu) || []).length < 2) return;
     if (candidate.length > 180) candidate = trimToWord(candidate, 180);
     const key = candidate.toLowerCase();
     if (seen.has(key) || items.length >= 6) return;

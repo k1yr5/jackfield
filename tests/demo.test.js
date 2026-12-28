@@ -130,6 +130,32 @@ test("chat detects action-item requests from the system prompt and reports when 
   assert.ok(!cue.text.includes("Lunch was good."));
 });
 
+test("chat skips marker-only and placeholder lines when extracting action items", async () => {
+  const prompt = [
+    "Action items:",
+    "- - -",
+    "* ...",
+    "- ?",
+    "1. 7",
+    "- ***",
+    "– —",
+    "TODO",
+    "- 9. **",
+    "- Ship the beta by Friday",
+    "- Email Ana tomorrow",
+  ].join("\n");
+  const res = await demo.chat({ model: "demo-text-1", prompt });
+  assert.match(res.text, /^Action items\n/);
+  const numbered = res.text.split("\n").filter((l) => /^\d+\. /.test(l));
+  assert.deepEqual(numbered, ["1. Ship the beta by Friday", "2. Email Ana tomorrow"]);
+  assert.ok(!res.text.includes("No clear action items"));
+
+  const onlyJunk = await demo.chat({ prompt: "Extract the action items now: - - -\n* ...\n—\n**1.**" });
+  assert.match(onlyJunk.text, /^Action items\n/);
+  assert.ok(onlyJunk.text.includes("No clear action items were found in the notes."));
+  assert.ok(!/^\d+\. /m.test(onlyJunk.text), "no numbered items when only markers matched");
+});
+
 test("chat treats questions about to-do lists as questions, not extraction requests", async () => {
   for (const prompt of [
     "How do I write a good to-do list?",

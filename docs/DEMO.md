@@ -67,8 +67,9 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    it answers with an `Action items` heading and a numbered list (at most six). Items are lines
    that start with `-`, `*`, a number (`1.`, `1)` or even `1.Send` without a space; decimal
    numbers like `3.5 hours` are not markers) or `TODO`, plus sentences containing cues such as `will`,
-   `need to`, `should`, `must`, `by Friday`, `tomorrow`, `next week` or `owner`. Questions are
-   skipped and duplicates are dropped. If nothing matches it says
+   `need to`, `should`, `must`, `by Friday`, `tomorrow`, `next week` or `owner`. Questions,
+   marker-only placeholder lines such as `- - -`, `* ...` or `1. 7`, and duplicates are dropped,
+   and items are kept to at most six. If nothing matches it says
    `No clear action items were found in the notes.` A question that only mentions a to-do list,
    task list or action items in passing ("How do I write a good to-do list?", "How do I track
    action items in a small team?", "What are the best action item tools?") is answered as a
