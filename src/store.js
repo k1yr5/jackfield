@@ -89,11 +89,17 @@ function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-// Optional numeric metrics: absent, empty-string and non-finite values become null; 0 is kept.
+// Optional numeric metrics: absent, empty/whitespace strings, non-finite numbers and non-number
+// values (booleans, arrays, objects) become null; 0 is kept and numeric strings are honoured.
 function optNumber(value) {
-  if (value === undefined || value === null || value === "" || typeof value === "boolean") return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed === "") return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
 }
 
 function nowIso() {
@@ -210,6 +216,11 @@ function createStore({ dbPath = ":memory:" } = {}) {
       return mapEngine(db.prepare("SELECT * FROM engines WHERE id = ?").get(String(id)));
     },
     addEngine({ id, kind, name, url = "", config = {}, enabled = true } = {}) {
+      // kind is required: without it the row would be persisted with the literal string
+      // "undefined", which no caller can ever match against a real engine kind.
+      if (typeof kind !== "string" || kind.trim() === "") {
+        throw new TypeError("addEngine: kind is required");
+      }
       const eid = id || newId("eng_");
       const createdAt = nowIso();
       db.prepare("INSERT INTO engines (id, kind, name, url, enabled, config, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
@@ -307,16 +318,22 @@ function createStore({ dbPath = ":memory:" } = {}) {
       return Number(res.changes) > 0;
     },
     seedIfEmpty(starters = []) {
-      const row = db.prepare("SELECT COUNT(*) AS n FROM pipelines").get();
-      if (row && Number(row.n) > 0) return 0;
-      // All-or-nothing: a starter that fails to serialize must not leave a half-seeded table
-      // behind (a partial table counts as non-empty and would block seeding on the next start).
+      // All-or-nothing, and the emptiness check happens inside the write transaction: two
+      // connections racing on first start can never both decide the table is empty and seed it
+      // twice (the second BEGIN IMMEDIATE waits for the first commit, then sees the rows).
+      // A starter that fails to serialize must not leave a half-seeded table behind (a partial
+      // table counts as non-empty and would block seeding on the next start).
       // The starters are stamped newest-first at or just before the seeding instant (never in the
       // future), so updated_at DESC keeps their authored order even across a millisecond boundary.
-      const list = Array.from(starters);
       let added = 0;
       db.exec("BEGIN IMMEDIATE");
       try {
+        const row = db.prepare("SELECT COUNT(*) AS n FROM pipelines").get();
+        if (row && Number(row.n) > 0) {
+          db.exec("COMMIT");
+          return 0;
+        }
+        const list = Array.from(starters);
         const base = Date.now();
         for (let i = 0; i < list.length; i++) {
           const s = list[i];
@@ -363,7 +380,7 @@ function createStore({ dbPath = ":memory:" } = {}) {
         createdAt,
         run.startedAt === undefined ? null : run.startedAt,
         run.endedAt === undefined ? null : run.endedAt,
-        run.durationMs === undefined || run.durationMs === null ? null : Number(run.durationMs)
+        optNumber(run.durationMs)
       );
       return store.getRun(id);
     },
@@ -379,7 +396,7 @@ function createStore({ dbPath = ":memory:" } = {}) {
       if (patch.error !== undefined) next.error = patch.error === null ? null : String(patch.error);
       if (patch.startedAt !== undefined) next.startedAt = patch.startedAt;
       if (patch.endedAt !== undefined) next.endedAt = patch.endedAt;
-      if (patch.durationMs !== undefined) next.durationMs = patch.durationMs === null ? null : Number(patch.durationMs);
+      if (patch.durationMs !== undefined) next.durationMs = optNumber(patch.durationMs);
       db.prepare(
         "UPDATE runs SET pipeline_name = ?, status = ?, inputs = ?, steps = ?, output = ?, error = ?, started_at = ?, ended_at = ?, duration_ms = ? WHERE id = ?"
       ).run(
@@ -391,7 +408,7 @@ function createStore({ dbPath = ":memory:" } = {}) {
         next.error === null || next.error === undefined ? null : String(next.error),
         next.startedAt === undefined ? null : next.startedAt,
         next.endedAt === undefined ? null : next.endedAt,
-        next.durationMs === undefined || next.durationMs === null ? null : Number(next.durationMs),
+        optNumber(next.durationMs),
         String(id)
       );
       return store.getRun(id);
@@ -405,9 +422,11 @@ function createStore({ dbPath = ":memory:" } = {}) {
       const raw = limit === null || limit === undefined || limit === "" ? NaN : Number(limit);
       const lim = Number.isFinite(raw) ? Math.min(500, Math.max(1, Math.trunc(raw))) : 50;
       // rowid DESC keeps newest-first true for runs created within the same millisecond.
-      const rows = pipelineId
-        ? db.prepare("SELECT * FROM runs WHERE pipeline_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?").all(String(pipelineId), lim)
-        : db.prepare("SELECT * FROM runs ORDER BY created_at DESC, rowid DESC LIMIT ?").all(lim);
+      // Any non-null pipelineId is a real filter, including "" (runs recorded without a pipeline).
+      const rows =
+        pipelineId !== null && pipelineId !== undefined
+          ? db.prepare("SELECT * FROM runs WHERE pipeline_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?").all(String(pipelineId), lim)
+          : db.prepare("SELECT * FROM runs ORDER BY created_at DESC, rowid DESC LIMIT ?").all(lim);
       return rows.map(mapRun);
     },
     deleteRun(id) {
