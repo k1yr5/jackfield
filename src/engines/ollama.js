@@ -111,7 +111,7 @@ async function chat(input) {
   if (typeof message.content !== "string") {
     throw new Error(`Ollama at ${safeUrl(base)} replied without text (missing "message.content" string).`);
   }
-  const replyModel = typeof json.model === "string" && json.model.trim() ? json.model : modelName;
+  const replyModel = typeof json.model === "string" && json.model.trim() ? json.model.trim() : modelName;
   return { text: message.content, model: replyModel };
 }
 

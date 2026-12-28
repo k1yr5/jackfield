@@ -25,15 +25,23 @@ function timeoutFor(value, fallback, engine) {
 
 // engine.url may be the server root (http://host:8080), a path prefix (http://host:8080/llama)
 // or already end in /v1. Path prefixes are preserved; /v1 is appended only when missing.
-// A query string or fragment (for example from a URL copied out of a browser tab) is dropped:
-// endpoints are joined onto the path, so keeping it would corrupt every request.
+// People also paste the endpoint a server prints in its UI ("Use this URL:
+// http://localhost:1234/v1/chat/completions"), so a trailing /chat/completions or /models
+// suffix is dropped instead of being joined onto the base a second time. A trailing /v1 in
+// any letter case is normalized to lowercase. A query string or fragment (for example from a
+// URL copied out of a browser tab) is dropped: endpoints are joined onto the path, so keeping
+// it would corrupt every request.
 function apiBase(engine) {
-  const base = String((engine && engine.url) || "")
+  let base = String((engine && engine.url) || "")
     .trim()
     .replace(/[?#][\s\S]*$/, "")
     .replace(/\/+$/, "");
   if (!base) throw new Error("The OpenAI-compatible engine has no URL configured.");
-  if (/\/v1$/i.test(base)) return base;
+  base = base
+    .replace(/\/(?:chat\/completions|models)$/i, "")
+    .replace(/\/+$/, "");
+  if (!base) throw new Error("The OpenAI-compatible engine has no URL configured.");
+  if (/\/v1$/i.test(base)) return base.replace(/\/v1$/i, "/v1");
   return base + "/v1";
 }
 
@@ -146,7 +154,7 @@ async function chat(input) {
   if (text === null) {
     throw new Error(`${LABEL} at ${safeUrl(base)} replied without text content (missing "choices[0].message.content").`);
   }
-  const replyModel = typeof json.model === "string" && json.model.trim() ? json.model : modelName;
+  const replyModel = typeof json.model === "string" && json.model.trim() ? json.model.trim() : modelName;
   return { text, model: replyModel };
 }
 

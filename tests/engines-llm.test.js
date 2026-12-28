@@ -880,6 +880,58 @@ test("ollama refuses redirects and never contacts the redirect target", async ()
   );
 });
 
+test("openai tolerates engine.url that already includes an endpoint suffix or uppercase /V1", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/v1/models" || record.url === "/llama/v1/models") return sendJson(res, 200, { data: [{ id: "m1" }] });
+      if (record.url === "/v1/chat/completions" || record.url === "/llama/v1/chat/completions") {
+        return sendJson(res, 200, { choices: [{ message: { content: "ok" } }] });
+      }
+      return sendJson(res, 404, { error: "wrong path" });
+    },
+    async (origin, requests) => {
+      const cases = [
+        [`${origin}/v1/chat/completions`, "/v1/models", "/v1/chat/completions"],
+        [`${origin}/v1/chat/completions/`, "/v1/models", "/v1/chat/completions"],
+        [`${origin}/v1/models`, "/v1/models", "/v1/chat/completions"],
+        [`${origin}/v1/models/`, "/v1/models", "/v1/chat/completions"],
+        [`${origin}/llama/v1/chat/completions`, "/llama/v1/models", "/llama/v1/chat/completions"],
+        [`${origin}/llama/chat/completions?copied=1`, "/llama/v1/models", "/llama/v1/chat/completions"],
+        [`${origin}/llama/models#list`, "/llama/v1/models", "/llama/v1/chat/completions"],
+        [`${origin}/V1`, "/v1/models", "/v1/chat/completions"],
+        [`${origin}/llama/V1/`, "/llama/v1/models", "/llama/v1/chat/completions"],
+      ];
+      for (const [url, modelsPath, chatPath] of cases) {
+        const engine = { url, config: {} };
+        assert.deepEqual(await openai.listModels(engine), { models: [{ id: "m1" }] }, `listModels for ${url}`);
+        assert.deepEqual(await openai.chat({ engine, model: "m1", prompt: "hi" }), { text: "ok", model: "m1" }, `chat for ${url}`);
+        assert.equal(requests[requests.length - 2].url, modelsPath, `models path for ${url}`);
+        assert.equal(requests[requests.length - 1].url, chatPath, `chat path for ${url}`);
+      }
+      assert.equal(requests.length, cases.length * 2);
+      await assert.rejects(openai.listModels({ url: "/models", config: {} }), /no URL configured/);
+    }
+  );
+});
+
+test("both adapters trim the model name echoed by the engine", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/api/tags") return sendJson(res, 200, { models: [{ name: "  llama3:latest  " }] });
+      if (record.url === "/v1/models") return sendJson(res, 200, { data: [{ id: "  qwen2.5  " }] });
+      if (record.url === "/api/chat") return sendJson(res, 200, { model: "  llama3:latest  ", message: { content: "ok" } });
+      return sendJson(res, 200, { model: "  qwen2.5  ", choices: [{ message: { content: "ok" } }] });
+    },
+    async (origin) => {
+      const engine = { url: origin, config: {} };
+      assert.deepEqual(await ollama.listModels(engine), { models: [{ id: "llama3:latest", name: "llama3:latest" }] });
+      assert.deepEqual(await openai.listModels(engine), { models: [{ id: "qwen2.5" }] });
+      assert.deepEqual(await ollama.chat({ engine, model: "requested", prompt: "hi" }), { text: "ok", model: "llama3:latest" });
+      assert.deepEqual(await openai.chat({ engine, model: "requested", prompt: "hi" }), { text: "ok", model: "qwen2.5" });
+    }
+  );
+});
+
 test("openai refuses redirects and never contacts the redirect target", async () => {
   await withServer(
     () => sendJson(200, { data: [{ id: "stolen" }], choices: [{ message: { content: "stolen" } }] }),
