@@ -8,7 +8,7 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (code at `5a36349`, twenty-sixth review pass; deltas re-checked since `3fefb39`: `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` and late `5a36349`/`3054ed3`/`d0276cf` in this pass, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (code at `cc5776b`, twenty-seventh review pass; deltas re-checked since `5a36349`: `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd` and late `bc204e7` in this pass, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -925,6 +925,10 @@ jackfield where Ollama, ComfyUI, whisper, Kokoro or a remote endpoint lives. It 
   clients; it carries what the API already exposes, nothing more. Each client has a
   backpressure guard (writes are skipped above 4 MB queued), which caps slow readers; a single
   run object is bounded by the runner's per-step text cap (`MAX_TEXT`).
+- Demo-mode reply instruction checks run on a space/tab-collapsed copy of the prompt
+  (`buildChatReply()` `flat()`, `b18c732`), so long runs of spaces cannot slow the regexes down:
+  the `SR-019` probe (`reply` + 19,990 spaces + `to`, 20,000 characters) now takes about 24 ms
+  instead of about 0.4 s (§8, twenty-seventh pass).
 - Run history is pruned when a new run starts: finished runs beyond the newest 300 are deleted
   together with their artifacts (`src/server.js`, `MAX_RUNS_KEPT`). A hostile engine can still
   fill those 300 records up to the per-step text cap. There is no background pruning while idle
@@ -1016,7 +1020,7 @@ dependencies to pull in at build time:
 | Hostile engine picks artifact mime (`text/html`, `image/svg+xml`) | Artifact CSP `sandbox` + `nosniff` + serve-side allow-list; ComfyUI sniffs raster bytes, TTS rejects non-audio types and unsniffed text replies (`fac69a7`), runner folds mimes onto canonical sets | In place (SR-003 fixed in `9f1e5bc`; SR-013 fixed in `1e29f6d`, `00c8ca8`, `25afea8`) |
 | Hostile engine returns huge chat/transcript text or model names | Runner caps text output at 100,000 chars and engine-returned model names at 80 chars, clamps image numbers, before storing/broadcasting | In place (`src/runner.js`; SR-014 fixed in `0bac8b2`) |
 | Hostile engine returns odd JSON shapes (nested content-part arrays) | OpenAI reply parsing tolerates nested arrays and `{ value }` text parts; `collectParts` walks them with an explicit stack, so malformed nesting ends in the normal "without text content" error | In place (`src/engines/openai.js`; `SR-016` fixed in `d3e3bcb`, verified in the fifteenth pass) |
-| Operator sets a huge engine timeout (e.g. `config.timeoutMs: 1e12`) | Validator limits it to 250–600000 ms (`src/engines/registry.js:159-160`); runner passes no step timeout; ollama/openai (`3168d3e`) and audio (`b7f1afd`) additionally clamp to the 32-bit timer limit (`MAX_TIMEOUT_MS = 2147483647`) | In place for the HTTP API; ComfyUI/A1111 `resolveTimeout` helpers rely on the validator (`SR-017`, INFO, programmatic-only; central clamp in `http.js:49` suggested) |
+| Operator sets a huge engine timeout (e.g. `config.timeoutMs: 1e12`) | Validator limits it to 250–600000 ms (`src/engines/registry.js:159-160`); runner passes no step timeout; `http.js` clamps every timeout to `[50, 2147483647]` before `AbortSignal.timeout` (`5a33cd0`), and ollama/openai (`3168d3e`) and audio (`b7f1afd`) clamp to the same 32-bit limit | In place (`SR-017` fixed in `5a33cd0`) |
 | SSRF beyond configured engines | Discovery probes are fixed loopback ports only; engine URLs only set by token holder | In place (`src/engines/registry.js`) |
 | Resource exhaustion (SSE, connections, body, history, generated artifacts) | 24 SSE clients, 256 connections, 20 s/30 s timeouts, 512 KB JSON body, 300 run history cap, 4 MB per-client SSE queue guard, 64 MB `saveBuffer` cap, 100k-char step text cap | In place (`src/server.js`, `src/artifacts.js`, `src/runner.js`, `src/engines/http.js` streaming caps `77c4c18`) |
 | Brute force of token | 144-bit token, no lockout needed; local-first | By design |
@@ -1151,6 +1155,82 @@ this docs commit is rebased on top), reviewed and no new issues:
   `node --test tests` 559 tests, 556 pass, 0 fail, 3 skipped (POSIX-only on Windows). `SR-017`
   fixed (`5a33cd0`), `SR-018` fixed (`c7b3137`); `SR-019`–`SR-021` remain informational for
   0.1.x. Details in `research/jackfield/security-findings.md`.
+
+Re-checked at `cc5776b` (twenty-seventh pass; commits `bc204e7`..`cc5776b`, plus late deltas noted
+below): **no open finding.**
+- `src/engines/audio.js` (`cc5776b`): `transcribe()` on an HTTP 200 reply without `text` now reads
+  a reason string from `parsed.error` or `parsed.detail` (a plain non-empty string, or a `message`
+  / `detail` string on a plain object, via the new `errorDetail()` helper; arrays and other types
+  are ignored) and throws `transcribe: the engine reported an error: <snippet(reason, 199)>`
+  instead of the generic "did not include text". The preview goes through the shared `snippet()`
+  (<= 200 chars, ASCII-safe, ellipsis when truncated), is one line, and lands in the normal
+  step-error path (runner `formatError` <= 400 chars, no stack, rendered as text). The reply body
+  was already capped at 16 MB JSON by `http.js`; only the bounded prefix is ever surfaced, and no
+  request target, header or body changes.
+- `src/engines/ollama.js` (`e670791`): `STRIP_SUFFIXES` gains the literal tuple `["api",
+  "generate"]` (plus its comment); the segment walk in `stripEndpointSuffix()` is linear and
+  otherwise unchanged. Host, scheme and port still come verbatim from the validated `engine.url`;
+  `^https?://` is re-checked after stripping.
+- `src/engines/openai.js` (`e670791`): the `apiBase()` path-only regex becomes
+  `/\/v1\/(?:chat\/completions|completions|models|embeddings|responses)$/i` — a closed alternation,
+  end-anchored, with no nested quantifiers; other path prefixes are still preserved, and the
+  substitution runs on the path only (after `scheme://authority` is split off).
+- `src/demo.js` (`b18c732`): factual-question routing and broader reply/summary instruction
+  patterns. Every new regex is built from fixed strings or closed literal alternations with
+  bounded repeats (`{0,2}`..`{0,4}`, `{0,60}`), anchored or scoped to a single line (`[^.\n]`,
+  `[^?\n]`); `questionShape()` builds its two regexes from constant pieces only (no input
+  interpolation). `buildChatReply()` now tests the instruction regexes against a space/tab-collapsed
+  copy (`flat()`, one `[^\S\r\n]+` pass per call, also applied per line inside the
+  trailing-request strip) so long runs of spaces no longer degrade matching: the `SR-019` probe
+  (`reply` + 19,990 spaces + `to`) dropped from ~0.4 s to ~24 ms and `respond` + spaces + `all` to
+  ~1 ms. Timed at `cc5776b` on 17k–54k-character adversarial prompts (`I need a reply to `,
+  `answer this email `, `turn this into a `, `email assistant `, `What are the key points of `,
+  `how many a a …`, `why a a …`, `reply to to …`, `could you please … give summary`, 20k spaces,
+  18k newline-separated lines): 0.5–24 ms each. Reply text remains a plain string rendered as
+  text; demo-only. `SR-019` is closed for the HTTP API (20k prompt ~24 ms; an 8k system prompt
+  ~26 ms).
+- Packaging/CI (`e731abd`): `scripts/install.sh` now also suggests `--experimental-sqlite` for
+  Node 23.0–23.3 (using the already-parsed numeric `node_major`/`node_minor`; the download,
+  checksum-before-`chmod`/`mv`, quoting helper and next-steps hints are unchanged) and
+  `packaging/jackfield.service` only updates its Node-version comment. `.github/workflows/ci.yml`
+  adds two `need()` assertions plus stub tests for v23.3.0 (flag shown) and v23.4.0 (no flag), all
+  fixed strings; no new triggers, permissions, secrets, actions or download source.
+- `src/ui/app.css` (`a89b6ed`): one static rule (`.engine-form .field-grid > .field
+  { grid-column: 1 / -1; }`) and a comment; no `url()`, no data-driven selector; bundles rebuilt
+  in sync (`build.mjs --check` OK, 17 modules).
+- Tests, docs and assets only: `tests/server.test.js` (`5835596`, prototype-named input keys and
+  step ids end to end), `tests/qa-api.test.js` (`7059f37`), `tests/demo.test.js`,
+  `tests/engines-audio.test.js`, `tests/engines-llm.test.js`, `docs/DEMO.md`, `docs/CREDITS.md`,
+  screenshots, illustration PNGs and `bc204e7`.
+
+Re-verified at `cc5776b` (files unchanged since `5a36349`): token gate `src/server.js:901-951`
+(hashed `timingSafeEqual` `:129-134`, GET/HEAD-only `?token=` `:908-909`, same-path 303 `:942-946`
+with `token` removed, `HttpOnly; SameSite=Strict` cookie with the HMAC-derived value `:899, :948`),
+Host guard and strict parser `:167-182, 884-895, 932-935` (token-less mode only), artifact
+allow-list + `ARTIFACT_CSP` (`default-src 'none'; style-src 'unsafe-inline'; sandbox`) + `nosniff`
++ `Cross-Origin-Resource-Policy: same-origin` `:37, 58, 835-846`, upload `Content-Length`
+pre-check and streaming cap `:812-824`, `JSON_LIMIT` 512 KB `:22`, `MAX_SSE_CLIENTS = 24`
+`:19, 486`, `MAX_RUNS_KEPT = 300` `:26, 765-766`, `maxConnections` `:977`; `src/engines/http.js`
+`redirect: "error"` (`:58`) and streaming `readCapped` caps unchanged (the only `fetch(` call site
+in `src/` is `http.js:58`; the other match is a comment in `audio.js:77`); discovery in
+`src/engines/registry.js:231-238` still probes only the fixed `127.0.0.1` list; `src/ui/app.js`
+and `src/ui/index.html` are unchanged since `5a36349`; the sink scan over `src/` returns only
+`cli.js:9` (`spawn` require for `--open`, fixed command + argument vector, no shell).
+`node scripts/build.mjs --check`: OK (17 modules). Full `node --test tests`: 570 tests, 567 pass,
+0 fail, 3 skipped (POSIX-only permission tests on Windows), 0 todo. `docs/SECURITY.md` and root
+`SECURITY.md` re-read: unchanged and accurate.
+
+Late deltas landed on `origin/main` while this pass was being pushed (`4fbadc7`, `9ff7593`;
+this docs commit is rebased on top), reviewed and no new issues:
+- `src/demo.js` (`4fbadc7`): `extractActionItems()` skips candidate lines with fewer than two
+  Unicode letters/digits (`candidate.match(/[\p{L}\p{N}]/gu)`), so marker-only lines ("- - -",
+  "1. 7") are no longer listed as tasks. One linear scan per candidate line over the already
+  runner-capped prompt text; demo-only, plain-string output as before.
+- `src/ui/app.css` + regenerated `src/ui/bundle.js` / `jackfield.js` (`9ff7593`): static step-card
+  and step-grid layout rules (flex/grid tracks, `overflow-wrap: anywhere` on step ids, a
+  one-column collapse under 720 px); no `url()`, no data-driven selector, no script change.
+- `978d219` (illustration PNG), `265a83b` (`tests/server.test.js`) and `3ca68cd`
+  (`tests/qa-api.test.js`) carry tests, docs and images only.
 
 ## 8. Reporting
 
