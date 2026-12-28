@@ -2998,17 +2998,32 @@ function sniffAudioMime(buf) {
   return "";
 }
 
-// A 200 reply that is entirely printable text (JSON, HTML or XML error page, plain prose) is
-// never audio, even when the server forgot the Content-Type or sent application/octet-stream.
-// Real containers (RIFF, ID3, OggS, fLaC, EBML, ftyp) and raw PCM all carry non-printable
-// bytes in their first 512 bytes, so those are sniffed or accepted before this check applies.
+// A 200 reply that is entirely printable text (JSON, HTML or XML error page, plain prose, in
+// any language) is never audio, even when the server forgot the Content-Type or sent
+// application/octet-stream. Real containers (RIFF, ID3, OggS, fLaC, EBML, ftyp) and raw PCM
+// all carry non-text bytes in their first 512 bytes, so those are sniffed or accepted before
+// this check applies.
+// Only the first 512 bytes are inspected. They must decode as strict UTF-8 (binary formats
+// contain bytes that never form valid UTF-8) and contain no control characters other than
+// tab/newline/CR, so error pages in non-Latin scripts (Chinese, Japanese, Arabic, ...) count
+// as text too instead of being saved as audio/wav.
+// A fresh decoder per call: stream mode keeps an incomplete trailing sequence buffered for the
+// next decode() call, which must never leak from one reply into another.
 function isPrintableTextReply(buf) {
   if (!buf || buf.length === 0) return false;
   const head = buf.subarray(0, Math.min(buf.length, 512));
-  for (let i = 0; i < head.length; i++) {
-    const b = head[i];
-    if (b === 0x09 || b === 0x0a || b === 0x0d) continue;
-    if (b < 0x20 || b > 0x7e) return false;
+  let text;
+  try {
+    // stream: true buffers a multi-byte character cut off by the 512-byte window instead of
+    // failing on it; complete invalid sequences still throw.
+    text = new TextDecoder("utf-8", { fatal: true }).decode(head, { stream: true });
+  } catch {
+    return false;
+  }
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (cp === 0x09 || cp === 0x0a || cp === 0x0d) continue;
+    if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) return false;
   }
   return true;
 }

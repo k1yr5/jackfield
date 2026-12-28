@@ -2035,6 +2035,74 @@ test("speak: tiny printable error bodies under a declared audio type are rejecte
   );
 });
 
+test("speak: non-Latin UTF-8 error text under a missing, generic or declared audio type is rejected, not saved as audio", async () => {
+  let contentType = null;
+  let body = Buffer.alloc(0);
+  await withServer(
+    (req, res) => {
+      const headers = contentType === null ? {} : { "Content-Type": contentType };
+      res.writeHead(200, headers);
+      res.end(body);
+    },
+    async (origin) => {
+      const engine = { url: origin };
+      const zhJson = JSON.stringify({ error: "模型未加载，请稍后重试" });
+      const jaHtml = "<html><body>音声エンジンが応答しません</body></html>";
+      const cases = [
+        // No content type: UTF-8 JSON / HTML error pages in other scripts are still text.
+        [null, zhJson, /模型未加载/],
+        [null, jaHtml, /音声エンジン/],
+        ["application/octet-stream", "خطأ في الخادم", /خطأ في الخادم/],
+        // Declared container audio type with a non-Latin text body: not audio.
+        ["audio/wav", zhJson, /模型未加载/],
+        ["audio/mpeg", "音声エラー\n", /音声エラー/],
+        // Older audio labels with a non-Latin error page.
+        ["audio/ogg", "錯誤：無法連線", /錯誤：無法連線/],
+      ];
+      for (const [type, text, previewPattern] of cases) {
+        contentType = type;
+        body = Buffer.from(text, "utf8");
+        await assert.rejects(speak({ engine, model: "tts-1", text: "hi" }), (err) => {
+          assert.ok(err instanceof Error);
+          assert.match(
+            err.message,
+            /replied with (?:text|application\/octet-stream|binary\/octet-stream|audio\/[a-z0-9+-]+) instead of audio: /,
+            JSON.stringify(text)
+          );
+          const preview = err.message.split("instead of audio: ")[1] || "";
+          assert.ok(preview.length > 0 && preview.length <= 200, "bounded preview present");
+          assert.match(preview, previewPattern);
+          return true;
+        });
+      }
+
+      // A long text page whose 512-byte inspection window ends in the middle of a multi-byte
+      // character is still recognised as text, and the preview stays bounded.
+      contentType = null;
+      body = Buffer.from("错".repeat(400), "utf8");
+      assert.ok(body.length > 512 && body[511] >= 0x80, "window cuts through a UTF-8 sequence");
+      await assert.rejects(speak({ engine, model: "tts-1", text: "hi" }), (err) => {
+        assert.match(err.message, /replied with text instead of audio: 错错错/);
+        const preview = err.message.split("instead of audio: ")[1] || "";
+        assert.ok(preview.length > 0 && preview.length <= 200, "bounded preview for a long UTF-8 page");
+        return true;
+      });
+
+      // Bytes that are not valid UTF-8 remain binary audio under a generic type.
+      contentType = "application/octet-stream";
+      body = Buffer.from([0xc3, 0x28, 0xff, 0xfe, 0x00, 0x41, 0x42, 0x43]);
+      const binary = await speak({ engine, model: "tts-1", text: "hi" });
+      assert.equal(binary.mime, "audio/wav");
+      assert.ok(binary.audio.equals(body));
+
+      // A real WAV under its declared type is untouched.
+      contentType = "audio/wav";
+      body = SAMPLE_WAV;
+      assert.equal((await speak({ engine, model: "tts-1", text: "hi" })).mime, "audio/wav");
+    }
+  );
+});
+
 test("transcribe/speak/listModels clamp very large timeouts to a safe maximum instead of failing as unreachable", async () => {
   await withServer(
     (req, res) => {
