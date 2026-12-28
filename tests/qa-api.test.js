@@ -1,5 +1,10 @@
 ﻿"use strict";
 
+// Shift 2026-12-28 20:31Z (fresh clone @ f4ab5ff, build --check OK, npm test 640 / 637 pass / 0 fail / 3 skipped
+// outside this file): real bundle on 18160 probed with p1/p2/p3/p4 scratch scripts (44 main + 26 engine/upload +
+// 45 runs/SSE/cap + 39 token/CLI/restart checks; one probe expectation miss: the template pipeline has 2 steps,
+// not 3); zero product divergences, F-01..F-16 remain fixed, suite unchanged and green.
+
 // qa-api regression suite: drives the real single-file bundle (`jackfield.js`) over HTTP.
 // Every test here maps to a check in research/jackfield/qa-api.md. Tests marked `skip` with a
 // TODO describe real divergences that are still open in src/ (fixing the product turns them on).
