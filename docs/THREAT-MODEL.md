@@ -8,7 +8,7 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (code at `53d9c3e`, thirty-first review pass; deltas re-checked since `8792677`: `e222bf0`/`9c0de09` docs and assets only, then `e8fa73f`/`5e63ade`/`c77f4eb`/`ee4bb3e`/`af90b38`/`f22f20c`/`857508c`/`53d9c3e` in this pass; before that at `8792677` plus late `2f89775`/`1e35be4`, thirtieth review pass; deltas re-checked since `5a76e29`: `b368bc6`/`bc33a33`/`7af1297` late from the previous pass, then `744334e`/`1db1908`/`a2d457e`/`80f3d3a`/`3c16e33`/`3690546`/`8792677` in this pass and `2f89775`/`1e35be4` late during the push; before that `47be0c4`/`e01aaa6`/`a0a8636`/`5180c4f`/`b92d506` in the twenty-ninth, `06b7f5d`/`be70848`/`aff6e04`/`85197a1`/`8c90a4d` in the twenty-eighth, `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd`/`4fbadc7`/`9ff7593` in the twenty-seventh, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (code at `bce0014`, thirty-second review pass; deltas re-checked since `53d9c3e`: `5e735d3`/`be0944c` late from the previous pass, `cba78f3` docs only, `3a662ec`/`6d1c3dd` assets and credits, then `bce0014` in this pass; before that at `53d9c3e`, thirty-first review pass; deltas re-checked since `8792677`: `e222bf0`/`9c0de09` docs and assets only, then `e8fa73f`/`5e63ade`/`c77f4eb`/`ee4bb3e`/`af90b38`/`f22f20c`/`857508c`/`53d9c3e` in this pass; before that at `8792677` plus late `2f89775`/`1e35be4`, thirtieth review pass; deltas re-checked since `5a76e29`: `b368bc6`/`bc33a33`/`7af1297` late from the previous pass, then `744334e`/`1db1908`/`a2d457e`/`80f3d3a`/`3c16e33`/`3690546`/`8792677` in this pass and `2f89775`/`1e35be4` late during the push; before that `47be0c4`/`e01aaa6`/`a0a8636`/`5180c4f`/`b92d506` in the twenty-ninth, `06b7f5d`/`be70848`/`aff6e04`/`85197a1`/`8c90a4d` in the twenty-eighth, `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd`/`4fbadc7`/`9ff7593` in the twenty-seventh, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -758,6 +758,44 @@ artifact allow-list + `ARTIFACT_CSP` (`:37`, `:841`), `JSON_LIMIT = 512 * 1024` 
 `node --test tests`: 592 tests, 589 pass, 0 fail, 3 skipped (POSIX-only on Windows), 0 todo.
 `docs/SECURITY.md` and root `SECURITY.md` re-read: unchanged and accurate. `SR-020`/`SR-021`
 remain informational for 0.1.x.
+
+Re-checked at `bce0014` (thirty-second pass; commits `53d9c3e`..`bce0014`, including the late
+`5e735d3`/`be0944c` from the previous pass): **no open finding.**
+- `5e735d3` `src/store.js` (+ `jackfield.js`, `tests/store.test.js`): `addPipeline`, `addRun` and
+  `addArtifact` now take their timestamp from one shared `nextStamp(table, column, {plausibleOnly})`
+  helper, also used by `updatePipeline`. The table/column names are fixed literals at the three
+  call sites (never request data); `MAX(column)` is read inside the immediate write transaction
+  through `writeTransaction()`, and every insert/update stays parameterized with `?` bindings.
+  Run/artifact clocks ignore stored stamps more than 24 h from now, so an odd legacy text stamp
+  cannot steer later rows; a caller-supplied `createdAt` is still kept (coerced with `String(...)`).
+  Ordering fix only; no new SQL surface, route, header, path or request.
+- `be0944c` `src/engines/a1111.js`, `src/engines/comfyui.js` (+ `jackfield.js`,
+  `tests/timeout-clamp.test.js`): `resolveTimeout()` now returns
+  `Math.min(http.MAX_TIMEOUT_MS, Math.max(1, Math.floor(n)))` for finite positive values and the
+  fallback otherwise, matching the shared 32-bit ceiling and floor used by `http.js`. Closes the
+  `SR-017` residual for the two image adapters: a programmatic timeout can no longer overflow the
+  timer or make a running engine look offline. No new target, header or body.
+- `bce0014` `scripts/install.sh` (+ `.github/workflows/ci.yml`): `quote_target()` now also quotes
+  next-step hint paths containing `=`, so a relative install name such as `jack=field` is printed
+  as `"jack=field" --demo` and cannot be read as a shell variable assignment when copied; the
+  existing `-` -> `./` prefix and double-quote escaping of `\`, `"`, `$` and backtick are unchanged,
+  and quoting applies only to the printed hint. CI adds a `jack=field` fixture asserting the quoted
+  hints. No runtime change.
+- `cba78f3` `docs/THREAT-MODEL.md` only (thirty-first pass notes); `3a662ec`/`6d1c3dd`
+  `docs/assets/illustrations/compass.png` + `kite.png` and `docs/CREDITS.md` only.
+
+Re-verified unchanged on the tree: token gate `src/server.js:901-951` (hashed `timingSafeEqual`,
+GET/HEAD-only `?token=`, same-path 303 stripping `token`, opaque HMAC cookie with `HttpOnly;
+SameSite=Strict`), Host guard, artifact allow-list + `ARTIFACT_CSP` + `nosniff` +
+`Cross-Origin-Resource-Policy: same-origin`, upload cap, `JSON_LIMIT = 512 * 1024` (`:22`),
+`MAX_SSE_CLIENTS = 24` (`:19`), `MAX_RUNS_KEPT = 300` (`:26`), `maxConnections = 256`;
+`src/engines/http.js` unchanged (`redirect: "error"`, `readCapped`), discovery in
+`src/engines/registry.js:230-238` still the fixed 8-entry `127.0.0.1` list, sink scan still only
+`cli.js:9` (`spawn` require for `--open`, fixed argument vector, no shell), `app.js` same-origin
+`fetch` wrapper and the `audio.js` comment. `node scripts/build.mjs --check`: OK (17 modules,
+bundles in sync). Full `node --test tests` at `bce0014`: 598 tests, 595 pass, 0 fail, 3 skipped
+(POSIX-only on Windows), 0 todo. `docs/SECURITY.md` and root `SECURITY.md` re-read: unchanged and
+accurate. `SR-020` remains the only informational item for 0.1.x; `SR-017` is closed.
 
 ## 1. What jackfield is (and is not)
 
