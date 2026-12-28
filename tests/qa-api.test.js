@@ -1,5 +1,11 @@
 ﻿"use strict";
 
+// Shift 2026-12-28 23:57Z (fresh clone @ d1d37ab rebased onto 2e6fd77, build --check OK, npm test on d1d37ab
+// 653 tests / 650 pass / 0 fail / 3 skipped outside this file): real bundle on 18160 (fresh data dir) probed with
+// p1/p2/p3 scratch scripts (140 main + 73 runs/SSE/cap + 51 token/CLI/restart = 264 pass); one probe expectation
+// miss (the old 11-key step shape; the live StepRecord has the exact 12 keys of SPEC §7.2); zero product
+// divergences, F-01..F-16 remain fixed, suite unchanged and green.
+
 // Shift 2026-12-28 20:49Z (fresh clone @ ae98e87 rebased onto e3cad22, build --check OK, npm test on ae98e87
 // 649 tests / 646 pass / 0 fail / 3 skipped outside this file): real bundle on 18160 (fresh data dir) probed on
 // the rebased e3cad22 bundle with p1/p2/p3 scratch scripts (140 main + 73 runs/SSE/cap + 51 token/CLI/restart
