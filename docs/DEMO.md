@@ -209,7 +209,12 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    as a comparison, while other `Is it better to …` and `Would it be better to …` questions use
    the advice structure rather than the factual one. Time and freshness fillers (`right`, `now`,
    `latest`, `current`, `currently`, `today`, `tomorrow`, `yesterday`, `tonight`) are skipped
-   when picking keywords.
+   when picking keywords. A question too short to supply enough keywords ("Why?", "What is
+   2 + 2?", "Which is better?", "Should I?") falls back to topics that fit its shape instead of
+   reusing one generic set: factual answers talk about the subject, a concrete example and the
+   wider context; comparisons weigh the first option against the second; advice questions name
+   the main goal and the options in front of you; live questions point at real-time facts and
+   your next step.
 5. **Small talk about the demo itself** — a prompt that is nothing but a greeting ("Hi",
    "Hello!", "hey there", "Good morning") gets a short hello that names the demo engine, lists
    what it can help with and closes with the honest note. "Who are you?", "What model are you?",

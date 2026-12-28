@@ -2383,3 +2383,50 @@ test("chat question keywords drop the filler word 'while'", async () => {
   assert.ok(!/\bwhile\b/i.test(res.text.split("\n")[0]), "the filler word is not listed as a topic");
   assert.equal(res.text.split("built-in demo engine").length - 1, 1);
 });
+
+test("chat factual questions keep factual fallback wording when keywords run out", async () => {
+  // Two keywords: the third thought names the wider context, not a comparison trade-off.
+  for (const prompt of ["What is the capital of France?", "Why is the sky blue?"]) {
+    const res = await demo.chat({ prompt });
+    assert.ok(res.text.includes("This reads as a factual prompt"), prompt);
+    assert.ok(res.text.includes("- The wider context: a common misconception worth ruling out."), prompt);
+    assert.ok(res.text.includes("check the explanation against the wider context."), prompt);
+    assert.ok(!res.text.includes("The trade-offs"), `${prompt} should not borrow comparison wording`);
+    assert.ok(!res.text.includes("the main goal"), `${prompt} should not borrow advice wording`);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+
+  // One keyword: the second and third thoughts use factual fallbacks.
+  const one = await demo.chat({ prompt: "What is photosynthesis?" });
+  assert.ok(one.text.includes("This reads as a factual prompt"));
+  assert.ok(one.text.includes("explain photosynthesis step by step"));
+  assert.ok(one.text.includes("- A concrete example: the detail or everyday example that makes it click."));
+  assert.ok(one.text.includes("connect it to a concrete example"));
+  assert.ok(one.text.includes("- The wider context: a common misconception worth ruling out."));
+  assert.ok(!one.text.includes("The trade-offs"));
+
+  // No keywords at all ("What is 2 + 2?"): still factual, still non-empty and honest.
+  const none = await demo.chat({ prompt: "What is 2 + 2?" });
+  assert.match(none.text, /^Your question is broad, /);
+  assert.ok(none.text.includes("This reads as a factual prompt"));
+  assert.ok(none.text.includes("- The subject: the key idea to explain first, in one plain sentence."));
+  assert.ok(none.text.includes("start from the subject, connect it to a concrete example, and check the explanation against the wider context."));
+  assert.ok(!none.text.includes("The trade-offs"));
+  assert.ok(!none.text.includes("the main goal"));
+  assert.equal(none.text.split(DEMO_NOTE).length - 1, 1);
+
+  // Comparison and advice fallbacks still read as themselves when no keywords are available.
+  const compare = await demo.chat({ prompt: "Which is better?" });
+  assert.ok(compare.text.includes("Since this is a comparison"));
+  assert.ok(compare.text.includes("- The first option: note what it is best at, and where it falls short."));
+  assert.ok(compare.text.includes("- The second option: ask the same two questions of the other side so the comparison stays fair."));
+  assert.ok(compare.text.includes("- The trade-offs: decide which of those differences actually matters for your situation."));
+  assert.ok(compare.text.includes("weigh the first option and the second option against each point"));
+
+  const advice = await demo.chat({ prompt: "Should I?" });
+  assert.ok(advice.text.includes("A useful way to approach it is to name the goal first"));
+  assert.ok(advice.text.includes("- The main goal: decide what a good result looks like for this part before comparing options."));
+  assert.ok(advice.text.includes("- The options in front of you: start with the simplest approach"));
+  assert.ok(advice.text.includes("- The trade-offs: keep the real constraints"));
+});

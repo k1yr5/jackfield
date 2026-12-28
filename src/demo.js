@@ -948,12 +948,23 @@ function comparisonSides(prompt) {
   return null;
 }
 
+// Fallback topic words for each question shape when the prompt is too short to give three
+// keywords ("Why?", "What is 2 + 2?"). They keep the structured thoughts grammatical and
+// on-topic for that shape instead of reusing the goal-setting wording for a factual question.
+const QUESTION_FALLBACKS = Object.freeze({
+  live: Object.freeze(["real-time facts", "the context around it", "your next step"]),
+  comparison: Object.freeze(["the first option", "the second option", "the trade-offs"]),
+  factual: Object.freeze(["the subject", "a concrete example", "the wider context"]),
+  advice: Object.freeze(["the main goal", "the options in front of you", "the trade-offs"]),
+});
+
 function questionReply(prompt) {
   const shape = questionShape(prompt);
   const kws = questionKeywords(prompt, 4, shape);
-  const k1 = kws[0] || "the main goal";
-  const k2 = kws[1] || "the options in front of you";
-  const k3 = kws[2] || "the trade-offs";
+  const fallback = QUESTION_FALLBACKS[shape] || QUESTION_FALLBACKS.advice;
+  const k1 = kws[0] || fallback[0];
+  const k2 = kws[1] || fallback[1];
+  const k3 = kws[2] || fallback[2];
   const s1 = kws.length
     ? `Your question touches on ${listWords(kws)}, and the short answer is that it depends on what you want the outcome to be.`
     : "Your question is broad, and the short answer is that it depends on what you want the outcome to be.";
