@@ -24,7 +24,9 @@ The first release: one file that connects the local engines you already run.
 - **Engine kinds.** `ollama` (`/api/tags`, `/api/chat`, with an optional `config.think` switch for
   reasoning models and an optional `config.format` of `"json"` or a JSON schema object for
   JSON-mode and structured replies), `openai` (OpenAI-compatible chat:
-  `/v1/models`, `/v1/chat/completions`), `stt` (`/v1/audio/transcriptions`, multipart assembled
+  `/v1/models`, `/v1/chat/completions`, with an optional `config.responseFormat` of
+  `{"type":"json_object"}`, `{"type":"json_schema","json_schema":{"name","schema"}}` or
+  `{"type":"text"}`), `stt` (`/v1/audio/transcriptions`, multipart assembled
   without dependencies), `tts` (`/v1/audio/speech`), `comfyui` (workflow templates with token
   substitution, `/prompt`, `/history`, `/view`) and `a1111` (`/sdapi/v1/sd-models`,
   `/sdapi/v1/txt2img`). Reasoning replies that spend the whole token budget on their trace and

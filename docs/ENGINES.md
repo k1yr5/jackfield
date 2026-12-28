@@ -237,6 +237,47 @@ The system message is included only when the step's `system` renders to a non-em
 Rendered `system` and user text are each capped at 100,000 characters before the request is
 built, as described under *Rendered text is capped* above.
 
+`response_format` is sent only when the engine's config sets `responseFormat` (for example
+`"config": {"responseFormat": {"type": "json_object"}}`), so the body above is unchanged for every
+other OpenAI-compatible engine. It is a top-level field on `/v1/chat/completions` for structured
+outputs:
+
+- `{ "type": "json_object" }` asks for a JSON object reply.
+- `{ "type": "json_schema", "json_schema": { "name": "…", "schema": { … } } }` asks the server to
+  follow a JSON schema. `name` must be a non-empty string and `schema` must be a JSON object;
+  other keys such as `strict` or `description` are passed along as you wrote them.
+- `{ "type": "text" }` asks for plain text.
+
+The `type` value is trimmed and lowercased when read, and the rest of the object is copied
+unchanged. Any other value — a bare string, number, boolean, array, a missing or unknown `type`,
+or a `json_schema` entry without a usable `name` or `schema` object — fails the step before a
+request is made with `OpenAI-compatible engine chat option config.responseFormat must be { type: "json_object" }, { type: "json_schema", json_schema: { name, schema } } or { type: "text" }.`
+A `null` value leaves the field out. `responseFormat` is an engine setting in v0.1, not a
+per-step field. `ollama` engines ignore it (they use `config.format` instead), and the reply is
+still handled as the plain text of `choices[0].message.content` — the JSON text itself — with no
+check that it is valid JSON or matches the schema. Some servers and models do not support
+`response_format` at all and answer with an HTTP error or with plain text.
+
+```json
+{
+  "kind": "openai", "name": "llama.cpp", "url": "http://127.0.0.1:8080",
+  "config": {
+    "responseFormat": {
+      "type": "json_schema",
+      "json_schema": {
+        "name": "answer_v1",
+        "strict": true,
+        "schema": {
+          "type": "object",
+          "properties": { "answer": { "type": "string" } },
+          "required": ["answer"]
+        }
+      }
+    }
+  }
+}
+```
+
 **Quirks**
 
 - **llama.cpp server:** start it with `llama-server -m model.gguf --port 8080` and register

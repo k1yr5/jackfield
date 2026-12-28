@@ -274,11 +274,33 @@ curl -s -X POST http://127.0.0.1:4340/api/engines \
 ```
 
 It is sent as the top-level `format` field on `/api/chat` and only when you set it. `format` is an
-engine setting in v0.1, not a per-step field, and only `ollama` engines use it. The reply still
-arrives as ordinary step text — the JSON itself — and jackfield does not check it against the
-schema, so a model can still return something else; inspect or filter it in the next step. Any
-other value, such as `"xml"` or a number, fails the step with a clear message before a request is
-made. Details are in [ENGINES.md](ENGINES.md#ollama--ollama).
+engine setting in v0.1, not a per-step field, and only `ollama` engines use it (OpenAI-compatible
+servers have their own `responseFormat` key — see the next question). The reply still arrives as
+ordinary step text — the JSON itself — and jackfield does not check it against the schema, so a
+model can still return something else; inspect or filter it in the next step. Any other value,
+such as `"xml"` or a number, fails the step with a clear message before a request is made.
+Details are in [ENGINES.md](ENGINES.md#ollama--ollama).
+
+### How do I get JSON or schema-shaped output from an OpenAI-compatible server?
+
+Set `responseFormat` in the engine's config. It is sent as the top-level `response_format` field
+on `/v1/chat/completions`, and only when you set it:
+
+```json
+{ "responseFormat": { "type": "json_object" } }
+{ "responseFormat": { "type": "json_schema", "json_schema": { "name": "answer_v1", "schema": { "type": "object", "properties": { "answer": { "type": "string" } }, "required": ["answer"] } } } }
+{ "responseFormat": { "type": "text" } }
+```
+
+`json_object` asks for a JSON object, `json_schema` asks the model to follow a schema (`name` must
+be a non-empty string, `schema` a JSON object, and keys such as `strict` pass through), and `text`
+asks for plain text. Put it on a new OpenAI-compatible engine or in a `PATCH` that resends the
+whole config. Like Ollama's `format`, it is an engine setting in v0.1, not a per-step field. The
+reply is still ordinary step text, and jackfield does not check it against the schema. Not every
+server or model supports `response_format`: some answer with an HTTP error, some ignore it and
+reply in plain text. Any other value fails the step with a clear message before a request is
+made. Details are in
+[ENGINES.md](ENGINES.md#openai--openai-compatible-chat-servers).
 
 ### Can I use an OpenAI-compatible server behind a path prefix?
 
