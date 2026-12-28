@@ -8,23 +8,24 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `009d93a`, third review pass): `src/server.js`,
-`src/cli.js`, `src/artifacts.js`, `src/engines/http.js`, `src/engines/registry.js`, all six
-engine adapters (`registry.js`, `ollama.js`, `openai.js`, `audio.js`, `comfyui.js`, `a1111.js`),
-the runner (`src/runner.js`, `src/template.js`), the demo engines (`src/demo.js`), the static
-shell (`src/ui/index.html`) and the packaging files are on `main` and have been reviewed.
-Fixed and verified: `SR-001` (opaque session cookie), `SR-004` (`?token=` restricted to
-GET/HEAD), `SR-005` (token page renders with its own CSP), `SR-006` (malformed percent-encoding
-answers 404, not 500) and `SR-011` (the audio adapter now routes every request through
-`http.js`, so redirects are rejected and response caps apply). Open findings: `SR-002` (engine
-response caps in `http.js` are enforced only after the whole body is buffered; `audio.js`
-inherits this), `SR-003` (artifact responses reflect the stored `Content-Type` inline), `SR-007`
-(data dir modes), `SR-008` (`saveBuffer` has no size cap), `SR-009` (packaging token windows),
-`SR-012` (ComfyUI/A1111 local fallback drops `redirect: "error"` and size caps), `SR-013`
-(engine-declared mime accepted into artifact storage, now also via `runner.js`) and `SR-014`
-(runner stores and broadcasts engine text output without a length cap). `src/ui/app.js` is not
-on `main` yet (the UI bundle has no script), so every UI-side claim in §4.4 about rendering is
-unverified and is listed in §7. Details and line references are in the review notes
+Review status at the time of writing (commit `cf07eb6`, fourth review pass): `src/server.js`,
+`src/cli.js`, `src/artifacts.js`, `src/store.js`, `src/engines/http.js`, `src/engines/registry.js`,
+all six engine adapters (`registry.js`, `ollama.js`, `openai.js`, `audio.js`, `comfyui.js`,
+`a1111.js`), the runner (`src/runner.js`, `src/template.js`), the demo engines (`src/demo.js`),
+the static shell (`src/ui/index.html`) and the packaging files are on `main` and have been
+reviewed. Fixed and verified: `SR-001` (opaque session cookie), `SR-004` (`?token=` restricted
+to GET/HEAD), `SR-005` (token page renders with its own CSP), `SR-006` (malformed
+percent-encoding answers 404, not 500), `SR-011` (the audio adapter routes every request through
+`http.js`, so redirects are rejected and response caps apply) and `SR-012` (the ComfyUI/A1111
+`localFetch` fallbacks were removed in `51585b1`; every request in both adapters now goes
+through `http.js`). Open findings: `SR-002` (engine response caps in `http.js` are enforced only
+after the whole body is buffered; all adapters inherit this), `SR-003` (artifact responses
+reflect the stored `Content-Type` inline), `SR-007` (data dir modes), `SR-008` (`saveBuffer` has
+no size cap), `SR-009` (packaging token windows), `SR-013` (engine-declared mime accepted into
+artifact storage, also via `runner.js`) and `SR-014` (runner stores and broadcasts engine text
+output and engine-returned model names without a length cap). `src/ui/app.js` is not on `main`
+yet (the UI bundle has no script), so every UI-side claim in §4.4 about rendering is unverified
+and is listed in §7 (SR-010). Details and line references are in the review notes
 (`security-findings.md`).
 
 ## 1. What jackfield is (and is not)
@@ -143,8 +144,11 @@ rules below are the contract for that file and are verified when it lands.*
 - CSP on the app page: `default-src 'self'; frame-ancestors 'none'` (no `unsafe-eval`, no
   external scripts, styles, fonts or images, no CDN), `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, no `X-Powered-By`. `connect-src`
-  allows only `'self'` (the SSE stream is same-origin); media and previews use `blob:` URLs
-  created from authenticated `fetch` responses, or same-origin `/api/artifacts/:id` URLs.
+  allows only `'self'` (the SSE stream is same-origin); `media-src` allows only `'self'` and
+  `img-src` allows `'self' data:`. There is no `blob:` source, so previews must be built from
+  `data:` URLs or same-origin `/api/artifacts/:id` URLs. Whether the script honours these rules
+  is pending `src/ui/app.js` landing on `main` (SR-010); the CSP and headers themselves are in
+  place in `src/server.js`.
 - The only HTML the server sends is the static app shell and static asset files from the bundle;
   `/api/*` is JSON, errors included.
 
@@ -215,13 +219,13 @@ jackfield where Ollama, ComfyUI, whisper, Kokoro or a remote endpoint lives. It 
   with credentials. Known gap (SR-002): the size caps are checked only after `res.text()` /
   `res.arrayBuffer()` has buffered the whole body, so a hostile engine can still force
   unbounded allocation; the fix is a streaming reader with a byte counter and abort.
-- All engine adapters, including the STT/TTS adapter (`src/engines/audio.js`), route their HTTP
-  calls through `http.js`, so every adapter inherits `redirect: "error"`, the timeout covering
-  the whole body read, and the response size caps (SR-011 is fixed: a `307`/`308` from an audio
-  engine is no longer followed). The ComfyUI and AUTOMATIC1111 adapters use `http.js` when
-  present, but their `localFetch` fallback path (taken on a `TypeError` or an unrecognized
-  return shape) also omits `redirect: "error"` and any response cap (SR-012, still open); the
-  intended contract is the `http.js` behaviour on every engine request.
+- Every engine adapter — `ollama.js`, `openai.js`, `audio.js` (STT/TTS), `comfyui.js` and
+  `a1111.js` — routes all of its HTTP calls through `http.js`; there is no other `fetch` path in
+  adapters. Each inherits `redirect: "error"` (an engine `307`/`308` is never followed and the
+  upload or prompt is not re-sent elsewhere), the timeout covering the whole body read, and the
+  response size caps. `SR-011` was fixed in `5e0a959` (audio) and `SR-012` in `51585b1` (the
+  ComfyUI/A1111 `localFetch` fallback that omitted `redirect: "error"` and the caps was
+  deleted); both verified in code at `cf07eb6`.
 - Error messages from engines that are stored in run records are formatted by the runner
   (`formatError`): one line, stack frames dropped, truncated to `<= 400` chars, rendered as
   text. They may still contain text the engine echoed back from the prompt; that is visible
@@ -281,10 +285,10 @@ engine names, prompts and workflow JSON are never interpreted by a shell.
 | Stored XSS via artifact (SVG, engine-declared HTML) | Sandbox CSP + `nosniff` on artifact responses; mime allow-list on serve, inline only for image/audio | Sandbox CSP in place; type allow-list pending (SR-003, SR-013) |
 | Path traversal via artifact ids / `?name=` | Id regex, path containment check, name sanitizer, `Content-Disposition` encoding | In place (`src/artifacts.js`; `src/runner.js` resolves `stt` refs only via `artifacts.read`) |
 | Malicious upload (type, size, name) | Mime allow-list, 20 MB streaming cap, empty rejection, name sanitization | In place (`src/artifacts.js`, `src/server.js`) |
-| Hostile engine: huge bodies, header abuse | Timeouts, response size caps, capped error strings | Streaming size caps pending in `http.js` (SR-002); every adapter now goes through `http.js` except the ComfyUI/A1111 fallback |
-| Hostile engine redirects request elsewhere | `redirect: "error"` in `http.js` | In place in `http.js` and `audio.js` (SR-011 fixed: audio routes through `http.js`); ComfyUI/A1111 fallback still open (SR-012) |
+| Hostile engine: huge bodies, header abuse | Timeouts, response size caps, capped error strings | Caps applied after full buffering in `http.js` only — streaming caps pending (SR-002, HIGH); all adapters go through `http.js` |
+| Hostile engine redirects request elsewhere | `redirect: "error"` in `http.js`, used by every adapter | In place (`src/engines/http.js`; SR-011 fixed in `5e0a959`, SR-012 fixed in `51585b1`) |
 | Hostile engine picks artifact mime (`text/html`, `image/svg+xml`) | Artifact CSP `sandbox` + `nosniff`; mime allow-list on serve | CSP in place; ComfyUI accepts any `image/*`, TTS accepts the response header and the runner stores it with `kind: "audio"/"image"` (SR-013, see SR-003) |
-| Hostile engine returns huge chat/transcript text | Runner caps text output and engine-returned model names before storing/broadcasting | Not in place (SR-014): `src/runner.js` stores and streams `result.text` and `result.model` verbatim |
+| Hostile engine returns huge chat/transcript text or model names | Runner caps text output and engine-returned model names before storing/broadcasting | Not in place (SR-014): `src/runner.js` stores and streams `result.text` and `result.model` verbatim |
 | SSRF beyond configured engines | Discovery probes are fixed loopback ports only; engine URLs only set by token holder | In place (`src/engines/registry.js`) |
 | Resource exhaustion (SSE, connections, body, history) | 24 SSE clients, 256 connections, 20 s/30 s timeouts, 512 KB JSON body, 300 run history cap, 4 MB per-client SSE queue guard | In place (`src/server.js`); per-run output size pending SR-014 |
 | Brute force of token | 144-bit token, no lockout needed; local-first | By design |
@@ -316,8 +320,10 @@ These are outside the threat model for 0.1.x. Reports about them are not vulnera
 - **No anti-virus / content scanning / image re-encoding** of uploads or engine outputs.
 - **No login rate limiting, CAPTCHA, 2FA or password policy.** The token is a random secret, not
   a user-chosen password.
-- **No automatic pruning of old runs.** Runs, artifacts and engine entries accumulate until the
-  user deletes them; disk usage is the operator's responsibility.
+- **No automatic pruning of old runs beyond the 300 most recent finished runs** (kept for
+  history sanity; see `MAX_RUNS_KEPT` in `src/server.js`). Artifacts of pruned runs are removed
+  with them; anything older is only removed when the user deletes it. Disk usage for artifacts
+  is the operator's responsibility.
 
 ## 7. Verify-as-it-lands checklist
 
