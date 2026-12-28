@@ -61,6 +61,9 @@ __modules["artifacts.js"] = function (module, exports, require) {
 //   - row.path is only trusted when it resolves inside <dataDir>/artifacts; otherwise the
 //     canonical <dataDir>/artifacts/<id>.<ext> path is used.
 //   - orphan files or rows without files are tolerated: reads return null, removals succeed.
+//   - runId/stepId are stored as non-blank trimmed strings (finite numbers are folded to text);
+//     blank or structured values become null, so no row carries a reference removeByRun cannot
+//     match (the store would otherwise stringify them to "", "[object Object]" or "true").
 //   - sanitized names are well-formed UTF-16 (unpaired surrogates become U+FFFD) and the
 //     exported IMAGE_UPLOAD_MIMES set is a read-only view.
 
@@ -132,6 +135,9 @@ const CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]/gu;
 const UNSAFE_FILENAME_CHARS_RE = /[<>:"/\\|?*;`]/g;
 const RESERVED_WINDOWS_NAME_RE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
 const SIMPLE_EXT_RE = /^\.[A-Za-z0-9]{1,12}$/;
+// read() treats these filesystem failures as "no readable file behind the row" (orphan row):
+// missing path parts, directories instead of files, and names the OS refuses outright.
+const ORPHAN_READ_CODES = new Set(["ENOENT", "ENOTDIR", "EISDIR", "ENAMETOOLONG", "ELOOP", "ERR_INVALID_ARG_VALUE"]);
 
 function hasOwn(obj, key) {
   return Object.prototype.hasOwnProperty.call(obj, key);
@@ -187,6 +193,21 @@ function finiteOrNull(value) {
     const n = Number(value);
     return Number.isFinite(n) ? n : null;
   }
+  return null;
+}
+
+/**
+ * Normalize a run/step reference. Non-blank strings are trimmed; finite numbers are folded to
+ * text (mirroring the store's String() coercion); everything else (blank strings, booleans,
+ * objects, arrays, NaN) becomes null. Blank ids used to be stored as "" or "[object Object]",
+ * which removeByRun can never match, so those rows and their files leaked forever.
+ */
+function refOrNull(value) {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed === "" ? null : trimmed;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
   return null;
 }
 
@@ -343,10 +364,11 @@ function createArtifacts(options) {
     return path.join(dir, id + "." + extForMime(mime));
   }
 
-  // Resolve a stored row's file path, never leaving <dataDir>/artifacts.
+  // Resolve a stored row's file path, never leaving <dataDir>/artifacts. Paths containing a NUL
+  // byte can never name a file, so they are ignored like an empty path (canonical fallback).
   function resolveRowPath(row) {
     const fallback = canonicalPath(row.id, row.mime);
-    if (typeof row.path !== "string" || row.path === "") return fallback;
+    if (typeof row.path !== "string" || row.path === "" || row.path.includes("\u0000")) return fallback;
     const candidate = path.isAbsolute(row.path) ? path.resolve(row.path) : path.resolve(root, row.path);
     if (!candidate.startsWith(dirPrefix)) return fallback;
     return candidate;
@@ -385,8 +407,8 @@ function createArtifacts(options) {
     try {
       row = store.addArtifact({
         id,
-        runId: o.runId === undefined ? null : o.runId,
-        stepId: o.stepId === undefined ? null : o.stepId,
+        runId: refOrNull(o.runId),
+        stepId: refOrNull(o.stepId),
         kind,
         mime,
         name,
@@ -432,7 +454,7 @@ function createArtifacts(options) {
     try {
       buffer = fs.readFileSync(abs);
     } catch (err) {
-      if (err && (err.code === "ENOENT" || err.code === "ENOTDIR" || err.code === "EISDIR")) return null;
+      if (err && ORPHAN_READ_CODES.has(err.code)) return null;
       throw err;
     }
     const mime = normalizeMime(row.mime) || "application/octet-stream";
@@ -472,12 +494,14 @@ function createArtifacts(options) {
   }
 
   function removeByRun(runId) {
-    // Uploads carry runId null: never treat a missing run id as "all uploads".
-    if (typeof runId !== "string" || runId === "") return 0;
+    // Uploads carry runId null: never treat a missing run id as "all uploads". A numeric or
+    // space-padded id is normalized the same way saveBuffer stores it.
+    const ref = refOrNull(runId);
+    if (ref === null) return 0;
     if (typeof store.listArtifactsByRun !== "function") {
       throw new TypeError("removeByRun: store.listArtifactsByRun is required");
     }
-    const rows = store.listArtifactsByRun(runId) || [];
+    const rows = store.listArtifactsByRun(ref) || [];
     let removed = 0;
     for (const row of rows) {
       if (!row || !isArtifactId(row.id)) continue;

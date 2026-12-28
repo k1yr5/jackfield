@@ -768,6 +768,49 @@ describe("saveBuffer", () => {
     assert.equal(store.calls.add[1].width, null);
   });
 
+  test("normalizes runId/stepId so every stored reference stays sweepable", (t) => {
+    const { artifacts, store } = setup(t);
+    const clean = artifacts.saveBuffer({
+      buffer: Buffer.from("x"),
+      mime: "audio/wav",
+      kind: "audio",
+      name: "a.wav",
+      runId: "  run_trim01  ",
+      stepId: " speak ",
+    });
+    assert.equal(clean.runId, "run_trim01");
+    assert.equal(clean.stepId, "speak");
+    assert.equal(store.calls.add[0].runId, "run_trim01");
+
+    // Blank, structured and non-finite references become null instead of "", "[object Object]"
+    // or "true", which removeByRun could never match.
+    const junkRefs = ["", "   ", "\t\n", null, undefined, true, false, {}, ["run_1"], NaN, Infinity, -Infinity, () => "run_1"];
+    for (const junk of junkRefs) {
+      const row = artifacts.saveBuffer({
+        buffer: Buffer.from("x"),
+        mime: "audio/wav",
+        kind: "audio",
+        name: "j.wav",
+        runId: junk,
+        stepId: junk,
+      });
+      assert.equal(row.runId, null, "runId " + String(junk));
+      assert.equal(row.stepId, null, "stepId " + String(junk));
+    }
+    assert.equal(store.rows.size, 1 + junkRefs.length);
+    for (const row of store.rows.values()) {
+      if (row.runId === null) continue;
+      assert.equal(typeof row.runId, "string");
+      assert.equal(row.runId.trim(), row.runId);
+    }
+
+    // Finite numbers are folded to text exactly like the store's String() coercion would.
+    const numeric = artifacts.saveBuffer({ buffer: Buffer.from("x"), mime: "audio/wav", kind: "audio", name: "n.wav", runId: 42, stepId: 0 });
+    assert.equal(numeric.runId, "42");
+    assert.equal(numeric.stepId, "0");
+    assert.equal(store.calls.add[store.calls.add.length - 1].runId, "42");
+  });
+
   test("generated artifacts are capped at 64 MB with status 413", (t) => {
     const { artifacts, store, dir } = setup(t);
     assert.equal(MAX_ARTIFACT_MB, 64);
@@ -971,6 +1014,48 @@ describe("read", () => {
     assert.equal(artifacts.filePath(saved.id), path.join(dir, saved.id + ".png"));
   });
 
+  test("treats rows whose stored path cannot be read as orphans instead of throwing", (t) => {
+    const { dataDir, artifacts, store } = setup(t);
+    const addRow = (id, rowPath) =>
+      store.addArtifact({
+        id,
+        runId: null,
+        stepId: null,
+        kind: "upload",
+        mime: "image/png",
+        name: "x.png",
+        path: rowPath,
+        bytes: 3,
+        sha256: "0".repeat(64),
+      });
+
+    // A path inside the artifacts dir that the OS rejects outright (NUL byte) must read as null.
+    const nul = "art_badnul0001";
+    addRow(nul, "artifacts/bad\u0000name.png");
+    let got;
+    assert.doesNotThrow(() => {
+      got = artifacts.read(nul);
+    });
+    assert.equal(got, null);
+    assert.equal(artifacts.filePath(nul), path.join(dataDir, "artifacts", nul + ".png"));
+    assert.equal(artifacts.remove(nul), true);
+    assert.equal(store.rows.has(nul), false);
+
+    // An overlong name (ENAMETOOLONG on POSIX, ENOENT/ENAMETOOLONG on Windows) reads as null too.
+    const long = "art_toolong001";
+    addRow(long, "artifacts/" + "a".repeat(400) + ".png");
+    assert.equal(artifacts.read(long), null);
+    assert.equal(artifacts.remove(long), true);
+
+    // A directory sitting where the file should be is an orphan as well.
+    const dirRow = "art_dirrow0001";
+    fs.mkdirSync(path.join(dataDir, "artifacts", dirRow + ".png"), { recursive: true });
+    addRow(dirRow, "artifacts/" + dirRow + ".png");
+    assert.equal(artifacts.read(dirRow), null);
+    assert.equal(artifacts.remove(dirRow), true);
+    assert.equal(store.rows.has(dirRow), false);
+  });
+
   test("tolerates stray files without rows (orphan files)", (t) => {
     const { artifacts, store, dir } = setup(t);
     fs.mkdirSync(dir, { recursive: true });
@@ -1044,6 +1129,36 @@ describe("remove and removeByRun", () => {
 
     assert.equal(artifacts.removeByRun("run_1"), 0);
     assert.equal(artifacts.removeByRun("run_unknown"), 0);
+  });
+
+  test("removeByRun normalizes the run id the same way saveBuffer stores it", (t) => {
+    const { artifacts, store, dir } = setup(t);
+    const trimmed = artifacts.saveBuffer({ buffer: Buffer.from("1"), mime: "audio/wav", kind: "audio", name: "a.wav", runId: "  run_pad01  ", stepId: "s1" });
+    assert.equal(trimmed.runId, "run_pad01");
+    const numeric = artifacts.saveBuffer({ buffer: Buffer.from("2"), mime: "audio/wav", kind: "audio", name: "b.wav", runId: 42, stepId: "s2" });
+    assert.equal(numeric.runId, "42");
+    const zero = artifacts.saveBuffer({ buffer: Buffer.from("3"), mime: "audio/wav", kind: "audio", name: "c.wav", runId: 0 });
+    assert.equal(zero.runId, "0");
+    const blank = artifacts.saveBuffer({ buffer: Buffer.from("4"), mime: "audio/wav", kind: "audio", name: "d.wav", runId: "   " });
+    assert.equal(blank.runId, null);
+
+    // Padded and numeric ids reach the row saved under the normalized id.
+    assert.equal(artifacts.removeByRun(" run_pad01 "), 1);
+    assert.equal(store.rows.has(trimmed.id), false);
+    assert.equal(fs.existsSync(path.join(dir, trimmed.id + ".wav")), false);
+    assert.equal(artifacts.removeByRun(42), 1);
+    assert.equal(store.rows.has(numeric.id), false);
+    assert.equal(artifacts.removeByRun("0"), 1);
+    assert.equal(store.rows.has(zero.id), false);
+    assert.equal(artifacts.removeByRun(String(zero.runId)), 0);
+
+    // Rows saved without a usable run id are never swept, and never match a junk argument.
+    for (const bogus of [null, undefined, "", "   ", true, false, {}, [], NaN, Infinity]) {
+      assert.equal(artifacts.removeByRun(bogus), 0, String(bogus));
+    }
+    assert.equal(store.rows.has(blank.id), true);
+    assert.equal(artifacts.read(blank.id).buffer.toString(), "4");
+    assert.deepEqual(store.calls.byRun, ["run_pad01", "42", "0", "0"]);
   });
 
   test("removeByRun tolerates a missing file and ignores uploads", (t) => {
@@ -1315,6 +1430,63 @@ describe("with the real SQLite store", () => {
       );
       assert.equal(store3.listArtifactsByRun("run_any").length, 0);
       assert.equal(fs.existsSync(path.join(freshDir, "artifacts")), false);
+    }
+  );
+
+  test(
+    "blank, structured and numeric run ids never orphan rows in SQLite",
+    { skip: typeof createStore !== "function" && "src/store.js is not present" },
+    (t) => {
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "jackfield-artifacts-real-"));
+      const store = createStore({ dbPath: path.join(dataDir, "jackfield.db") });
+      t.after(() => {
+        try {
+          store.close();
+        } catch {
+          // already closed
+        }
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      });
+      const artifacts = createArtifacts({ dataDir, store });
+      const save = (extra) => artifacts.saveBuffer({ buffer: Buffer.from("x"), mime: "audio/wav", kind: "audio", name: "a.wav", ...extra });
+
+      // The store stringifies whatever it is given; without normalization these became
+      // "" / "[object Object]" / "true" rows that no removeByRun call could ever match.
+      const blank = save({ runId: "", stepId: "  " });
+      const object = save({ runId: {}, stepId: true });
+      const array = save({ runId: ["run_1"] });
+      assert.equal(blank.runId, null);
+      assert.equal(blank.stepId, null);
+      assert.equal(object.runId, null);
+      assert.equal(object.stepId, null);
+      assert.equal(array.runId, null);
+      assert.deepEqual(store.listArtifactsByRun(""), []);
+      assert.deepEqual(store.listArtifactsByRun("[object Object]"), []);
+      assert.deepEqual(store.listArtifactsByRun("true"), []);
+      assert.deepEqual(store.listArtifactsByRun("run_1"), []);
+
+      // Padded and numeric ids are stored normalized and swept by the same value.
+      const padded = save({ runId: "  run_pad02  ", stepId: " step_2 " });
+      const numeric = save({ runId: 42, stepId: 7 });
+      assert.equal(padded.runId, "run_pad02");
+      assert.equal(padded.stepId, "step_2");
+      assert.equal(numeric.runId, "42");
+      assert.equal(numeric.stepId, "7");
+      assert.equal(store.getArtifact(padded.id).runId, "run_pad02");
+      assert.equal(artifacts.removeByRun(" run_pad02 "), 1);
+      assert.equal(store.getArtifact(padded.id), null);
+      assert.equal(fs.existsSync(path.join(artifacts.dir, padded.id + ".wav")), false);
+      assert.equal(artifacts.removeByRun(42), 1);
+      assert.equal(store.getArtifact(numeric.id), null);
+      assert.equal(fs.existsSync(path.join(artifacts.dir, numeric.id + ".wav")), false);
+
+      // The junk-referenced rows survive only as unreferenced artifacts (never as uploads).
+      for (const row of [blank, object, array]) {
+        assert.equal(store.getArtifact(row.id).runId, null);
+        assert.equal(artifacts.read(row.id).buffer.toString(), "x");
+        assert.equal(artifacts.remove(row.id), true);
+      }
+      assert.deepEqual(fs.readdirSync(artifacts.dir), []);
     }
   );
 });
