@@ -396,6 +396,38 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.equal(after.json.pipelines.length, countBefore, "rejected bodies must not create pipelines");
   });
 
+  test("JSON bodies require the exact application/json media type (parameters allowed)", async () => {
+    const send = (contentType) =>
+      request(srv.base, "POST", "/api/pipelines", {
+        body: JSON.stringify(samplePipeline()),
+        headers: { "content-type": contentType },
+      });
+
+    // Parameters and case differences are still application/json.
+    for (const okType of ["application/json; charset=utf-8", "Application/JSON; Charset=UTF-8"]) {
+      const accepted = await send(okType);
+      assert.equal(accepted.status, 201, `${okType} should be accepted: ${accepted.text.slice(0, 200)}`);
+      const removed = await del(srv.base, `/api/pipelines/${accepted.json.pipeline.id}`);
+      assert.equal(removed.status, 200);
+    }
+
+    const before = await get(srv.base, "/api/pipelines");
+    for (const badType of [
+      "text/application/json",
+      "application/jsonx",
+      "application/problem+json",
+      "application/json-patch+json",
+      "text/plain",
+    ]) {
+      const res = await send(badType);
+      assert.equal(res.status, 415, `${badType} must be refused with 415, got ${res.status}`);
+      assert.match(res.headers.get("content-type") || "", /application\/json/);
+      assert.equal(typeof res.json.error, "string");
+    }
+    const after = await get(srv.base, "/api/pipelines");
+    assert.equal(after.json.pipelines.length, before.json.pipelines.length, "refused media types must not create pipelines");
+  });
+
   test("pipelines: unknown input type is rejected with 400", async () => {
     const res = await post(
       srv.base,
