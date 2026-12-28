@@ -145,10 +145,12 @@ if command -v curl >/dev/null 2>&1; then
 	curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "$url" -o "$tmp" || fail "download failed: $url"
 elif command -v wget >/dev/null 2>&1; then
 	# GNU wget can refuse plain-HTTP redirects; BusyBox wget does not have that option.
+	# Options come before the URL so strict option parsers (for example under
+	# POSIXLY_CORRECT) never mistake -O for a second URL.
 	if wget --help 2>&1 | grep -q -e '--https-only'; then
-		wget --https-only -q "$url" -O "$tmp" || fail "download failed: $url"
+		wget --https-only -q -O "$tmp" "$url" || fail "download failed: $url"
 	else
-		wget -q "$url" -O "$tmp" || fail "download failed: $url"
+		wget -q -O "$tmp" "$url" || fail "download failed: $url"
 	fi
 else
 	fail "curl or wget is required to download jackfield.js."

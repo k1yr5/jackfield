@@ -290,12 +290,25 @@ jobs:
           printf '%s\n' "$*" >>"${FAKE_WGET_LOG:?}"
           out=""
           prev=""
+          url_seen=0
           for arg in "$@"; do
-            [ "$prev" = "-O" ] && out="$arg"
-            prev="$arg"
+            if [ "$prev" = "-O" ]; then out="$arg"; prev=""; continue; fi
+            # Real wget implementations are not required to permute options past the
+            # URL, so fail loudly if the installer ever puts -O or an option after it.
+            if [ "$url_seen" = 1 ]; then printf 'wget stub: option after URL: %s\n' "$arg" >&2; exit 2; fi
+            case "$arg" in
+              -O) prev="-O" ;;
+              -*) ;;
+              *) url_seen=1 ;;
+            esac
           done
           [ -n "$out" ] || exit 2
-          if [ "${FAKE_WGET_MODE:-good}" = "fail" ]; then exit 8; fi
+          if [ "${FAKE_WGET_MODE:-good}" = "fail" ]; then
+            # Leave a partial file behind as a real interrupted download would, so the
+            # installer's cleanup trap has to remove it.
+            printf '%s' 'partial download' >"$out"
+            exit 8
+          fi
           printf '%s\n' '#!/usr/bin/env node' '// stub bundle' >"$out"
           STUB
           chmod +x "$bin/node" "$bin/wget"
