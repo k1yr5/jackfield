@@ -5316,6 +5316,25 @@ function optionNumber(value, fallback, name) {
   return n;
 }
 
+// Token-limit field name. Newer OpenAI reasoning models (o1, o3, gpt-5, ...) and gateways in
+// front of them reject the classic `max_tokens` field and require `max_completion_tokens`
+// instead. The body keeps `max_tokens` (the documented shape) unless the caller passes
+// `maxTokensField` or the engine config sets `maxTokensField`, so every other server sees exactly
+// the same request. An explicit argument wins over engine.config.maxTokensField and
+// `maxTokensField: null` restores the default. Values are trimmed and lowercased; only the two
+// OpenAI field names are accepted. Anything else is a clear Error instead of a silently ignored
+// typo or a confusing 400 from the server.
+const MAX_TOKENS_FIELDS = new Set(["max_tokens", "max_completion_tokens"]);
+
+function maxTokensFieldOption(value, source) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") {
+    const v = value.trim().toLowerCase();
+    if (MAX_TOKENS_FIELDS.has(v)) return v;
+  }
+  throw new Error(`${LABEL} chat option ${source} must be "max_tokens" or "max_completion_tokens".`);
+}
+
 // Structured output: OpenAI-compatible servers take a top-level `response_format` on
 // /v1/chat/completions: { type: "json_object" }, { type: "json_schema", json_schema: { name,
 // schema, ... } } or { type: "text" }. It is left out unless the caller passes `responseFormat`
@@ -5508,7 +5527,7 @@ async function listModels(engine, options = {}) {
 
 // POST /v1/chat/completions -> { text, model }
 async function chat(input) {
-  const { engine, model, system, prompt, temperature, maxTokens, timeoutMs, responseFormat } =
+  const { engine, model, system, prompt, temperature, maxTokens, timeoutMs, responseFormat, maxTokensField } =
     input && typeof input === "object" ? input : {};
   const base = apiBase(engine);
   const modelName = typeof model === "string" ? model.trim() : "";
@@ -5537,12 +5556,19 @@ async function chat(input) {
     responseFormat !== undefined ? "responseFormat" : "config.responseFormat"
   );
 
+  const configuredMaxTokensField =
+    engine && engine.config && typeof engine.config === "object" ? engine.config.maxTokensField : undefined;
+  const maxTokensFieldValue = maxTokensField !== undefined ? maxTokensField : configuredMaxTokensField;
+  const maxTokensFieldName =
+    maxTokensFieldOption(maxTokensFieldValue, maxTokensField !== undefined ? "maxTokensField" : "config.maxTokensField") ||
+    "max_tokens";
+
   const body = {
     model: modelName,
     messages,
     temperature: temp,
-    max_tokens: max,
   };
+  body[maxTokensFieldName] = max;
   if (responseFormatField !== undefined) body.response_format = responseFormatField;
 
   const { json, text: replyText } = await fetchJson(joinUrl(base, "chat/completions"), {

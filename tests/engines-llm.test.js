@@ -2766,3 +2766,116 @@ test("ollama.chat rejects unusable keepAlive values with a clear message before 
     }
   );
 });
+
+test("openai.chat sends max_tokens by default and honours engine.config.maxTokensField for max_completion_tokens", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/api/chat") return sendJson(res, 200, { message: { role: "assistant", content: "ok" } });
+      sendJson(res, 200, { model: "o3-mini", choices: [{ message: { role: "assistant", content: "ok" } }] });
+    },
+    async (origin, requests) => {
+      // Default: the documented body, with max_tokens.
+      const reply = await openai.chat({ engine: { url: origin, config: {} }, model: "o3-mini", prompt: "hi" });
+      assert.deepEqual(reply, { text: "ok", model: "o3-mini" });
+      assert.deepEqual(Object.keys(requests[0].json), ["model", "messages", "temperature", "max_tokens"]);
+      assert.equal(requests[0].json.max_tokens, 1024);
+
+      // engine.config.maxTokensField: trimmed and lowercased, the limit moves to max_completion_tokens.
+      const fieldCases = ["max_completion_tokens", " MAX_COMPLETION_TOKENS ", "Max_Tokens"];
+      for (const [i, configured] of fieldCases.entries()) {
+        const engine = { url: origin, config: { maxTokensField: configured } };
+        const result = await openai.chat({ engine, model: "o3-mini", prompt: "hi", maxTokens: 64 + i });
+        assert.deepEqual(result, { text: "ok", model: "o3-mini" });
+        const sent = requests[requests.length - 1].json;
+        const expectedKey = configured.trim().toLowerCase();
+        assert.deepEqual(Object.keys(sent), ["model", "messages", "temperature", expectedKey]);
+        assert.equal(sent[expectedKey], 64 + i);
+        assert.equal("max_tokens" in sent, expectedKey === "max_tokens");
+        assert.equal("max_completion_tokens" in sent, expectedKey === "max_completion_tokens");
+      }
+
+      // The switch belongs to the OpenAI-compatible API; Ollama's native body stays unchanged.
+      const native = await ollama.chat({
+        engine: { url: origin, config: { maxTokensField: "max_completion_tokens" } },
+        model: "qwen3:8b",
+        prompt: "hi",
+        maxTokens: 32,
+      });
+      assert.deepEqual(native, { text: "ok", model: "qwen3:8b" });
+      assert.deepEqual(Object.keys(requests[requests.length - 1].json), ["model", "stream", "messages", "options"]);
+      assert.deepEqual(requests[requests.length - 1].json.options, { temperature: 0.7, num_predict: 32 });
+
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
+
+test("openai.chat lets an explicit maxTokensField argument override engine.config.maxTokensField (null clears it)", async () => {
+  await withServer(
+    (req, res) => sendJson(res, 200, { message: { content: "ok" }, choices: [{ message: { content: "ok" } }] }),
+    async (origin, requests) => {
+      const defaultField = { url: origin, config: {} };
+      const completionField = { url: origin, config: { maxTokensField: "max_completion_tokens" } };
+
+      // Explicit value wins in either direction.
+      assert.deepEqual(
+        await openai.chat({ engine: defaultField, model: "m", prompt: "hi", maxTokensField: "max_completion_tokens", maxTokens: 100 }),
+        { text: "ok", model: "m" }
+      );
+      assert.deepEqual(Object.keys(requests[0].json), ["model", "messages", "temperature", "max_completion_tokens"]);
+      assert.equal(requests[0].json.max_completion_tokens, 100);
+      assert.deepEqual(await openai.chat({ engine: completionField, model: "m", prompt: "hi", maxTokensField: " Max_Tokens " }), {
+        text: "ok",
+        model: "m",
+      });
+      assert.deepEqual(Object.keys(requests[1].json), ["model", "messages", "temperature", "max_tokens"]);
+      assert.equal(requests[1].json.max_tokens, 1024);
+
+      // undefined falls back to config; null explicitly clears it back to the default field.
+      await openai.chat({ engine: completionField, model: "m", prompt: "hi", maxTokensField: undefined, maxTokens: 50 });
+      assert.equal(requests[2].json.max_completion_tokens, 50);
+      assert.equal("max_tokens" in requests[2].json, false);
+      await openai.chat({ engine: completionField, model: "m", prompt: "hi", maxTokensField: null, maxTokens: 50 });
+      assert.equal(requests[3].json.max_tokens, 50);
+      assert.equal("max_completion_tokens" in requests[3].json, false);
+
+      // Explicit null also clears an unusable config value, which is otherwise rejected.
+      const badConfig = { url: origin, config: { maxTokensField: "max_new_tokens" } };
+      assert.deepEqual(await openai.chat({ engine: badConfig, model: "m", prompt: "hi", maxTokensField: null }), { text: "ok", model: "m" });
+      assert.equal(requests[4].json.max_tokens, 1024);
+      await assert.rejects(
+        openai.chat({ engine: badConfig, model: "m", prompt: "hi", maxTokensField: undefined }),
+        /OpenAI-compatible engine chat option config\.maxTokensField must be "max_tokens" or "max_completion_tokens"\./
+      );
+      assert.equal(requests.length, 5);
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
+
+test("openai.chat rejects unusable maxTokensField values before sending anything", async () => {
+  await withServer(
+    () => {
+      throw new Error("the server must not be reached for an invalid maxTokensField");
+    },
+    async (origin, requests) => {
+      const message = /OpenAI-compatible engine chat option maxTokensField must be "max_tokens" or "max_completion_tokens"\./;
+      for (const maxTokensField of ["max_new_tokens", "max_completion", "", "   ", 42, true, ["max_tokens"], { field: "max_tokens" }]) {
+        await assert.rejects(
+          openai.chat({ engine: { url: origin, config: {} }, model: "m", prompt: "hi", maxTokensField }),
+          message,
+          `explicit maxTokensField ${JSON.stringify(maxTokensField)}`
+        );
+        await assert.rejects(
+          openai.chat({ engine: { url: origin, config: { maxTokensField } }, model: "m", prompt: "hi" }),
+          /OpenAI-compatible engine chat option config\.maxTokensField must be "max_tokens" or "max_completion_tokens"\./,
+          `config maxTokensField ${JSON.stringify(maxTokensField)}`
+        );
+      }
+      // A bad config value on its own is rejected like any other bad value.
+      const badConfig = { url: origin, config: { maxTokensField: 42 } };
+      await assert.rejects(openai.chat({ engine: badConfig, model: "m", prompt: "hi" }), /config\.maxTokensField must be/);
+      assert.equal(requests.length, 0, "an invalid maxTokensField must never reach the engine");
+    }
+  );
+});
