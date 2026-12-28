@@ -1732,7 +1732,10 @@ test("chat live questions admit the demo cannot fetch current facts", async () =
 test("chat reads 'is it better to X or Y' as a comparison and other better questions as advice", async () => {
   const choice = await demo.chat({ prompt: "Is it better to rent or buy a car?" });
   assert.match(choice.text, /^Your question touches on rent, buy, and car, /);
-  assert.ok(choice.text.includes("Since this is a comparison, judge rent and buy against the same few criteria"));
+  assert.ok(choice.text.includes("Since this is a comparison, judge rent and buy a car against the same few criteria"));
+  assert.ok(choice.text.includes("- Rent: note what it is best at"));
+  assert.ok(choice.text.includes("- Buy a car: ask the same two questions"));
+  assert.ok(choice.text.includes("- The trade-offs: decide which of those differences"));
   assert.ok(!choice.text.includes("This reads as a factual prompt"));
   assert.equal(choice.text.split(DEMO_NOTE).length - 1, 1);
   assert.equal((await demo.chat({ prompt: "Is it better to rent or buy a car?" })).text, choice.text);
@@ -1850,7 +1853,7 @@ test("chat question answers skip generic action verbs that open how-to advice", 
   // Comparison subjects that happen to be action verbs keep their place.
   const rentBuy = await demo.chat({ prompt: "Is it better to rent or buy a car?" });
   assert.match(rentBuy.text, /^Your question touches on rent, buy, and car, /);
-  assert.ok(rentBuy.text.includes("judge rent and buy against the same few criteria"));
+  assert.ok(rentBuy.text.includes("judge rent and buy a car against the same few criteria"));
 });
 
 test("chat keeps third-person factual questions factual when they contain action verbs", async () => {
@@ -2220,7 +2223,12 @@ test("chat recognises reply-writing roles and output rules in the system prompt"
 });
 
 test("chat treats 'is it worth doing' questions as advice rather than facts", async () => {
-  for (const prompt of ["Is it worth buying a standing desk?", "Is it worth getting a second monitor?"]) {
+  for (const prompt of [
+    "Is it worth buying a standing desk?",
+    "Is it worth getting a second monitor?",
+    "Is it worth upgrading to a new laptop this year?",
+    "Is it worth switching to a standing desk?",
+  ]) {
     const res = await demo.chat({ prompt });
     assert.match(res.text, /^Your question touches on /, prompt);
     assert.ok(!res.text.includes("reads as a factual prompt"), prompt);
@@ -2318,5 +2326,60 @@ test("chat classifies reply prompts with very long runs of spaces without slowin
   assert.ok(elapsed < 1500, `took ${elapsed} ms`);
   assert.match(res.text, /^Draft reply\n/);
   assert.ok(res.text.includes('"Thanks for the update."') || res.text.includes("Thanks for the update"));
+  assert.equal(res.text.split("built-in demo engine").length - 1, 1);
+});
+
+test("chat comparison answers keep multi-word subjects together as whole phrases", async () => {
+  const cases = [
+    [
+      "What is the difference between a hash map and a balanced tree?",
+      ["judge hash map and balanced tree against the same few criteria", "- Hash map: note what it is best at", "- Balanced tree: ask the same two questions", "- The trade-offs: decide which of those differences", "weigh hash map and balanced tree against each point"],
+    ],
+    [
+      "Compare a sourdough starter versus a poolish for pizza dough",
+      ["judge sourdough starter and poolish against the same few criteria", "- Sourdough starter: note what it is best at", "- Poolish: ask the same two questions", "weigh sourdough starter and poolish against each point"],
+    ],
+    [
+      "Which is better for a small team, Slack or Discord?",
+      ["judge slack and discord against the same few criteria", "- Slack: note what it is best at", "- Discord: ask the same two questions"],
+    ],
+    [
+      "What is better: React or Vue for a dashboard?",
+      ["judge react and vue against the same few criteria", "- React: note what it is best at", "- Vue: ask the same two questions"],
+    ],
+    [
+      "How does SQLite compare to PostgreSQL?",
+      ["judge sqlite and postgresql against the same few criteria", "- Sqlite: note what it is best at", "- Postgresql: ask the same two questions"],
+    ],
+    [
+      "How do cats differ from dogs?",
+      ["judge cats and dogs against the same few criteria", "- Cats: note what it is best at", "- Dogs: ask the same two questions"],
+    ],
+    [
+      "React vs Vue for a small app?",
+      ["judge react and vue against the same few criteria", "- React: note what it is best at", "- Vue: ask the same two questions"],
+    ],
+  ];
+  for (const [prompt, expected] of cases) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Your question touches on /, prompt);
+    assert.ok(res.text.includes("Since this is a comparison"), prompt);
+    for (const piece of expected) assert.ok(res.text.includes(piece), `${prompt} -> ${piece}\n${res.text}`);
+    assert.ok(!/\b(?:difference|between|versus)\b/i.test(res.text.split("\n")[0]), prompt);
+    assert.ok(!res.text.includes("A useful way to approach it"), prompt);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+
+  // The opening line still lists the loose keywords, so the multi-word sides are not lost.
+  const hash = await demo.chat({ prompt: "What is the difference between a hash map and a balanced tree?" });
+  assert.match(hash.text, /^Your question touches on hash, map, balanced, and tree, /);
+  assert.ok(!hash.text.includes("judge hash and map"), "the two words of one subject are never split into two sides");
+});
+
+test("chat question keywords drop the filler word 'while'", async () => {
+  const res = await demo.chat({ prompt: "How do I keep my sourdough starter alive while travelling?" });
+  assert.match(res.text, /^Your question touches on sourdough, starter, alive, and travelling, /);
+  assert.ok(!/\bwhile\b/i.test(res.text.split("\n")[0]), "the filler word is not listed as a topic");
   assert.equal(res.text.split("built-in demo engine").length - 1, 1);
 });

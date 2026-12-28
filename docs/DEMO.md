@@ -165,7 +165,7 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    with do, does, did or have ("Do you think …?", "Have you tried …?", "Did the standup …?")
    still land here. Domain nouns such as `action`, `item`, `task` and `list` are kept as keywords
    rather than treated as filler, while comparison filler (`between`, `difference`, `versus`,
-   `vs`), weak lead-ins (`way`, `keep`, `little`, `turn`, `new`, `actually`), filler verbs such as
+   `vs`), weak lead-ins (`way`, `keep`, `little`, `turn`, `new`, `actually`, `while`), filler verbs such as
    `answer`/`answers`, `learn`/`learning`, `set`/`setting` and common contractions (`i'm`, `you're`, `it's`, `don't`, `can't` and
    similar) are skipped so
    "What's the difference between HTTP and HTTPS?" answers about `http` and `https`, and "What
@@ -175,16 +175,25 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    first verb is skipped as filler so the keywords name the actual topic (`laptop`, `dinner`,
    `leaking` and `tap`); comparison subjects are left untouched.
    The three structured thoughts follow the shape of the opening line: a comparison ("difference
-   between X and Y", "compare X vs Y", "how do X and Y differ", "which is better") judges both
-   sides against the same criteria ("judge sqlite and postgresql against the same few criteria"),
-   and a factual prompt ("Why is the sky blue?", "How does a heat pump work?", "How much does a
+   between X and Y", "compare X vs Y", "how do X and Y differ", "how does X compare to Y",
+   "which is better", "what is better: X or Y", "X vs Y") judges both
+   sides against the same criteria ("judge sqlite and postgresql against the same few criteria").
+   The two sides are kept as whole phrases, so multi-word subjects stay together and a trailing
+   qualifier is dropped: "What is the difference between a hash map and a balanced tree?" judges
+   `hash map` and `balanced tree`, "Compare a sourdough starter versus a poolish for pizza
+   dough" judges `sourdough starter` and `poolish`, "Is it better to rent or buy a car?" judges
+   `rent` and `buy a car`, and "React vs Vue for a small app?" judges `react` and `vue`. When
+   the question does not name two clean sides, the first two keywords stand in. The third
+   bullet names the first keyword that is not part of either side, or `The trade-offs` when
+   every keyword is already covered. A
+   factual prompt ("Why is the sky blue?", "How does a heat pump work?", "How much does a
    Tesla cost?", "How many legs does a spider have?", "How far is the moon?", "How long does it
    take to boil an egg?", "When does the workshop open?", "What's the capital of France?",
    "Who's Ada Lovelace?", "Explain why …",
    "Describe how …", "Walk me through …") says so and sketches
    an explanation instead of a goal-setting exercise. Advice questions ("How do I …", "Should
    I …", "What is a good way to …", "What is a good subject line …", "Where is a good place to
-   …", "Is X worth it …", "Is it worth buying …", "Explain how to …") keep the goal-first structure, and so do
+   …", "Is X worth it …", "Is it worth buying …", "Is it worth upgrading …", "Explain how to …") keep the goal-first structure, and so do
    questions framed around the asker with a generic action verb ("How do I start …",
    "Where can I get …", "What is a simple way to plan my week?", "What's a good way to …"). A plain third-person factual
    question stays factual even when it names one of those verbs ("When did the internet start?",

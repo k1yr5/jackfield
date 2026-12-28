@@ -116,7 +116,7 @@ const STOP_WORDS = new Set(
     "based using use used better best good great thing things stuff really quite much many lot " +
     "lots okay ok hi hello hey over understand understands say says said something anything " +
     "between difference differences differ versus vs way ways keep keeps keeping little turn turns turning " +
-    "new actually basically simply bit sort kind main key near walk through " +
+    "new actually basically simply bit sort kind main key near walk through while " +
     "right now latest current currently today tomorrow yesterday tonight " +
     "someone anyone everyone sentences sentence words word paragraph paragraphs one two three " +
     "four five six seven eight nine ten first second third example examples work works working " +
@@ -845,7 +845,7 @@ const LIVE_QUESTION = new RegExp(
   "i"
 );
 const COMPARISON_QUESTION =
-  /\b(?:difference between|differences?|differ|compare|comparison|versus|vs\.?|better than|worse than|which is (?:better|faster|cheaper|safer|easier|more))\b|\bis\s+(?:it|this|that)\s+better\s+to\b[^?\n]*\bor\b/;
+  /\b(?:difference between|differences?|differ|compare|comparison|versus|vs\.?|better than|worse than|which is (?:better|faster|cheaper|safer|easier|more))\b|\bis\s+(?:it|this|that)\s+better\s+to\b[^?\n]*\bor\b|\bwhat(?:'s|\s+is)\s+better\b[^?\n]*\bor\b/;
 
 function questionShape(prompt) {
   const first = questionCandidate(prompt);
@@ -862,7 +862,7 @@ function questionShape(prompt) {
         "how\\s+(?:do|can|could|should|would)\\s+(?:i|we|you)|" +
         "where\\s+(?:can|could|should|would)\\s+(?:i|we|you)\\b|" +
         `(?:good|best|simple|easy|quick|great|nice|cheap|safe|healthy|effective)\\s+${qualifier}|` +
-        "worth (?:it|buying|getting|doing|the|a|an)|(?:is|would)\\s+(?:it|this|that)\\s+better\\s+(?:to|for))\\b"
+        "worth (?:it\\b|\\w+ing\\b|the|a|an)|(?:is|would)\\s+(?:it|this|that)\\s+better\\s+(?:to|for))\\b"
     ).test(q);
   const howMany =
     "(?:much|many|long|far|old|tall|big|large|small|fast|slow|soon|heavy|hot|cold|deep|high|wide|often)\\b";
@@ -902,6 +902,52 @@ function questionKeywords(prompt, limit, shape) {
   return list.slice(0, limit);
 }
 
+// Trailing context that qualifies the comparison rather than naming the second side
+// ("… coffee for a morning routine" → "coffee").
+const COMPARISON_TAIL =
+  /\s+(?:for|when|if|in\s+terms\s+of|regarding|at|in|on|under|during|while|from)\s+.*$/;
+
+function cleanComparisonSide(raw) {
+  return collapse(raw || "")
+    .toLowerCase()
+    .replace(/^[\s"'“”‘’(]+|[\s"'“”‘’().,!?:;]+$/g, "")
+    .replace(/^(?:the|a|an)\s+/, "")
+    .trim();
+}
+
+// The two subjects a comparison question names, in order ("hash map" and "balanced tree"), so
+// multi-word subjects are judged as whole phrases rather than split into loose keywords. Returns
+// null when the question does not name two cleanly separated sides; the caller then falls back
+// to the question keywords.
+function comparisonSides(prompt) {
+  const first = questionCandidate(prompt);
+  if (!first) return null;
+  const q = collapse(first).toLowerCase().replace(/[?!.]+$/, "").trim();
+  if (!q) return null;
+  const patterns = [
+    /\bhow\s+(?:do|does|are|is)\s+(.+?)\s+(?:and|vs\.?|versus)\s+(.+?)\s+(?:differ|different|compare|compared)\b/,
+    /\bhow\s+(?:does|do|is|are)\s+(.+?)\s+(?:differ|different)\s+from\s+(.+)$/,
+    /\bhow\s+(?:does|do)\s+(.+?)\s+compare\s+(?:to|with|against)\s+(.+)$/,
+    /\b(?:differences?|differ|comparison|compare|contrast)\s+(?:between|of|among)\s+(.+?)\s+(?:and|vs\.?|versus)\s+(.+)$/,
+    /\bcompare\s+(.+?)\s+(?:and|vs\.?|versus|with|to)\s+(.+)$/,
+    /\bwhich\s+(?:is|are|one\s+is|of\s+these\s+is)\s+(?:\w+\s+)?better\s*[:,]?\s*(?:for\s+.+?,\s*)?(.+?)\s+(?:or|vs\.?|versus)\s+(.+)$/,
+    /\bwhat(?:'s|\s+is)\s+better\s*[:,]?\s*(?:for\s+.+?,\s*)?(.+?)\s+(?:or|vs\.?|versus)\s+(.+)$/,
+    /\bis\s+(?:it|this|that)\s+better\s+to\s+(.+?)\s+(?:or|than)\s+(.+)$/,
+    /^(.+?)\s+(?:vs\.?|versus|compared\s+(?:to|with))\s+(.+)$/,
+  ];
+  for (const re of patterns) {
+    const m = re.exec(q);
+    if (!m) continue;
+    const a = cleanComparisonSide(m[1]);
+    const b = cleanComparisonSide(m[2].replace(COMPARISON_TAIL, ""));
+    if (!a || !b || a === b) continue;
+    if (!/^[a-z0-9][a-z0-9 '’/&+.-]*$/.test(a) || !/^[a-z0-9][a-z0-9 '’/&+.-]*$/.test(b)) continue;
+    if (a.length > 44 || b.length > 44 || countWords(a) > 6 || countWords(b) > 6) continue;
+    return [a, b];
+  }
+  return null;
+}
+
 function questionReply(prompt) {
   const shape = questionShape(prompt);
   const kws = questionKeywords(prompt, 4, shape);
@@ -931,16 +977,21 @@ function questionReply(prompt) {
     s3 = `Putting it together: check a live source for current ${topic} information${about}, then bring the result to a real engine in Engines if you want help reasoning about it.`;
   } else if (shape === "comparison") {
     // Keep "between", "difference" and "versus" out of this sentence: they are filler, not topics.
+    const sides = comparisonSides(prompt);
+    const a = sides ? sides[0] : k1;
+    const b = sides ? sides[1] : k2;
+    const sideWords = new Set(`${a} ${b}`.split(/[^a-z0-9]+/).filter(Boolean));
+    const third = kws.find((k) => !sideWords.has(k)) || "the trade-offs";
     s2 =
-      kws.length >= 2
-        ? `Since this is a comparison, judge ${k1} and ${k2} against the same few criteria instead of each one on its own.`
+      sides !== null || kws.length >= 2
+        ? `Since this is a comparison, judge ${a} and ${b} against the same few criteria instead of each one on its own.`
         : "Since this is a comparison, judge the choices against the same few criteria instead of each one on its own.";
     bullets = [
-      `- ${capitalize(k1)}: note what it is best at, and where it falls short.`,
-      `- ${capitalize(k2)}: ask the same two questions of the other side so the comparison stays fair.`,
-      `- ${capitalize(k3)}: decide which of those differences actually matters for your situation.`,
+      `- ${capitalize(a)}: note what it is best at, and where it falls short.`,
+      `- ${capitalize(b)}: ask the same two questions of the other side so the comparison stays fair.`,
+      `- ${capitalize(third)}: decide which of those differences actually matters for your situation.`,
     ];
-    s3 = `Putting it together: list what matters most to you, weigh ${k1} and ${k2} against each point, and let the strongest fit decide.`;
+    s3 = `Putting it together: list what matters most to you, weigh ${a} and ${b} against each point, and let the strongest fit decide.`;
   } else if (shape === "factual") {
     s2 = `This reads as a factual prompt, so the short answer depends on the detail itself: a real model would explain ${k1} step by step and then give one concrete example.`;
     bullets = [
