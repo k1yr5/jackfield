@@ -1436,7 +1436,9 @@ function replyAddress(instruction) {
 }
 
 function replyDraft(prompt) {
-  const body = dropLeadingSalutationLine(stripMailHeaders(stripLeadInstruction(prompt, REPLY_INSTRUCTION)));
+  const body = dropLeadingSalutationLine(
+    stripMailHeaders(stripLeadInstruction(stripGreetingBeforeRequest(prompt), REPLY_INSTRUCTION))
+  );
   const sentences = splitSentences(stripInlineMarkdown(body));
   let gist = "";
   for (const sentence of sentences) {
@@ -1553,7 +1555,7 @@ function isSummaryInstructionOnly(compact) {
 }
 
 function summaryReply(prompt) {
-  const raw = cleanText(prompt).replace(/\r/g, "").trim();
+  const raw = stripGreetingBeforeRequest(cleanText(prompt)).replace(/\r/g, "").trim();
   const compact = raw.split("\n").map((l) => l.trim()).filter(Boolean).join("\n");
   const stripped = stripLeadInstruction(raw, SUMMARY_INSTRUCTION);
   // A prompt that is only the instruction ("Give me a summary", "Summarize the following:",
@@ -1919,22 +1921,138 @@ function systemWantsReply(system) {
   return false;
 }
 
+// A greeting addressed to the engine before a real task ("Hi, can you summarize this: …",
+// "Hello, please draft a reply to Sam: …", "Hey, extract action items: …", "Hi, how do I …?")
+// is read as address, not as part of the instruction, so routing and shaping look past it.
+const GREETING_PREFIX =
+  /^(?:(?:hi|hiya|hello|hey|howdy|greetings|yo|good\s+(?:morning|afternoon|evening))(?:\s+(?:there|again|team|all|everyone|folks|jackfield|demo))?)\s*[,!.:;\-–—]+\s*/i;
+
+function stripGreetingPrefix(prompt) {
+  const p = cleanText(prompt).replace(/\r/g, "");
+  const stripped = p.replace(GREETING_PREFIX, "");
+  return stripped.trim() ? stripped : p;
+}
+
+// In a reply or summary body the greeting is only address when a request follows it ("Hello,
+// please draft a reply to Sam: …"). "Hi, I ordered the lamp…" is the message itself and keeps
+// its greeting inside the quote.
+const GREETING_THEN_REQUEST =
+  /^(?:please|kindly|can\s+you|could\s+you|would\s+you|will\s+you|help\s+(?:me|us)|i\s+need\s+you|i\s+want\s+you|i'd\s+like\s+you|(?:reply|respond|write|write\s+back|draft|compose|craft|create|make|prepare|type|send|put\s+together|summari[sz]e|condense|digest|extract|list|pull\s+out|find|identify|collect|give|show|turn)\b)/i;
+
+function stripGreetingBeforeRequest(prompt) {
+  const p = cleanText(prompt).replace(/\r/g, "");
+  const stripped = p.replace(GREETING_PREFIX, "");
+  return stripped.trim() && GREETING_THEN_REQUEST.test(stripped.trim()) ? stripped : p;
+}
+
+// Greetings and questions about the demo itself ("Hi", "Who are you?", "What can you do?") get a
+// direct, honest introduction instead of a generic take on a one-line prompt. Only a prompt that
+// is nothing but small talk qualifies; system-level work instructions (reply / summary / action
+// items) are handled before this, and a greeting attached to a real task falls through to the
+// question or generic branch as before.
+const SMALL_TALK_GREETING_LEAD =
+  /^(?:(?:hi|hiya|hello|hey|howdy|greetings|yo|good\s+(?:morning|afternoon|evening))(?:\s+(?:there|again|jackfield|demo))?)\s*[,!.:;\-–—]+\s*/i;
+const SMALL_TALK_GREETING =
+  /^(?:hi|hiya|hello|hey|howdy|greetings|yo|good\s+(?:morning|afternoon|evening)|morning|evening)(?:\s+(?:there|again|jackfield|demo|everyone|all))?$/;
+const SMALL_TALK_IDENTITY = [
+  /^(?:who|what)\s+are\s+you(?:\s+(?:exactly|really|actually|then))?$/,
+  /^who\s+is\s+this$/,
+  /^what\s+is\s+this(?:\s+(?:app|tool|thing|demo|engine))?$/,
+  /^what(?:'s|\s+is)\s+your\s+name$/,
+  /^(?:which|what)\s+(?:model|llm|engine)\s+(?:are\s+you|is\s+this|is\s+behind\s+this|powers\s+this)$/,
+  /^(?:are\s+you|is\s+this)\s+(?:an?\s+)?(?:real\s+|actual\s+)?(?:human|person|ai|llm|language\s+model|model|assistant|demo|simulation)$/,
+  /^(?:are\s+you|is\s+this)\s+(?:real|human)$/,
+];
+const SMALL_TALK_CAPABILITIES = [
+  /^what\s+can\s+(?:you|this|jackfield)\s+do(?:\s+for\s+(?:me|us))?$/,
+  /^what\s+do\s+you\s+do$/,
+  /^what\s+does\s+(?:this|it|jackfield)\s+do$/,
+  /^what\s+can\s+(?:you|jackfield)\s+help(?:\s+(?:me|us))?(?:\s+with)?$/,
+  /^how\s+can\s+(?:you|this|jackfield)\s+help(?:\s+(?:me|us))?$/,
+  /^what\s+are\s+you\s+capable\s+of$/,
+  /^what\s+(?:features|skills|tools|models|capabilities)\s+(?:do\s+you\s+have|are\s+there|does\s+this\s+have)$/,
+  /^what\s+(?:can|should)\s+i\s+(?:ask|try)(?:\s+you)?$/,
+  /^what\s+can\s+i\s+do(?:\s+(?:here|with\s+this|with\s+you))?$/,
+  /^how\s+do\s+i\s+(?:use|try)\s+(?:this|you|it|jackfield|the\s+demo)$/,
+  /^help$/,
+];
+
+function smallTalkKind(prompt) {
+  let s = cleanText(prompt).replace(/\r/g, "").trim().toLowerCase();
+  if (!s || s.length > 80) return "";
+  for (let i = 0; i < 2; i++) {
+    const next = s.replace(SMALL_TALK_GREETING_LEAD, "").trim();
+    if (next === s) break;
+    s = next;
+  }
+  s = s
+    .replace(/^quick question\s*[:,-]\s*/, "")
+    .replace(/^[\s"'“”]+|["'“”?\s.!…,]+$/g, "")
+    .trim();
+  if (!s) return "greeting";
+  if (SMALL_TALK_IDENTITY.some((re) => re.test(s))) return "identity";
+  if (SMALL_TALK_CAPABILITIES.some((re) => re.test(s))) return "capabilities";
+  if (SMALL_TALK_GREETING.test(s)) return "greeting";
+  return "";
+}
+
+function demoIdentityReply() {
+  return [
+    "I'm the demo engine that ships inside jackfield: a small, rule-based simulator, not a real language model and not a person.",
+    "",
+    "There are four demo models behind me: Demo Text (demo-text-1) for short structured replies, Demo Ears (demo-whisper-1) for a scripted transcript, Demo Voice (demo-speech-1) for a tone melody saved as a real WAV, and Demo Canvas (demo-canvas-1) for a flat SVG poster.",
+    "",
+    DEMO_NOTE_QUESTION,
+  ].join("\n");
+}
+
+function demoCapabilitiesReply() {
+  return [
+    "Here is what the demo engine can do, and what each part really is:",
+    "",
+    "- Text (demo-text-1): pulls action items out of notes, drafts a calm reply, summarizes text into three bullets, or gives a structured take on a question — all from fixed rules.",
+    "- Speech to text (demo-whisper-1): returns a scripted transcript built from the audio filename and byte length; it does not listen to the audio.",
+    "- Text to speech (demo-speech-1): composes a short tone melody as a real, playable WAV file rather than speaking the words.",
+    "- Image (demo-canvas-1): draws a flat, palette-only SVG poster from a hash of the prompt and seed, with abstract bars instead of lettering.",
+    "",
+    "Try pasting notes to extract action items from, a message to draft a reply to, text to summarize, or any question.",
+    "",
+    DEMO_NOTE_QUESTION,
+  ].join("\n");
+}
+
+function demoGreetingReply() {
+  return [
+    "Hello! I'm the demo engine in jackfield: a rule-based simulator that answers from fixed rules rather than a real model.",
+    "",
+    "I can pull action items out of notes, draft a calm reply, summarize text into three bullets, or give a structured take on a question. Paste some notes or ask something to get started.",
+    "",
+    DEMO_NOTE_QUESTION,
+  ].join("\n");
+}
+
 function buildChatReply(system, prompt) {
   const sys = cleanText(system);
   const p = cleanText(prompt).replace(/\r/g, "");
   const promptTrim = p.trim();
+  const core = stripGreetingPrefix(p).trim();
 
-  if (systemWantsActions(sys) || promptWantsActions(promptTrim)) return actionItemsReply(p);
+  if (systemWantsActions(sys) || promptWantsActions(core)) return actionItemsReply(core);
 
-  if (systemWantsReply(sys) || REPLY_INSTRUCTION.test(promptTrim)) return replyDraft(p);
+  if (systemWantsReply(sys) || REPLY_INSTRUCTION.test(core)) return replyDraft(p);
   const replyBody = stripTrailingRequest(p, (line) => REPLY_INSTRUCTION.test(line));
   if (replyBody) return replyDraft(replyBody);
 
-  if (systemWantsSummary(sys) || PROMPT_SUMMARY_REQUEST.test(promptTrim)) return summaryReply(p);
+  if (systemWantsSummary(sys) || PROMPT_SUMMARY_REQUEST.test(core)) return summaryReply(p);
   const summaryBody = stripTrailingRequest(p, (line) => TRAILING_SUMMARY_REQUEST.test(line));
   if (summaryBody) return summaryReply(summaryBody);
 
-  if (looksLikeQuestion(promptTrim)) return questionReply(promptTrim);
+  const smallTalk = smallTalkKind(core);
+  if (smallTalk === "identity") return demoIdentityReply();
+  if (smallTalk === "capabilities") return demoCapabilitiesReply();
+  if (smallTalk === "greeting") return demoGreetingReply();
+
+  if (looksLikeQuestion(core)) return questionReply(core);
   return genericReply(promptTrim);
 }
 

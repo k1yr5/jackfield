@@ -175,7 +175,20 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    the advice structure rather than the factual one. Time and freshness fillers (`right`, `now`,
    `latest`, `current`, `currently`, `today`, `tomorrow`, `yesterday`, `tonight`) are skipped
    when picking keywords.
-5. **Anything else** — a short structured take with the first substantive sentence (list
+5. **Small talk about the demo itself** — a prompt that is nothing but a greeting ("Hi",
+   "Hello!", "hey there", "Good morning") gets a short hello that names the demo engine, lists
+   what it can help with and closes with the honest note. "Who are you?", "What model are you?",
+   "Are you a real AI?" or "Are you a demo?" answer with a plain statement that the demo engine is
+   a rule-based simulator, not a real language model, and name the four demo models. "What can
+   you do?", "How can you help me?", "What can I ask you?" or a bare "help" list the four
+   simulated capabilities with what each one really does. A greeting that opens a real task
+   ("Hi, can you summarize this: …", "Hey, extract action items: …", "Hi, how do I …?") is not
+   small talk: the greeting is treated as address and the rest is routed normally (summarized,
+   extracted, answered as a question), and "Hello, please draft a reply to Sam: Thanks for the
+   update." quotes "Thanks for the update." just like the same request without the greeting. A
+   system prompt that asks for action items, a reply or a summary still wins over "Hello" or
+   "Who are you?" in the prompt.
+6. **Anything else** — a short structured take with the first substantive sentence (list
    markers and heading or label lines such as "Meeting notes" or "Attendees: Ana, Bo" are
    skipped while later sentences remain), theme keywords and a suggested next step. List
    markers and markdown headings are removed per line before sentences are split, so numbered

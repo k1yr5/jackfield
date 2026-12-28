@@ -1857,3 +1857,110 @@ test("chat keeps third-person factual questions factual when they contain action
     assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
   }
 });
+
+// ---------------------------------------------------------------------------
+// chat: greetings and questions about the demo engine itself
+// ---------------------------------------------------------------------------
+
+test("chat introduces itself honestly for identity prompts about the demo engine", async () => {
+  for (const prompt of [
+    "Who are you?",
+    "what are you",
+    "What model are you?",
+    "Are you a real AI?",
+    "is this a real model?",
+    "Are you a demo?",
+    "Hi, who are you?",
+    "Quick question: who are you?",
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.match(
+      res.text,
+      /^I'm the demo engine that ships inside jackfield: a small, rule-based simulator, not a real language model/,
+      prompt
+    );
+    for (const id of ["demo-text-1", "demo-whisper-1", "demo-speech-1", "demo-canvas-1"]) {
+      assert.ok(res.text.includes(id), `lists ${id} for: ${prompt}`);
+    }
+    assert.ok(res.text.includes(DEMO_NOTE), prompt);
+    assert.equal((res.text.match(/built-in demo engine/gi) || []).length, 1, prompt);
+    assert.ok(!res.text.startsWith("Your question"), prompt);
+    assert.ok(!res.text.includes("[demo]"), prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+});
+
+test("chat lists its four simulated capabilities honestly when asked what it can do", async () => {
+  for (const prompt of [
+    "What can you do?",
+    "what do you do",
+    "How can you help me?",
+    "What are you capable of?",
+    "Hello, what can you do?",
+    "Hey there, what can you do for me?",
+    "help",
+    "What can I ask you?",
+    "What does this do?",
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Here is what the demo engine can do, and what each part really is:\n/, prompt);
+    assert.equal(res.text.split("\n").filter((l) => l.startsWith("- ")).length, 4, prompt);
+    for (const id of ["demo-text-1", "demo-whisper-1", "demo-speech-1", "demo-canvas-1"]) {
+      assert.ok(res.text.includes(id), `lists ${id} for: ${prompt}`);
+    }
+    assert.ok(res.text.includes("does not listen to the audio"), prompt);
+    assert.ok(res.text.includes("tone melody"), prompt);
+    assert.ok(res.text.includes("abstract bars"), prompt);
+    assert.ok(res.text.includes(DEMO_NOTE), prompt);
+    assert.equal((res.text.match(/built-in demo engine/gi) || []).length, 1, prompt);
+    assert.ok(!res.text.startsWith("Your question"), prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+});
+
+test("chat greets on a bare hello and still offers its honest demo answer", async () => {
+  for (const prompt of ["Hi", "Hello!", "hey there", "Good morning", "hi there, hello!", "Hi Jackfield, hey there!"]) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Hello! I'm the demo engine in jackfield: a rule-based simulator/, prompt);
+    assert.ok(res.text.includes("action items"), prompt);
+    assert.ok(res.text.includes(DEMO_NOTE), prompt);
+    assert.equal((res.text.match(/built-in demo engine/gi) || []).length, 1, prompt);
+    assert.ok(!res.text.startsWith("Your question"), prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+});
+
+test("chat small talk does not hijack real tasks, system instructions or notes that only open with a greeting", async () => {
+  const summary = await demo.chat({ prompt: "Hi, can you summarize this: The launch is Friday. Testing starts Monday." });
+  assert.match(summary.text, /^Summary\n/);
+  assert.ok(summary.text.includes("- The launch is Friday."));
+
+  const reply = await demo.chat({ prompt: "Hello, please draft a reply to Sam: Thanks for the update." });
+  assert.match(reply.text, /^Draft reply\n/);
+  assert.ok(reply.text.includes('"Thanks for the update."'));
+
+  const actions = await demo.chat({ prompt: "Hey, extract action items:\n- Ana will send the deck by Friday" });
+  assert.match(actions.text, /^Action items\n1\. Ana will send the deck by Friday/);
+
+  const question = await demo.chat({ prompt: "Hi, how do I back up the data directory?" });
+  assert.match(question.text, /^Your question touches on /);
+  assert.ok(question.text.includes(DEMO_NOTE));
+
+  const aboutDemo = await demo.chat({ prompt: "Can you help me understand how the demo engine works?" });
+  assert.match(aboutDemo.text, /^Your question touches on demo and engine, /, "help inside a real question is not the bare help command");
+  assert.ok(aboutDemo.text.includes(DEMO_NOTE));
+
+  const longGreeting = await demo.chat({
+    prompt: "Hello, I wanted to ask whether the shop opens on Monday because we are planning a trip.",
+  });
+  assert.match(longGreeting.text, /^Here is a short, structured take/);
+
+  // System-level work instructions still win over small talk in the prompt.
+  const systemReply = await demo.chat({ system: "You draft email replies.", prompt: "Hello" });
+  assert.match(systemReply.text, /^Draft reply\n/);
+  const systemSummary = await demo.chat({ system: "Summarize in bullets.", prompt: "Who are you?" });
+  assert.match(systemSummary.text, /^Summary\n/);
+  const systemActions = await demo.chat({ system: "Extract action items.", prompt: "Hi" });
+  assert.match(systemActions.text, /^Action items\n/);
+  assert.ok(systemActions.text.includes("No clear action items were found in the notes."));
+});
