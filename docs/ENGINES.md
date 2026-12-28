@@ -26,9 +26,11 @@ All requests go through one small `fetch` layer with these shared rules:
   speech endpoint, and path prefixes such as `http://host:8080/llama` are kept. `ollama`,
   `comfyui` and `a1111` use the URL as given (minus trailing slashes).
 - **Reply size caps.** JSON replies larger than 16 MB and binary replies larger than 64 MB are
-  rejected with a short error. In v0.1 the cap is checked after the reply has been read in
-  full, so an engine that streams an enormous body can still use memory up to that point
-  before the check fails; connect engines you trust.
+  rejected with a short error. The cap is enforced while the reply is read, not after: a declared
+  `Content-Length` over the cap is refused before any of the body is read, and an undeclared or
+  chunked body is cancelled as soon as the running byte count crosses the cap, so an oversized
+  reply is never held in memory in full. Error replies to binary requests are read up to 64 KB
+  for the message. Connect engines you trust.
 - **Empty replies are errors.** For `ollama` and `openai`, an HTTP 200 with an empty body in
   answer to a model-list or chat request is never treated as a model with nothing to say. It
   fails with a message such as `Ollama at http://127.0.0.1:11434 sent an empty reply to the
@@ -182,7 +184,9 @@ pick the first listed model (usually your `config.model` or `whisper-1`).
 
 jackfield reads the top-level `text` (a string, or a number such as `0`, converted to a
 string) and stores it as the step's text. The multipart body is assembled by hand (one file
-part, text parts for the fields, a random boundary per request) so there are no dependencies.
+part, text parts for the fields, a random boundary checked against the payload so it cannot
+collide with the content) so there are no dependencies. Only the file's base name is sent as
+the filename, never a directory path.
 
 **Quirks**
 
