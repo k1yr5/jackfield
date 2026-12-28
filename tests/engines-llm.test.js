@@ -2481,3 +2481,158 @@ test("openai.chat treats Ollama-style message.thinking and thinking/reasoning co
     }
   );
 });
+
+test("openai.chat omits response_format by default and forwards engine.config.responseFormat", async () => {
+  const schema = {
+    type: "object",
+    properties: { answer: { type: "string" } },
+    required: ["answer"],
+    additionalProperties: false,
+  };
+  const jsonSchema = { type: "json_schema", json_schema: { name: "answer_v1", strict: true, schema } };
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/api/chat") return sendJson(res, 200, { message: { role: "assistant", content: "ok" } });
+      sendJson(res, 200, { model: "qwen3-8b", choices: [{ message: { role: "assistant", content: "{\"answer\":\"ok\"}" } }] });
+    },
+    async (origin, requests) => {
+      // Default: the documented body only - no response_format field at all.
+      const reply = await openai.chat({ engine: { url: origin, config: {} }, model: "qwen3-8b", prompt: "hi" });
+      assert.deepEqual(reply, { text: "{\"answer\":\"ok\"}", model: "qwen3-8b" });
+      assert.deepEqual(Object.keys(requests[0].json), ["model", "messages", "temperature", "max_tokens"]);
+      assert.equal("response_format" in requests[0].json, false);
+
+      // engine.config.responseFormat: the type is trimmed and lowercased; the rest passes through.
+      const cases = [
+        [{ type: "json_object" }, { type: "json_object" }],
+        [{ type: " JSON_OBJECT " }, { type: "json_object" }],
+        [{ type: "text" }, { type: "text" }],
+        [jsonSchema, jsonSchema],
+      ];
+      for (const [configured, expected] of cases) {
+        const engine = { url: origin, config: { responseFormat: configured } };
+        const result = await openai.chat({ engine, model: "qwen3-8b", prompt: "hi" });
+        assert.deepEqual(result, { text: "{\"answer\":\"ok\"}", model: "qwen3-8b" });
+        const sent = requests[requests.length - 1].json;
+        assert.deepEqual(sent.response_format, expected, `response_format for config ${JSON.stringify(configured)}`);
+        assert.deepEqual(Object.keys(sent), ["model", "messages", "temperature", "max_tokens", "response_format"]);
+        assert.deepEqual(sent.messages, [{ role: "user", content: "hi" }]);
+      }
+      // The configured object is copied, never mutated.
+      const configured = { type: " JSON_OBJECT " };
+      await openai.chat({ engine: { url: origin, config: { responseFormat: configured } }, model: "m", prompt: "hi" });
+      assert.equal(configured.type, " JSON_OBJECT ");
+
+      // The field belongs to the OpenAI-compatible API; Ollama's native body stays unchanged.
+      const native = await ollama.chat({
+        engine: { url: origin, config: { responseFormat: { type: "json_object" } } },
+        model: "qwen3:8b",
+        prompt: "hi",
+      });
+      assert.deepEqual(native, { text: "ok", model: "qwen3:8b" });
+      assert.deepEqual(Object.keys(requests[requests.length - 1].json), ["model", "stream", "messages", "options"]);
+      assert.equal("response_format" in requests[requests.length - 1].json, false);
+
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
+
+test("openai.chat lets an explicit responseFormat argument override engine.config.responseFormat (null clears it)", async () => {
+  const schema = { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] };
+  const jsonSchema = { type: "json_schema", json_schema: { name: "ok_v1", schema } };
+  await withServer(
+    (req, res) => sendJson(res, 200, { message: { content: "ok" }, choices: [{ message: { content: "ok" } }] }),
+    async (origin, requests) => {
+      const jsonMode = { url: origin, config: { responseFormat: { type: "json_object" } } };
+      const schemaMode = { url: origin, config: { responseFormat: jsonSchema } };
+
+      // Explicit value wins in either direction.
+      assert.deepEqual(await openai.chat({ engine: jsonMode, model: "m", prompt: "hi", responseFormat: jsonSchema }), { text: "ok", model: "m" });
+      assert.deepEqual(requests[0].json.response_format, jsonSchema);
+      assert.deepEqual(await openai.chat({ engine: schemaMode, model: "m", prompt: "hi", responseFormat: { type: "TEXT" } }), { text: "ok", model: "m" });
+      assert.deepEqual(requests[1].json.response_format, { type: "text" });
+      assert.deepEqual(Object.keys(requests[1].json), ["model", "messages", "temperature", "max_tokens", "response_format"]);
+
+      // undefined falls back to config; null explicitly clears it and omits the field.
+      await openai.chat({ engine: schemaMode, model: "m", prompt: "hi", responseFormat: undefined });
+      assert.deepEqual(requests[2].json.response_format, jsonSchema);
+      await openai.chat({ engine: schemaMode, model: "m", prompt: "hi", responseFormat: null });
+      assert.equal("response_format" in requests[3].json, false);
+      assert.deepEqual(Object.keys(requests[3].json), ["model", "messages", "temperature", "max_tokens"]);
+
+      // Works together with a system prompt and explicit options.
+      await openai.chat({ engine: jsonMode, model: "m", system: "Be terse.", prompt: "hi", temperature: 0, maxTokens: 32 });
+      assert.deepEqual(requests[4].json, {
+        model: "m",
+        messages: [
+          { role: "system", content: "Be terse." },
+          { role: "user", content: "hi" },
+        ],
+        temperature: 0,
+        max_tokens: 32,
+        response_format: { type: "json_object" },
+      });
+
+      assert.equal(requests.length, 5);
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
+
+test("openai.chat rejects unusable responseFormat values with a clear message before sending anything", async () => {
+  await withServer(
+    (req, res) => sendJson(res, 200, { choices: [{ message: { content: "ok" } }] }),
+    async (origin, requests) => {
+      const badValues = [
+        "json",
+        "",
+        "   ",
+        "json_object",
+        1,
+        true,
+        [],
+        [{ type: "json_object" }],
+        {},
+        { type: "" },
+        { type: "xml" },
+        { type: "json_schema" },
+        { type: "json_schema", json_schema: null },
+        { type: "json_schema", json_schema: [] },
+        { type: "json_schema", json_schema: { name: "", schema: {} } },
+        { type: "json_schema", json_schema: { name: "ok_v1" } },
+        { type: "json_schema", json_schema: { name: "ok_v1", schema: "not-an-object" } },
+        { type: "json_schema", json_schema: { name: "ok_v1", schema: [] } },
+        { type: 7 },
+      ];
+      for (const responseFormat of badValues) {
+        const engine = { url: origin, config: { responseFormat } };
+        await assert.rejects(
+          openai.chat({ engine, model: "m", prompt: "hi" }),
+          /OpenAI-compatible engine chat option config\.responseFormat must be \{ type: "json_object" \}, \{ type: "json_schema", json_schema: \{ name, schema \} \} or \{ type: "text" \}\./,
+          `config responseFormat ${JSON.stringify(responseFormat)}`
+        );
+        await assert.rejects(
+          openai.chat({ engine: { url: origin, config: {} }, model: "m", prompt: "hi", responseFormat }),
+          /OpenAI-compatible engine chat option responseFormat must be \{ type: "json_object" \}, \{ type: "json_schema", json_schema: \{ name, schema \} \} or \{ type: "text" \}\./,
+          `explicit responseFormat ${JSON.stringify(responseFormat)}`
+        );
+      }
+      // An explicit null clears even an unusable engine.config.responseFormat, and undefined falls back to it.
+      const badConfig = { url: origin, config: { responseFormat: "yaml" } };
+      assert.deepEqual(await openai.chat({ engine: badConfig, model: "m", prompt: "hi", responseFormat: null }), { text: "ok", model: "m" });
+      assert.equal("response_format" in requests[0].json, false);
+      await assert.rejects(
+        openai.chat({ engine: badConfig, model: "m", prompt: "hi", responseFormat: undefined }),
+        /chat option config\.responseFormat must be/
+      );
+      // A bad config value still yields to a valid explicit one.
+      assert.deepEqual(
+        await openai.chat({ engine: badConfig, model: "m", prompt: "hi", responseFormat: { type: "json_object" } }),
+        { text: "ok", model: "m" }
+      );
+      assert.deepEqual(requests[1].json.response_format, { type: "json_object" });
+      assert.equal(requests.length, 2);
+    }
+  );
+});

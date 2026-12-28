@@ -5144,6 +5144,35 @@ function optionNumber(value, fallback, name) {
   return n;
 }
 
+// Structured output: OpenAI-compatible servers take a top-level `response_format` on
+// /v1/chat/completions: { type: "json_object" }, { type: "json_schema", json_schema: { name,
+// schema, ... } } or { type: "text" }. It is left out unless the caller passes `responseFormat`
+// or the engine config sets `responseFormat`, so other models and servers see exactly the
+// documented request body. An explicit argument wins over engine.config.responseFormat and
+// `responseFormat: null` clears it. The value is copied, never mutated: the type is trimmed and
+// lowercased, and a json_schema entry must carry a non-empty name and a schema object. Anything
+// else is a clear Error instead of a silently ignored typo or a confusing 400 from the server.
+const RESPONSE_FORMAT_TYPES = new Set(["text", "json_object", "json_schema"]);
+
+function responseFormatOption(value, source) {
+  if (value === undefined || value === null) return undefined;
+  const fail = () =>
+    new Error(
+      `${LABEL} chat option ${source} must be { type: "json_object" }, { type: "json_schema", json_schema: { name, schema } } or { type: "text" }.`
+    );
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw fail();
+  if (typeof value.type !== "string") throw fail();
+  const type = value.type.trim().toLowerCase();
+  if (!RESPONSE_FORMAT_TYPES.has(type)) throw fail();
+  if (type === "json_schema") {
+    const schema = value.json_schema;
+    if (!schema || typeof schema !== "object" || Array.isArray(schema)) throw fail();
+    if (typeof schema.name !== "string" || !schema.name.trim()) throw fail();
+    if (!schema.schema || typeof schema.schema !== "object" || Array.isArray(schema.schema)) throw fail();
+  }
+  return { ...value, type };
+}
+
 // Content is usually a string; newer APIs may return an array of parts such as
 // [{ type: "text", text: "..." }]. Text parts are joined in order; null means no usable text.
 // A lone part object ({ type: "text", text: "..." }) is accepted in place of a one-item array,
@@ -5307,7 +5336,8 @@ async function listModels(engine, options = {}) {
 
 // POST /v1/chat/completions -> { text, model }
 async function chat(input) {
-  const { engine, model, system, prompt, temperature, maxTokens, timeoutMs } = input && typeof input === "object" ? input : {};
+  const { engine, model, system, prompt, temperature, maxTokens, timeoutMs, responseFormat } =
+    input && typeof input === "object" ? input : {};
   const base = apiBase(engine);
   const modelName = typeof model === "string" ? model.trim() : "";
   if (!modelName) throw new Error(`Choose a model before sending a chat request to the ${LABEL.toLowerCase()}.`);
@@ -5327,12 +5357,21 @@ async function chat(input) {
   const max = Math.floor(optionNumber(maxTokens, DEFAULT_MAX_TOKENS, "maxTokens"));
   if (max <= 0) throw new Error(`${LABEL} chat option maxTokens must be greater than zero.`);
 
+  const configuredResponseFormat =
+    engine && engine.config && typeof engine.config === "object" ? engine.config.responseFormat : undefined;
+  const responseFormatValue = responseFormat !== undefined ? responseFormat : configuredResponseFormat;
+  const responseFormatField = responseFormatOption(
+    responseFormatValue,
+    responseFormat !== undefined ? "responseFormat" : "config.responseFormat"
+  );
+
   const body = {
     model: modelName,
     messages,
     temperature: temp,
     max_tokens: max,
   };
+  if (responseFormatField !== undefined) body.response_format = responseFormatField;
 
   const { json, text: replyText } = await fetchJson(joinUrl(base, "chat/completions"), {
     method: "POST",
