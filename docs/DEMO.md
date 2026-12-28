@@ -89,7 +89,14 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    markdown headings such as `## Standup` are skipped. A greeting addressed to a reader at the
    start of a task sentence (`Hi team, I will send the slides by Friday.`) is dropped and the task
    starts with a capital (`I will send the slides by Friday.`); text without that greeting comma
-   (`Hello kitty stickers should be ordered`) is left alone.
+   (`Hello kitty stickers should be ordered`) is left alone. A leading source label on an item
+   (`Notes from standup: Maya will finish the API docs.`, `Quick notes: we need to order chairs by
+   Friday.`) is dropped so the task reads on its own. Pasted notes that do not ask for anything
+   explicitly but open with a statement and carry at least two plain task sentences, even when a
+   question is mixed in (`Notes from standup: Maya will finish the API docs. Arjun needs to review
+   the PR. Should we move the release to next week? Owner: Priya.`), are treated as notes and get
+   the extracted list; a real question with at most one task-like sentence still gets a question
+   answer.
 2. **Draft reply** — if the system prompt describes reply drafting ("You draft email replies",
    "You reply to customer emails", "Write a calm reply to the message", "Turn this message into a
    polite reply", "Rewrite the customer's note as a short reply", "You are a reply-writing

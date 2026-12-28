@@ -2606,3 +2606,35 @@ test("chat factual questions open with a straight-answer line instead of advice 
     assert.ok(!res.text.includes("and a straight answer starts with the key detail itself."), prompt);
   }
 });
+
+test("chat extracts action items from pasted notes that end with an embedded question", async () => {
+  const notes =
+    "Notes from standup: Maya will finish the API docs. Arjun needs to review the PR. " +
+    "Should we move the release to next week? Owner: Priya.";
+  const res = await demo.chat({ model: "demo-text-1", prompt: notes });
+  assert.match(res.text, /^Action items\n/);
+  assert.ok(res.text.includes("1. Maya will finish the API docs."), "source label is dropped from the first item");
+  assert.ok(res.text.includes("2. Arjun needs to review the PR."));
+  assert.ok(res.text.includes("3. Owner: Priya."));
+  assert.ok(!res.text.includes("Should we move the release"), "the embedded question is not listed as a task");
+  assert.equal((await demo.chat({ model: "demo-text-1", prompt: notes })).text, res.text, "deterministic");
+
+  const inline = await demo.chat({
+    prompt: "Quick notes: we need to order chairs by Friday. Jonas should call the bank tomorrow. Was lunch provided?",
+  });
+  assert.match(inline.text, /^Action items\n/);
+  assert.ok(inline.text.includes("1. we need to order chairs by Friday."));
+  assert.ok(inline.text.includes("2. Jonas should call the bank tomorrow."));
+  assert.ok(!inline.text.includes("Was lunch provided"));
+
+  // A genuine question with only one task-like statement keeps the question answer.
+  for (const prompt of [
+    "I have a meeting tomorrow. Should I prepare slides?",
+    "Should we move the release to next week?",
+    "Our team met on Tuesday. The weather was nice. What should we do next?",
+  ]) {
+    const answer = await demo.chat({ prompt });
+    assert.match(answer.text, /^Your question/, prompt);
+    assert.equal(answer.text.split(DEMO_NOTE).length - 1, 1, prompt);
+  }
+});

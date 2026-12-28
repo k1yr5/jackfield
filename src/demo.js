@@ -446,6 +446,11 @@ function extractActionItems(prompt) {
       candidate = candidate.replace(ACTION_GREETING, "");
       candidate = candidate.charAt(0).toUpperCase() + candidate.slice(1);
     }
+    // "Notes from standup: Maya will finish the docs." names the source, not the task.
+    candidate = candidate.replace(
+      /^(?:(?:quick|short|raw|rough|meeting|standup|team|weekly|daily|call|project|design|launch)\s+)?notes(?:\s+from\s+[^:]{1,30})?:\s+(?=\S)/i,
+      ""
+    );
     candidate = candidate
       .replace(/\s+/g, " ")
       .replace(/[:\s]+$/, "");
@@ -1370,6 +1375,23 @@ function demoGreetingReply() {
   ].join("\n");
 }
 
+// Notes pasted as several statements can end with a question ("... Should we move the release?
+// Owner: Priya."). When the opening line is not itself a question and at least two plain task
+// sentences sit alongside it, treat the paste as notes to extract tasks from rather than as a
+// question to answer.
+function notesWithTasks(prompt) {
+  const lines = cleanText(prompt)
+    .replace(/\r/g, "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!lines.length) return false;
+  const opening = splitSentences(lines[0])[0] || lines[0];
+  if (looksLikeQuestion(opening)) return false;
+  const items = extractActionItems(prompt).filter((item) => !/\?$/.test(item));
+  return items.length >= 2;
+}
+
 function buildChatReply(system, prompt) {
   const sys = cleanText(system);
   const p = cleanText(prompt).replace(/\r/g, "");
@@ -1406,7 +1428,10 @@ function buildChatReply(system, prompt) {
   if (smallTalk === "capabilities") return demoCapabilitiesReply();
   if (smallTalk === "greeting") return demoGreetingReply();
 
-  if (looksLikeQuestion(core)) return questionReply(core);
+  if (looksLikeQuestion(core)) {
+    if (notesWithTasks(core)) return actionItemsReply(core);
+    return questionReply(core);
+  }
   return genericReply(promptTrim);
 }
 
