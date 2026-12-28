@@ -530,8 +530,8 @@ function createJackfield(config = {}) {
       if (optional) return {};
       throw new HttpError(400, "A JSON body is required.");
     }
-    const type = String(req.headers["content-type"] || "").toLowerCase();
-    if (!type.includes("application/json")) throw new HttpError(415, "Send JSON with Content-Type: application/json.");
+    const type = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+    if (type !== "application/json") throw new HttpError(415, "Send JSON with Content-Type: application/json.");
     let value;
     try {
       value = JSON.parse(buf.toString("utf8"));

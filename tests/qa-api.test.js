@@ -907,15 +907,14 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
     }
   );
 
-  // Regression (F-11, open): readJsonBody() gates on `content-type.includes("application/json")`, so a
-  // body sent as `text/application/json`, `application/json-patch+json`, `application/jsonx` or even
-  // `text/plain; x=application/json` is parsed and accepted. SPEC §8: JSON endpoints take JSON,
-  // anything else is 415.
+  // Regression (F-11, fixed): readJsonBody() parses the media type and accepts only `application/json`
+  // (with optional parameters such as charset), so `text/application/json`, `application/json-patch+json`,
+  // `application/jsonx` and `text/plain; x=application/json` are all 415. SPEC §8: JSON endpoints take
+  // JSON, anything else is 415.
   await t.test(
     "body: non-JSON content types are rejected with 415 even when they contain the substring application/json",
-    { skip: "TODO qa-api: src/server.js readJsonBody uses type.includes('application/json'); see research/jackfield/qa-api.md F-11" },
     async () => {
-      for (const ct of ["text/application/json", "application/json-patch+json", "application/jsonx", "text/plain; x=application/json"]) {
+      for (const ct of ["text/application/json", "application/json-patch+json", "application/jsonx", "text/plain; x=application/json", "application/json-patch+json; charset=utf-8"]) {
         const r = await request(srv.port, "POST", "/api/pipelines", { headers: { "Content-Type": ct }, body: JSON.stringify({ ...VALID_PIPELINE, name: "QA ct" }) });
         assert.equal(r.status, 415, `${ct} -> ${r.status} ${r.text.slice(0, 80)}`);
       }
