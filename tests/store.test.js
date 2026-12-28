@@ -1159,3 +1159,116 @@ test("artifacts: optional numeric metrics become null when non-numeric; bytes de
   assert.deepEqual(again.getArtifact(numeric.id), numeric);
   assert.deepEqual(again.getArtifact(nonFinite.id), nonFinite);
 });
+
+// ---------------------------------------------------------------------------
+// strict input validation
+
+test("engines: addEngine requires a non-empty string kind and writes nothing otherwise", (t) => {
+  const { store } = tempStore(t);
+  for (const bad of [undefined, null, "", "   ", 42, true, {}, ["demo"]]) {
+    assert.throws(() => store.addEngine({ kind: bad, name: "Bad" }), TypeError, `kind ${JSON.stringify(bad)}`);
+  }
+  assert.throws(() => store.addEngine(), TypeError);
+  assert.throws(() => store.addEngine(null), TypeError);
+  assert.deepEqual(store.listEngines(), [], "rejected engines are never persisted");
+  // valid kinds are stored verbatim and a missing name still falls back to the kind
+  const ok = store.addEngine({ kind: "demo" });
+  assert.equal(ok.kind, "demo");
+  assert.equal(ok.name, "demo");
+  assert.equal(store.listEngines().length, 1);
+});
+
+test("numeric metrics: whitespace strings and non-scalar values become null, never 0 or coerced numbers", (t) => {
+  const { store, open } = tempStore(t);
+  const base = { runId: "run_1", stepId: "s1", kind: "image", mime: "image/png", name: "a.png", path: "artifacts/a.png", sha256: "f".repeat(64) };
+  const spaced = store.addArtifact({ ...base, bytes: "  ", width: "  ", height: "\t", durationSec: "\n" });
+  assert.equal(spaced.bytes, 0);
+  assert.equal(spaced.width, null);
+  assert.equal(spaced.height, null);
+  assert.equal(spaced.durationSec, null);
+  const shaped = store.addArtifact({ ...base, bytes: [5], width: [1024], height: {}, durationSec: [] });
+  assert.equal(shaped.bytes, 0);
+  assert.equal(shaped.width, null);
+  assert.equal(shaped.height, null);
+  assert.equal(shaped.durationSec, null);
+  const raw = store._db.prepare("SELECT bytes, width, height, duration_sec FROM artifacts WHERE id = ?").get(shaped.id);
+  assert.deepEqual({ ...raw }, { bytes: 0, width: null, height: null, duration_sec: null });
+  // padded numeric strings are parsed, and the parsed numbers survive a reopen
+  const padded = store.addArtifact({ ...base, bytes: " 4096 ", width: " 1024 ", height: "768\n", durationSec: " 1.5 " });
+  assert.equal(padded.bytes, 4096);
+  assert.equal(padded.width, 1024);
+  assert.equal(padded.height, 768);
+  assert.equal(padded.durationSec, 1.5);
+  store.close();
+  const again = open();
+  assert.deepEqual(again.getArtifact(padded.id), padded);
+  assert.deepEqual(again.getArtifact(shaped.id), shaped);
+});
+
+test("runs: durationMs accepts numbers or numeric strings and maps empty, booleans and junk to null", (t) => {
+  const { store } = tempStore(t);
+  assert.equal(store.addRun({ pipelineId: "p", durationMs: "" }).durationMs, null);
+  assert.equal(store.addRun({ pipelineId: "p", durationMs: "   " }).durationMs, null);
+  assert.equal(store.addRun({ pipelineId: "p", durationMs: true }).durationMs, null);
+  assert.equal(store.addRun({ pipelineId: "p", durationMs: "soon" }).durationMs, null);
+  assert.equal(store.addRun({ pipelineId: "p", durationMs: [12] }).durationMs, null);
+  const numeric = store.addRun({ pipelineId: "p", durationMs: " 250 " });
+  assert.equal(numeric.durationMs, 250);
+  assert.equal(store.addRun({ pipelineId: "p", durationMs: 0 }).durationMs, 0);
+
+  // updates follow the same rule and never disturb the other fields
+  const running = store.updateRun(numeric.id, { status: "running", startedAt: "2026-01-01T00:00:00.000Z", durationMs: "" });
+  assert.equal(running.durationMs, null);
+  assert.equal(running.status, "running");
+  assert.equal(running.startedAt, "2026-01-01T00:00:00.000Z");
+  assert.equal(store.updateRun(numeric.id, { durationMs: "   " }).durationMs, null);
+  assert.equal(store.updateRun(numeric.id, { durationMs: false }).durationMs, null);
+  assert.equal(store.updateRun(numeric.id, { durationMs: [9] }).durationMs, null);
+  const str = store.updateRun(numeric.id, { durationMs: "750" });
+  assert.equal(str.durationMs, 750);
+  assert.equal(str.status, "running");
+  assert.equal(store.updateRun(numeric.id, { durationMs: 0 }).durationMs, 0);
+  assert.equal(store.updateRun(numeric.id, { durationMs: null }).durationMs, null);
+  // a patch that omits durationMs keeps the stored value
+  const kept = store.updateRun(numeric.id, { durationMs: 42 });
+  assert.equal(store.updateRun(kept.id, { status: "succeeded" }).durationMs, 42);
+});
+
+test("runs: listRuns treats any non-null pipelineId as a filter, including the empty string", (t) => {
+  const { store } = tempStore(t);
+  const withA = store.addRun({ id: "run_a", pipelineId: "pip_a", createdAt: "2026-01-01T00:00:01.000Z" });
+  const without = store.addRun({ id: "run_none", pipelineId: "", createdAt: "2026-01-01T00:00:02.000Z" });
+  const bare = store.addRun({ id: "run_bare", createdAt: "2026-01-01T00:00:03.000Z" });
+  assert.equal(without.pipelineId, "");
+  assert.equal(bare.pipelineId, "");
+  // omitted / null / undefined mean "no filter"
+  assert.deepEqual(store.listRuns().map((r) => r.id), [bare.id, without.id, withA.id]);
+  assert.deepEqual(store.listRuns({ pipelineId: null }).map((r) => r.id), [bare.id, without.id, withA.id]);
+  assert.deepEqual(store.listRuns({ pipelineId: undefined }).map((r) => r.id), [bare.id, without.id, withA.id]);
+  // "" selects the runs recorded without a pipeline instead of leaking every run
+  assert.deepEqual(store.listRuns({ pipelineId: "" }).map((r) => r.id), [bare.id, without.id]);
+  assert.deepEqual(store.listRuns({ pipelineId: "", limit: 1 }).map((r) => r.id), [bare.id]);
+  assert.deepEqual(store.listRuns({ pipelineId: "pip_a" }).map((r) => r.id), [withA.id]);
+});
+
+test("pipelines: seedIfEmpty keeps its transaction closed on both the skip path and a failed seed", (t) => {
+  const { store } = tempStore(t);
+  assert.equal(store.seedIfEmpty([{ name: "Only", steps: [] }]), 1);
+  const id = store.listPipelines()[0].id;
+  // non-empty table: returns 0 immediately, even for non-iterable starters
+  assert.equal(store.seedIfEmpty(null), 0);
+  assert.equal(store.seedIfEmpty([{ name: "Second", steps: [] }]), 0);
+  assert.deepEqual(store.listPipelines().map((p) => p.id), [id]);
+  // the skip path committed cleanly, so later writes still work
+  assert.equal(store.updatePipeline(id, { description: "still writable" }).description, "still writable");
+
+  // empty table: bad starters throw and roll back, leaving the connection usable
+  const empty = createStore();
+  try {
+    assert.throws(() => empty.seedIfEmpty(null), TypeError);
+    assert.equal(empty.seedIfEmpty([{ name: "After failure", steps: [] }]), 1);
+    assert.deepEqual(empty.listPipelines().map((p) => p.name), ["After failure"]);
+  } finally {
+    empty.close();
+  }
+});
