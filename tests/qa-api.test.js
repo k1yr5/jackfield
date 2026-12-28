@@ -4,6 +4,8 @@
 // Every test here maps to a check in research/jackfield/qa-api.md. Tests marked `skip` with a
 // TODO describe real divergences that are still open in src/ (fixing the product turns them on).
 // F-13 (engine views leaked createdAt) and F-14 (demo seed config {}) are both fixed and enabled.
+// Shift 2026-12-28 (pass on 4578faa, re-probed on 7b5fec3): whole checklist live-probed (145/145
+// checks pass, F-13 and F-14 verified fixed); no open API divergences, suite is 36/36 green.
 // Shift 2026-12-28 (late pass, main @ 489a1d1): whole checklist re-probed live on the bundle,
 // nothing new broke; F-09/F-11/F-12 fixed, open items are F-13 and F-14 (both low).
 // Shift 2026-12-28 (final pass, main @ d6ce243): stt language 17..80 now works, everything else
