@@ -142,6 +142,32 @@ describe("scripts/build.mjs", () => {
     assert.match(r.stderr, /missing or empty UI sources: src\/ui\/icon\.svg \(missing\)\./);
     assert.doesNotMatch(r.stdout, /build --check: OK/);
   });
+
+  test("rejects an unknown argument with exit 2 without rewriting artifacts", () => {
+    const dir = scratchBuild();
+    fs.appendFileSync(path.join(dir, "src/artifacts.js"), "\n// stale-probe-marker\n");
+    const bundleBefore = read(dir, "src/ui/bundle.js");
+    const artifactBefore = read(dir, "jackfield.js");
+    const r = build(dir, ["--chek"]);
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /build: unknown argument --chek/);
+    assert.equal(r.stdout, "");
+    assert.equal(read(dir, "src/ui/bundle.js"), bundleBefore);
+    assert.equal(read(dir, "jackfield.js"), artifactBefore);
+  });
+
+  test("rejects --check combined with --emit-only with exit 2 without rewriting artifacts", () => {
+    const dir = scratchBuild();
+    fs.writeFileSync(path.join(dir, "src/ui/index.html"), "<!doctype html><title>probe</title>\n", "utf8");
+    const bundleBefore = read(dir, "src/ui/bundle.js");
+    const artifactBefore = read(dir, "jackfield.js");
+    const r = build(dir, ["--check", "--emit-only"]);
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /build: --check and --emit-only cannot be combined/);
+    assert.equal(r.stdout, "");
+    assert.equal(read(dir, "src/ui/bundle.js"), bundleBefore);
+    assert.equal(read(dir, "jackfield.js"), artifactBefore);
+  });
 });
 
 // ---------------------------------------------------------------------------

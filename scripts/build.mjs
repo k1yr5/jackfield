@@ -20,9 +20,20 @@ const SRC = path.join(ROOT, "src");
 const UI = path.join(SRC, "ui");
 const BUNDLE_PATH = path.join(UI, "bundle.js");
 const ARTIFACT_PATH = path.join(ROOT, "jackfield.js");
-const args = new Set(process.argv.slice(2));
+const rawArgs = process.argv.slice(2);
+const KNOWN_ARGS = new Set(["--check", "--emit-only"]);
+const unknownArgs = rawArgs.filter((arg) => !KNOWN_ARGS.has(arg));
+if (unknownArgs.length) {
+  console.error("build: unknown argument " + unknownArgs[0] + " (expected --check, --emit-only or no arguments)");
+  process.exit(2);
+}
+const args = new Set(rawArgs);
 const CHECK = args.has("--check");
 const EMIT_ONLY = args.has("--emit-only");
+if (CHECK && EMIT_ONLY) {
+  console.error("build: --check and --emit-only cannot be combined");
+  process.exit(2);
+}
 
 function readOptional(file) {
   try {
