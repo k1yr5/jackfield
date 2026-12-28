@@ -8,6 +8,7 @@ const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
+const os = require("node:os");
 const path = require("node:path");
 
 const {
@@ -446,6 +447,57 @@ describe("jackfield server (demo mode)", { skip }, () => {
     }
     const after = await get(srv.base, "/api/pipelines");
     assert.equal(after.json.pipelines.length, before.json.pipelines.length, "refused media types must not create pipelines");
+  });
+
+  test("JSON bodies are capped at exactly 512 KB: one byte more is 413, the limit itself still parses", { timeout: 20000 }, async () => {
+    const LIMIT = 512 * 1024;
+    const before = await get(srv.base, "/api/pipelines");
+    const jsonHeaders = { host: `127.0.0.1:${srv.port}`, "content-type": "application/json" };
+
+    // A syntactically valid pipeline whose only flaw is an over-long description. Build the
+    // padding so the serialized body lands on an exact byte count.
+    const makeBody = (totalBytes) => {
+      const skeleton = (pad) => JSON.stringify(samplePipeline({ description: pad }));
+      const overhead = Buffer.byteLength(skeleton(""), "utf8");
+      const pad = "x".repeat(totalBytes - overhead);
+      const body = skeleton(pad);
+      assert.equal(Buffer.byteLength(body, "utf8"), totalBytes, "body builder must hit the exact byte count");
+      return body;
+    };
+
+    // Exactly at the limit: readRawBody accepts it, so the request reaches validation (400).
+    const atLimit = await postRaw(srv.port, "/api/pipelines", makeBody(LIMIT), jsonHeaders);
+    assert.equal(atLimit.status, 400, `a body of exactly 512 KB should be parsed and fail validation, got ${atLimit.status}: ${atLimit.text.slice(0, 200)}`);
+    assert.match(atLimit.headers["content-type"] || "", /application\/json/);
+    assert.match(atLimit.text, /description/i, "the 400 should come from the description length rule, not from the body cap");
+
+    // One byte over: refused before parsing, with a JSON error and no state change.
+    const overLimit = await postRaw(srv.port, "/api/pipelines", makeBody(LIMIT + 1), jsonHeaders);
+    assert.equal(overLimit.status, 413, `a body of 512 KB + 1 byte should be 413, got ${overLimit.status}: ${overLimit.text.slice(0, 200)}`);
+    assert.match(overLimit.headers["content-type"] || "", /application\/json/);
+    assert.equal(typeof JSON.parse(overLimit.text).error, "string");
+    assert.match(JSON.parse(overLimit.text).error, /too large/i);
+
+    // The same cap applies to other JSON routes: PUT on an existing pipeline and POST /api/runs.
+    const target = before.json.pipelines[0];
+    const putRes = await request(srv.base, "PUT", `/api/pipelines/${target.id}`, {
+      body: JSON.stringify({ description: "z".repeat(LIMIT) }),
+      headers: { "content-type": "application/json" },
+    });
+    assert.equal(putRes.status, 413, `PUT with a >512 KB body should be 413, got ${putRes.status}`);
+    assert.equal(typeof putRes.json.error, "string");
+    const runHuge = await request(srv.base, "POST", "/api/runs", {
+      body: JSON.stringify({ pipelineId: target.id, inputs: { question: "q".repeat(LIMIT) } }),
+      headers: { "content-type": "application/json" },
+    });
+    assert.equal(runHuge.status, 413, `POST /api/runs with a >512 KB body should be 413, got ${runHuge.status}`);
+
+    const after = await get(srv.base, "/api/pipelines");
+    assert.equal(after.json.pipelines.length, before.json.pipelines.length, "oversized bodies must not create pipelines");
+    const unchanged = await get(srv.base, `/api/pipelines/${target.id}`);
+    assert.deepEqual(unchanged.json.pipeline, target, "the 413 PUT must leave the stored pipeline untouched");
+    const runsAfter = await get(srv.base, "/api/runs");
+    assert.ok(!runsAfter.json.runs.some((r) => r.inputPreview && r.inputPreview.startsWith("qqqq")), "the 413 run request must not start a run");
   });
 
   test("pipelines: unknown input type is rejected with 400", async () => {
@@ -1435,6 +1487,75 @@ describe("jackfield server (demo mode)", { skip }, () => {
       body: "{}",
     });
     assert.equal(evilPost.status, 403, "foreign Host must be refused before any route runs");
+  });
+
+  test("Host guard accepts the machine hostname and mixed-case loopback, rejects lookalike hosts", async () => {
+    const health = (host) => rawRequest(srv.port, { method: "GET", path: "/api/healthz", headers: { Host: host } });
+
+    // This machine's own hostname is part of the allow-list (SPEC §8).
+    const machine = await health(`${os.hostname()}:${srv.port}`);
+    assert.equal(machine.status, 200, `Host: ${os.hostname()} should be accepted for a local browser, got ${machine.status}`);
+    const machineBare = await health(os.hostname());
+    assert.equal(machineBare.status, 200, "the hostname without a port should be accepted too");
+    for (const ok of [`LOCALHOST:${srv.port}`, "LocalHost", `[::1]`, `127.0.0.1`, `sub.bench.localhost:${srv.port}`, `127.255.255.1:${srv.port}`]) {
+      const res = await health(ok);
+      assert.equal(res.status, 200, `Host: ${ok} should be accepted, got ${res.status}`);
+    }
+
+    // Lookalikes that merely contain an allowed name must not slip through.
+    for (const bad of [
+      `localhost.evil.example`,
+      `evil-localhost`,
+      `localhostevil`,
+      `127.0.0.1.evil.example`,
+      `evil.127.0.0.1`,
+      `evil.localhost.example`,
+      `127.0.0.1.nip.io`,
+      `127.0.0.1.localhost.evil.example`,
+      `0x7f.0.0.1`,
+      `127.1`,
+      `localhost.`,
+      `evil.example, localhost`,
+    ]) {
+      const res = await health(bad);
+      assert.equal(res.status, 403, `Host: ${bad} must be refused with 403, got ${res.status}`);
+    }
+
+    // The guard applies to static files, artifacts and SSE too, not just /api JSON routes.
+    const root = await rawRequest(srv.port, { method: "GET", path: "/", headers: { Host: "evil.example" } });
+    assert.equal(root.status, 403);
+    const stream = await rawRequest(srv.port, { method: "GET", path: "/api/stream", headers: { Host: "evil.example", accept: "text/event-stream" } });
+    assert.equal(stream.status, 403, "a cross-origin EventSource must not be able to open the SSE stream");
+  });
+
+  // Tracked in research/jackfield/bugs.md: hostHeaderName() accepts a bracketed IPv6 literal
+  // followed by arbitrary junk ("[::1].evil.example", "[::1]evil") because it only looks up
+  // to the closing bracket. A strict Host parser should only allow "[::1]" or "[::1]:port".
+  test("Host guard refuses a bracketed IPv6 literal with trailing junk", { todo: "server.js hostHeaderName truncates at the closing bracket (bugs.md)" }, async () => {
+    for (const bad of [`[::1].evil.example`, `[::1]evil`, `[::1]:${srv.port}junk`, `[::1]evil.example:${srv.port}`]) {
+      const res = await rawRequest(srv.port, { method: "GET", path: "/api/healthz", headers: { Host: bad } });
+      assert.equal(res.status, 403, `Host: ${bad} must be refused with 403, got ${res.status}`);
+    }
+  });
+
+  // Tracked in research/jackfield/bugs.md: the *.localhost rule is a flat character class, so
+  // empty or hyphen-only labels ("a..localhost", "-.localhost", "sub.-.localhost") pass.
+  test("Host guard requires well-formed DNS labels under .localhost", { todo: "server.js *.localhost rule accepts empty and hyphen-only labels (bugs.md)" }, async () => {
+    for (const bad of ["sub.-.localhost", "a..localhost", "-.localhost", ".localhost", "sub-.localhost"]) {
+      const res = await rawRequest(srv.port, { method: "GET", path: "/api/healthz", headers: { Host: `${bad}:${srv.port}` } });
+      assert.equal(res.status, 403, `Host: ${bad} must be refused with 403, got ${res.status}`);
+    }
+  });
+
+  // Tracked in research/jackfield/bugs.md: hostHeaderName() strips everything from the first
+  // colon, so a Host with userinfo or a non-numeric port ("localhost:<port>@evil.example",
+  // "localhost:abc") is reduced to "localhost" and accepted. Only "host" or "host:<digits>"
+  // is a valid Host header.
+  test("Host guard refuses userinfo or non-numeric ports in Host", { todo: "server.js hostHeaderName ignores anything after the first colon (bugs.md)" }, async () => {
+    for (const bad of [`localhost:${srv.port}@evil.example`, "localhost:abc", `127.0.0.1:${srv.port}@evil.example`, `localhost:${srv.port}:80`]) {
+      const res = await rawRequest(srv.port, { method: "GET", path: "/api/healthz", headers: { Host: bad } });
+      assert.equal(res.status, 403, `Host: ${bad} must be refused with 403, got ${res.status}`);
+    }
   });
 
   // ---------- failure path & remaining route contracts ----------
