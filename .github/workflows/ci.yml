@@ -112,6 +112,8 @@ jobs:
           need(installer, /raw\.githubusercontent\.com\/k1yr5\/jackfield/, 'install.sh: download source');
           need(installer, /node_major.*22/m, 'install.sh: Node 22 gate');
           need(installer, /node_needs_sqlite_flag/, 'install.sh: Node 22.5-22.12 sqlite flag branch');
+          need(installer, /quote_target/, 'install.sh: next-step path quoting helper');
+          need(installer, /github\.com\/k1yr5\/jackfield\/blob\/main\/packaging\/jackfield\.service/, 'install.sh: service unit URL hint');
           need(unitRaw, /--experimental-sqlite/, 'unit: Node 22.5-22.12 sqlite flag note');
           need(installer, /chmod \+x/, 'install.sh: chmod +x');
 
@@ -180,6 +182,22 @@ jobs:
             echo "::error::installer suggested --experimental-sqlite on Node 22.13.0"
             exit 1
           fi
+
+          # Next-step commands stay copy-pasteable when the install path has spaces or shell
+          # metacharacters: such paths are double-quoted and $, `, " and \ are escaped.
+          PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 DEST="$tmp/with space/jackfield.js" \
+            sh scripts/install.sh >"$tmp/space.log"
+          test -x "$tmp/with space/jackfield.js"
+          grep -qF "  \"$tmp/with space/jackfield.js\" --demo" "$tmp/space.log"
+          grep -qF "  \"$tmp/with space/jackfield.js\" --help" "$tmp/space.log"
+          if grep -qF "  $tmp/with space/jackfield.js --demo" "$tmp/space.log"; then
+            echo "::error::installer printed an unquoted path with a space"
+            exit 1
+          fi
+          PATH="$stub_path" FAKE_NODE_VERSION=v22.10.0 DEST="$tmp/odd \$dir/jackfield" \
+            sh scripts/install.sh >"$tmp/odd.log"
+          grep -qF "  node --experimental-sqlite \"$tmp/odd \\\$dir/jackfield\" --demo" "$tmp/odd.log"
+          grep -qF 'https://github.com/k1yr5/jackfield/blob/main/packaging/jackfield.service' "$tmp/odd.log"
 
           # Optional SHA256: the right digest (any case) installs; a wrong digest, bad format
           # and failed or empty downloads are refused without touching an existing install.

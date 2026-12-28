@@ -26,7 +26,8 @@
 # Requires Node.js 22.5 or newer on PATH and curl or wget. Only jackfield.js is downloaded; there
 # is no npm install and no build step. On Node 22.5-22.12, node:sqlite still needs the
 # --experimental-sqlite flag, so the next-steps output below includes it for those versions
-# (Node 22.13 or newer needs no flag).
+# (Node 22.13 or newer needs no flag). In those hints the installed path is shell-quoted when it
+# contains whitespace or characters a shell would expand, so the commands can be copied as-is.
 
 set -eu
 
@@ -40,6 +41,20 @@ say() {
 fail() {
 	printf 'install.sh: %s\n' "$*" >&2
 	exit 1
+}
+
+# Print a path for the copy-paste commands in the next steps. Ordinary paths stay bare; anything
+# with whitespace, quotes, a dollar sign or another shell metacharacter is wrapped in double
+# quotes with backslash, double quote, dollar and backtick escaped.
+quote_target() {
+	case "$1" in
+		'' | *[!A-Za-z0-9._/@:+,=-]*)
+			printf '"%s"' "$(printf '%s' "$1" | sed -e 's/[\\"$`]/\\&/g')"
+			;;
+		*)
+			printf '%s' "$1"
+			;;
+	esac
 }
 
 # ---------- 0. Validate VERSION (one path segment in the download URL) ----------
@@ -162,18 +177,19 @@ mv -f "$tmp" "$target" || fail "cannot write '$target'."
 
 say "Installed jackfield ($VERSION) to $target"
 say ""
+shown_target="$(quote_target "$target")"
 say "Next steps:"
 if [ "$node_needs_sqlite_flag" -eq 1 ]; then
 	say "  Node v$node_version loads node:sqlite only with --experimental-sqlite."
 	say "  Node 22.13 or newer needs no flag; the commands below include it for this Node version."
-	say "  node --experimental-sqlite $target --demo        try the built-in simulated engines"
-	say "  node --experimental-sqlite $target              start on http://127.0.0.1:4340 (use --port, --host, --data or --token as needed)"
-	say "  node --experimental-sqlite $target --help       all options"
+	say "  node --experimental-sqlite $shown_target --demo        try the built-in simulated engines"
+	say "  node --experimental-sqlite $shown_target              start on http://127.0.0.1:4340 (use --port, --host, --data or --token as needed)"
+	say "  node --experimental-sqlite $shown_target --help       all options"
 else
-	say "  $target --demo        try the built-in simulated engines"
-	say "  $target              start on http://127.0.0.1:4340 (use --port, --host, --data or --token as needed)"
-	say "  $target --help        all options"
+	say "  $shown_target --demo        try the built-in simulated engines"
+	say "  $shown_target              start on http://127.0.0.1:4340 (use --port, --host, --data or --token as needed)"
+	say "  $shown_target --help        all options"
 fi
 say ""
 say "Data (SQLite database and artifacts) is stored in ./jackfield-data unless you pass --data <dir>."
-say "To run it as a service, see packaging/jackfield.service in the repository."
+say "To run it as a service, see https://github.com/k1yr5/jackfield/blob/main/packaging/jackfield.service"
