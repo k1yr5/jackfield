@@ -117,6 +117,35 @@ async function waitForHealth(url, timeout = 8000) {
   }
 }
 
+describe("workbench UI regressions", () => {
+  // Accessibility and narrow-screen fixes that were only verified by hand in a browser; pin the
+  // source snippets (and the rebuilt bundle) so a refactor cannot silently drop them again.
+  const appJs = fs.readFileSync(path.join(ROOT, "src", "ui", "app.js"), "utf8");
+  const appCss = fs.readFileSync(path.join(ROOT, "src", "ui", "app.css"), "utf8");
+
+  test("API reference tables keep labelled, focusable scroll wrappers", () => {
+    assert.ok(appJs.includes('wrap.setAttribute("role", "region")'), "table-wrap role=region");
+    assert.ok(appJs.includes('wrap.setAttribute("aria-label", opts.label)'), "table-wrap aria-label");
+    assert.ok(appJs.includes('wrap.setAttribute("tabindex", "0")'), "table-wrap tabindex=0");
+  });
+
+  test("skip link moves focus without writing #main into the route hash", () => {
+    assert.ok(appJs.includes('document.querySelector(".skip-link")'), "skip link listener");
+    assert.ok(appJs.includes('main.focus({ preventScroll: true })'), "skip link focuses #main");
+  });
+
+  test("stacked runs layout shows the selected run above the list", () => {
+    assert.ok(appCss.includes(".runs-layout > .run-detail-panel { order: -1; }"), "run detail order in the single-column layout");
+  });
+
+  test("the built bundle carries the same UI snippets", { skip: skip }, () => {
+    const bundle = fs.readFileSync(BUNDLE_PATH, "utf8");
+    assert.ok(bundle.includes('wrap.setAttribute("aria-label", opts.label)'), "bundle API table wrapper");
+    assert.ok(bundle.includes('main.focus({ preventScroll: true })'), "bundle skip link handler");
+    assert.ok(bundle.includes(".runs-layout > .run-detail-panel { order: -1; }"), "bundle stacked runs rule");
+  });
+});
+
 describe("build script", () => {
   test("node scripts/build.mjs --check exits 0 when jackfield.js exists", { skip: skip }, () => {
     const res = spawnSync(NODE, [path.join(ROOT, "scripts", "build.mjs"), "--check"], {
