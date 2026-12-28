@@ -29,11 +29,11 @@
 //     mentions save, preview, output or combine, e.g. SaveImage, PreviewImage, Image Save,
 //     VHS_VideoCombine). Otherwise generate() fails before POST /prompt.
 //
-// Requests go through the shared engine HTTP helpers (./http.js) when they are available;
-// the local fallback below mirrors that contract (joinUrl, fetchJson, fetchBuffer with
-// per-request timeoutMs) so the adapter also works on its own.
+// Every request goes through the shared engine HTTP helpers (./http.js): redirects are refused,
+// replies are size-capped, and there is no second fetch path that could drift from those rules.
 
 const crypto = require("node:crypto");
+const http = require("./http.js");
 
 const DEFAULT_LIST_TIMEOUT_MS = 4000;
 const DEFAULT_GENERATE_TIMEOUT_MS = 60000;
@@ -42,64 +42,12 @@ const LABEL = "ComfyUI";
 const TOKEN_RE = /\{\{(PROMPT|NEGATIVE|WIDTH|HEIGHT|SEED|STEPS)\}\}/g;
 const OUTPUT_NODE_RE = /(save|preview|output|combine)/i;
 
-let sharedHttp = null;
-try {
-  const mod = require("./http.js");
-  if (mod && typeof mod === "object") sharedHttp = mod;
-} catch {
-  sharedHttp = null;
-}
-
 // ---------------------------------------------------------------------------
-// HTTP helpers (shared ./http.js when present, local fallback otherwise)
-
-function joinUrl(base, pathPart) {
-  const root = String(base == null ? "" : base).trim().replace(/\/+$/, "");
-  if (sharedHttp && typeof sharedHttp.joinUrl === "function") {
-    try {
-      return sharedHttp.joinUrl(root, pathPart);
-    } catch {
-      // fall through to the local join
-    }
-  }
-  return root + "/" + String(pathPart).replace(/^\/+/, "");
-}
-
-function isWrapper(value, key) {
-  if (!value || typeof value !== "object" || Array.isArray(value) || Buffer.isBuffer(value)) return false;
-  if (!(key in value)) return false;
-  return "status" in value || "statusCode" in value || "headers" in value || "ok" in value;
-}
-
-function unwrapJson(value) {
-  if (isWrapper(value, "data")) return value.data;
-  if (isWrapper(value, "json")) return value.json;
-  if (isWrapper(value, "body")) return value.body;
-  return value;
-}
+// errors: reshape http.js failures into short adapter messages (named engine, no HTML dumps)
 
 function normalizeMime(value) {
   if (typeof value !== "string") return "";
   return value.split(";")[0].trim().toLowerCase();
-}
-
-function headerContentType(headers) {
-  if (!headers) return "";
-  if (typeof headers.get === "function") {
-    const got = headers.get("content-type");
-    return typeof got === "string" ? got : "";
-  }
-  const raw = headers["content-type"] !== undefined ? headers["content-type"] : headers["Content-Type"];
-  if (typeof raw === "string") return raw;
-  if (Array.isArray(raw) && typeof raw[0] === "string") return raw[0];
-  return "";
-}
-
-function toBuffer(value) {
-  if (Buffer.isBuffer(value)) return value;
-  if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
-  if (value instanceof ArrayBuffer) return Buffer.from(value);
-  return null;
 }
 
 function timeoutError(timeoutMs) {
@@ -115,24 +63,6 @@ function isTimeoutLike(err) {
       err.code === "ETIMEDOUT" ||
       (typeof err.message === "string" && /timed?\s*out|timeout|did not answer within|abort/i.test(err.message)))
   );
-}
-
-// Shared ./http.js helpers produce their own short messages; reshape timeouts, connection
-// failures and HTTP errors so both paths read the same and HTML error pages are never echoed.
-function normalizeSharedError(err, timeoutMs) {
-  if (!err || typeof err !== "object") return new Error(String(err));
-  const message = typeof err.message === "string" ? err.message : "";
-  if (isTimeoutLike(err)) return timeoutError(timeoutMs);
-  if (err.code === "ECONNREFUSED" || /^Could not reach\b/i.test(message)) return networkError(err);
-  if (typeof err.status === "number") {
-    const match = /HTTP\s+(\d{3})(?::\s*([\s\S]*))?$/i.exec(message);
-    if (match) {
-      const raw = (match[2] || "").trim();
-      const detail = /^<(!doctype|html)/i.test(raw) ? "" : cleanDetail(raw);
-      return new Error(LABEL + " returned HTTP " + err.status + (detail ? ": " + detail : ""));
-    }
-  }
-  return err instanceof Error ? err : new Error(message || "Request failed");
 }
 
 function networkError(err) {
@@ -156,123 +86,49 @@ function cleanDetail(text, max) {
   return cleaned.length > limit ? cleaned.slice(0, limit - 3) + "..." : cleaned;
 }
 
-function extractErrorDetail(payload) {
-  if (!payload) return "";
-  if (typeof payload === "string") return cleanDetail(payload);
-  if (typeof payload !== "object") return "";
-  for (const candidate of [payload.error, payload.message, payload.detail]) {
-    if (typeof candidate === "string" && candidate.trim()) return cleanDetail(candidate);
-    if (candidate && typeof candidate === "object" && typeof candidate.message === "string" && candidate.message.trim()) {
-      return cleanDetail(candidate.message);
+function normalizeError(err, timeoutMs) {
+  if (!err || typeof err !== "object") return new Error(String(err));
+  const message = typeof err.message === "string" ? err.message : "";
+  if (isTimeoutLike(err)) return timeoutError(timeoutMs);
+  if (err.code === "ECONNREFUSED" || /^Could not reach\b/i.test(message)) return networkError(err);
+  if (typeof err.status === "number") {
+    const match = /HTTP\s+(\d{3})(?::\s*([\s\S]*))?$/i.exec(message);
+    if (match) {
+      const raw = (match[2] || "").trim();
+      const detail = /^<(!doctype|html)/i.test(raw) ? "" : cleanDetail(raw);
+      return new Error(LABEL + " returned HTTP " + err.status + (detail ? ": " + detail : ""));
     }
   }
-  return "";
-}
-
-function statusError(status, statusText, payload) {
-  const detail = extractErrorDetail(payload);
-  let message = LABEL + " returned HTTP " + status;
-  if (detail && !/^<(!doctype|html)/i.test(detail)) message += ": " + detail;
-  else if (!detail && typeof statusText === "string" && statusText.trim()) message += " " + cleanDetail(statusText);
-  return new Error(message);
-}
-
-async function localFetch(url, opts) {
-  const timeoutMs = opts.timeoutMs;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      method: opts.method || "GET",
-      headers: opts.headers,
-      body: opts.body,
-      signal: controller.signal,
-    });
-    const buffer = Buffer.from(await res.arrayBuffer());
-    return { res, buffer };
-  } catch (err) {
-    if (controller.signal.aborted) throw timeoutError(timeoutMs);
-    throw networkError(err);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function localFetchJson(url, opts) {
-  const { res, buffer } = await localFetch(url, opts);
-  const text = buffer.toString("utf8").trim();
-  let payload = null;
-  if (text) {
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      if (res.ok) throw new Error(LABEL + " returned an invalid JSON response");
-      payload = null;
-    }
-  }
-  if (!res.ok) throw statusError(res.status, res.statusText, payload);
-  return payload;
+  return err instanceof Error ? err : new Error(message || "Request failed");
 }
 
 async function fetchJson(url, opts) {
-  if (sharedHttp && typeof sharedHttp.fetchJson === "function") {
-    try {
-      const out = await sharedHttp.fetchJson(url, {
-        method: opts.method || "GET",
-        headers: opts.headers,
-        body: opts.body,
-        timeoutMs: opts.timeoutMs,
-        label: LABEL,
-      });
-      return unwrapJson(out);
-    } catch (err) {
-      // A TypeError usually means the helper rejected the call shape; the local path then
-      // produces the adapter's own short error message.
-      if (!(err instanceof TypeError)) throw normalizeSharedError(err, opts.timeoutMs);
-    }
+  try {
+    const out = await http.fetchJson(url, {
+      method: opts.method || "GET",
+      headers: opts.headers,
+      body: opts.body,
+      timeoutMs: opts.timeoutMs,
+      label: LABEL,
+    });
+    return out ? out.json : null;
+  } catch (err) {
+    throw normalizeError(err, opts.timeoutMs);
   }
-  return localFetchJson(url, opts);
-}
-
-async function localFetchBuffer(url, opts) {
-  const { res, buffer } = await localFetch(url, opts);
-  if (!res.ok) {
-    let payload = null;
-    const text = buffer.toString("utf8").trim();
-    if (text) {
-      try {
-        payload = JSON.parse(text);
-      } catch {
-        payload = null;
-      }
-    }
-    throw statusError(res.status, res.statusText, payload);
-  }
-  return { buffer, mime: normalizeMime(headerContentType(res.headers)) };
 }
 
 async function fetchBuffer(url, opts) {
-  if (sharedHttp && typeof sharedHttp.fetchBuffer === "function") {
-    try {
-      const out = await sharedHttp.fetchBuffer(url, {
-        method: opts.method || "GET",
-        headers: opts.headers,
-        timeoutMs: opts.timeoutMs,
-        label: LABEL,
-      });
-      let buffer = toBuffer(out);
-      let mime = "";
-      if (!buffer && out && typeof out === "object") {
-        buffer = toBuffer(out.buffer) || toBuffer(out.data) || toBuffer(out.body);
-        mime = normalizeMime(out.mime || out.contentType || headerContentType(out.headers));
-      }
-      if (buffer) return { buffer, mime };
-      // Unrecognized return shape: fall back to the local fetch below.
-    } catch (err) {
-      if (!(err instanceof TypeError)) throw normalizeSharedError(err, opts.timeoutMs);
-    }
+  try {
+    const out = await http.fetchBuffer(url, {
+      method: opts.method || "GET",
+      headers: opts.headers,
+      timeoutMs: opts.timeoutMs,
+      label: LABEL,
+    });
+    return { buffer: out.buffer, mime: normalizeMime(out.contentType) };
+  } catch (err) {
+    throw normalizeError(err, opts.timeoutMs);
   }
-  return localFetchBuffer(url, opts);
 }
 
 // ---------------------------------------------------------------------------
@@ -427,7 +283,7 @@ function pickImage(outputs) {
 async function listModels(engine) {
   try {
     const base = engineBase(engine);
-    const payload = await fetchJson(joinUrl(base, "/object_info/CheckpointLoaderSimple"), {
+    const payload = await fetchJson(http.joinUrl(base, "/object_info/CheckpointLoaderSimple"), {
       method: "GET",
       headers: { Accept: "application/json" },
       timeoutMs: DEFAULT_LIST_TIMEOUT_MS,
@@ -454,7 +310,7 @@ async function generate(options) {
   const graph = buildWorkflowGraph(o.workflowJson, { prompt, negative, width, height, seed, steps });
   const clientId = "jackfield-" + crypto.randomBytes(8).toString("hex");
 
-  const queued = await fetchJson(joinUrl(base, "/prompt"), {
+  const queued = await fetchJson(http.joinUrl(base, "/prompt"), {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({ prompt: graph, client_id: clientId }),
@@ -466,7 +322,7 @@ async function generate(options) {
     throw new Error(nodeError ? LABEL + " rejected the workflow: " + nodeError : LABEL + " did not return a prompt_id");
   }
 
-  const historyUrl = joinUrl(base, "/history/" + encodeURIComponent(promptId));
+  const historyUrl = http.joinUrl(base, "/history/" + encodeURIComponent(promptId));
   for (;;) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw timeoutError(timeoutMs);
@@ -501,7 +357,7 @@ async function generate(options) {
           subfolder: typeof chosen.subfolder === "string" ? chosen.subfolder : "",
           type: typeof chosen.type === "string" && chosen.type ? chosen.type : "output",
         }).toString();
-        const viewUrl = joinUrl(base, "/view") + "?" + query;
+        const viewUrl = http.joinUrl(base, "/view") + "?" + query;
         const viewTimeout = Math.max(deadline - Date.now(), 1000);
         let fetched;
         try {

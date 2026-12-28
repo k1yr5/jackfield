@@ -10,55 +10,32 @@
 //       -> { image: Buffer, mime: "image/png", width, height, seed }
 //       The upstream `info` field is never passed through.
 //
-// Requests go through the shared engine HTTP helpers (./http.js) when they are available;
-// the local fallback below mirrors that contract (joinUrl, fetchJson with per-request
-// timeoutMs) so the adapter also works on its own.
+// Every request goes through the shared engine HTTP helpers (./http.js): redirects are refused,
+// replies are size-capped, and there is no second fetch path that could drift from those rules.
+
+const http = require("./http.js");
 
 const DEFAULT_LIST_TIMEOUT_MS = 4000;
 const DEFAULT_GENERATE_TIMEOUT_MS = 60000;
 const LABEL = "AUTOMATIC1111";
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
-let sharedHttp = null;
-try {
-  const mod = require("./http.js");
-  if (mod && typeof mod === "object") sharedHttp = mod;
-} catch {
-  sharedHttp = null;
-}
-
 // ---------------------------------------------------------------------------
-// HTTP helpers (shared ./http.js when present, local fallback otherwise)
-
-function joinUrl(base, pathPart) {
-  const root = String(base == null ? "" : base).trim().replace(/\/+$/, "");
-  if (sharedHttp && typeof sharedHttp.joinUrl === "function") {
-    try {
-      return sharedHttp.joinUrl(root, pathPart);
-    } catch {
-      // fall through to the local join
-    }
-  }
-  return root + "/" + String(pathPart).replace(/^\/+/, "");
-}
-
-function isWrapper(value, key) {
-  if (!value || typeof value !== "object" || Array.isArray(value) || Buffer.isBuffer(value)) return false;
-  if (!(key in value)) return false;
-  return "status" in value || "statusCode" in value || "headers" in value || "ok" in value;
-}
-
-function unwrapJson(value) {
-  if (isWrapper(value, "data")) return value.data;
-  if (isWrapper(value, "json")) return value.json;
-  if (isWrapper(value, "body")) return value.body;
-  return value;
-}
+// errors: reshape http.js failures into short adapter messages (named engine, no HTML dumps)
 
 function timeoutError(timeoutMs) {
   const err = new Error(LABEL + " timed out after " + timeoutMs + " ms");
   err.code = "ETIMEDOUT";
   return err;
+}
+
+function isTimeoutLike(err) {
+  return !!(
+    err &&
+    (err.code === "ETIMEOUT" ||
+      err.code === "ETIMEDOUT" ||
+      (typeof err.message === "string" && /timed?\s*out|timeout|did not answer within|abort/i.test(err.message)))
+  );
 }
 
 function networkError(err) {
@@ -81,76 +58,7 @@ function cleanDetail(text) {
   return cleaned.length > 180 ? cleaned.slice(0, 177) + "..." : cleaned;
 }
 
-function extractErrorDetail(payload) {
-  if (!payload) return "";
-  if (typeof payload === "string") return cleanDetail(payload);
-  if (typeof payload !== "object") return "";
-  for (const candidate of [payload.error, payload.message, payload.detail]) {
-    if (typeof candidate === "string" && candidate.trim()) return cleanDetail(candidate);
-    if (candidate && typeof candidate === "object" && typeof candidate.message === "string" && candidate.message.trim()) {
-      return cleanDetail(candidate.message);
-    }
-  }
-  return "";
-}
-
-function statusError(status, statusText, payload) {
-  const detail = extractErrorDetail(payload);
-  let message = LABEL + " returned HTTP " + status;
-  if (detail && !/^<(!doctype|html)/i.test(detail)) message += ": " + detail;
-  else if (!detail && typeof statusText === "string" && statusText.trim()) message += " " + cleanDetail(statusText);
-  return new Error(message);
-}
-
-async function localFetch(url, opts) {
-  const timeoutMs = opts.timeoutMs;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      method: opts.method || "GET",
-      headers: opts.headers,
-      body: opts.body,
-      signal: controller.signal,
-    });
-    const buffer = Buffer.from(await res.arrayBuffer());
-    return { res, buffer };
-  } catch (err) {
-    if (controller.signal.aborted) throw timeoutError(timeoutMs);
-    throw networkError(err);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function localFetchJson(url, opts) {
-  const { res, buffer } = await localFetch(url, opts);
-  const text = buffer.toString("utf8").trim();
-  let payload = null;
-  if (text) {
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      if (res.ok) throw new Error(LABEL + " returned an invalid JSON response");
-      payload = null;
-    }
-  }
-  if (!res.ok) throw statusError(res.status, res.statusText, payload);
-  return payload;
-}
-
-function isTimeoutLike(err) {
-  return !!(
-    err &&
-    (err.code === "ETIMEOUT" ||
-      err.code === "ETIMEDOUT" ||
-      (typeof err.message === "string" && /timed?\s*out|timeout|did not answer within|abort/i.test(err.message)))
-  );
-}
-
-// Shared ./http.js helpers produce their own short messages; reshape timeouts, connection
-// failures and HTTP errors so both paths read the same and HTML error pages are never echoed.
-function normalizeSharedError(err, timeoutMs) {
+function normalizeError(err, timeoutMs) {
   if (!err || typeof err !== "object") return new Error(String(err));
   const message = typeof err.message === "string" ? err.message : "";
   if (isTimeoutLike(err)) return timeoutError(timeoutMs);
@@ -167,23 +75,18 @@ function normalizeSharedError(err, timeoutMs) {
 }
 
 async function fetchJson(url, opts) {
-  if (sharedHttp && typeof sharedHttp.fetchJson === "function") {
-    try {
-      const out = await sharedHttp.fetchJson(url, {
-        method: opts.method || "GET",
-        headers: opts.headers,
-        body: opts.body,
-        timeoutMs: opts.timeoutMs,
-        label: LABEL,
-      });
-      return unwrapJson(out);
-    } catch (err) {
-      // A TypeError usually means the helper rejected the call shape; the local path then
-      // produces the adapter's own short error message.
-      if (!(err instanceof TypeError)) throw normalizeSharedError(err, opts.timeoutMs);
-    }
+  try {
+    const out = await http.fetchJson(url, {
+      method: opts.method || "GET",
+      headers: opts.headers,
+      body: opts.body,
+      timeoutMs: opts.timeoutMs,
+      label: LABEL,
+    });
+    return out ? out.json : null;
+  } catch (err) {
+    throw normalizeError(err, opts.timeoutMs);
   }
-  return localFetchJson(url, opts);
 }
 
 // ---------------------------------------------------------------------------
@@ -252,7 +155,7 @@ function decodeBase64Image(value) {
 
 async function listModels(engine) {
   const base = engineBase(engine);
-  const payload = await fetchJson(joinUrl(base, "/sdapi/v1/sd-models"), {
+  const payload = await fetchJson(http.joinUrl(base, "/sdapi/v1/sd-models"), {
     method: "GET",
     headers: { Accept: "application/json" },
     timeoutMs: DEFAULT_LIST_TIMEOUT_MS,
@@ -284,7 +187,7 @@ async function generate(options) {
     seed,
   };
 
-  const payload = await fetchJson(joinUrl(base, "/sdapi/v1/txt2img"), {
+  const payload = await fetchJson(http.joinUrl(base, "/sdapi/v1/txt2img"), {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify(body),

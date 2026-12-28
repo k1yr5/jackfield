@@ -320,6 +320,24 @@ describe("a1111.generate", () => {
     assert.ok(elapsed < 600, "timed out promptly, took " + elapsed + " ms");
   });
 
+  test("refuses redirects from txt2img instead of re-posting to the target", async (t) => {
+    let targetHits = 0;
+    const { engine } = await startMock(t, (req, res) => {
+      if (req.parsedUrl.pathname === "/sdapi/v1/txt2img") {
+        res.writeHead(307, { Location: "/elsewhere" });
+        res.end();
+        return;
+      }
+      targetHits++;
+      sendJson(res, 200, { images: [PNG.toString("base64")] });
+    });
+    await assert.rejects(
+      a1111.generate({ engine, prompt: "p", timeoutMs: 2000 }),
+      /Could not reach AUTOMATIC1111/
+    );
+    assert.equal(targetHits, 0, "redirect target was never contacted");
+  });
+
   test("reports connection failures concisely", async () => {
     const url = await closedPortUrl();
     await assert.rejects(a1111.generate({ engine: { url }, prompt: "p" }), /Could not reach AUTOMATIC1111/);
@@ -908,6 +926,55 @@ describe("comfyui.generate", () => {
       /ComfyUI timed out after 60 ms/
     );
     assert.ok(Date.now() - started < 1000, "timed out promptly");
+  });
+
+  test("refuses redirects from /prompt and /view instead of following them", async (t) => {
+    let targetHits = 0;
+    const { engine } = await startMock(t, (req, res) => {
+      const url = req.parsedUrl;
+      if (url.pathname === "/prompt") {
+        res.writeHead(307, { Location: "/elsewhere" });
+        res.end();
+        return;
+      }
+      targetHits++;
+      sendJson(res, 200, { prompt_id: "p-redirect" });
+    });
+    await assert.rejects(
+      comfy.generate({ engine, prompt: "p", workflowJson: COMFY_TEMPLATE, timeoutMs: 2000 }),
+      /Could not reach ComfyUI/
+    );
+    assert.equal(targetHits, 0, "/prompt redirect target was never contacted");
+
+    let viewTargetHits = 0;
+    const viewMock = await startMock(t, (req, res) => {
+      const url = req.parsedUrl;
+      if (url.pathname === "/prompt") {
+        sendJson(res, 200, { prompt_id: "p-redirect-view" });
+        return;
+      }
+      if (url.pathname === "/history/p-redirect-view") {
+        sendJson(res, 200, {
+          "p-redirect-view": {
+            outputs: { "9": { images: [{ filename: "a.png", subfolder: "", type: "output" }] } },
+            status: { completed: true, status_str: "success" },
+          },
+        });
+        return;
+      }
+      if (url.pathname === "/view") {
+        res.writeHead(302, { Location: "/elsewhere" });
+        res.end();
+        return;
+      }
+      viewTargetHits++;
+      sendBytes(res, 200, PNG, { "Content-Type": "image/png" });
+    });
+    await assert.rejects(
+      comfy.generate({ engine: viewMock.engine, prompt: "p", workflowJson: COMFY_TEMPLATE, timeoutMs: 2000 }),
+      /Could not reach ComfyUI/
+    );
+    assert.equal(viewTargetHits, 0, "/view redirect target was never contacted");
   });
 
   test("reports unreachable engines concisely", async () => {
