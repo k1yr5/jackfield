@@ -344,21 +344,30 @@ test("ollama honours engine.config.timeoutMs and explicit timeoutMs wins", async
   );
 });
 
-test("ollama never echoes credentials embedded in engine.url", async () => {
+test("ollama rejects an engine.url carrying a username or password up front and never echoes it", async () => {
   await withServer(
     () => {
       throw new Error("the server must not be reached when the URL embeds credentials");
     },
     async (origin, requests) => {
-      const engine = { url: origin.replace("http://", "http://k1yr5:s3cr3t-pass@"), config: {} };
-      const calls = [() => ollama.listModels(engine), () => ollama.chat({ engine, model: "m", prompt: "hi" })];
-      for (const call of calls) {
-        await assert.rejects(call(), (err) => {
-          assert.ok(err instanceof Error);
-          assert.equal(/s3cr3t-pass|k1yr5/.test(err.message), false, "error message must not echo URL credentials");
-          assert.match(err.message, /^Could not reach the Ollama at http:\/\/127\.0\.0\.1:\d+\/api\/\w+\. Is it running\?$/);
-          return true;
-        });
+      const expected = "The Ollama engine URL must not include a username or password; use the plain server address.";
+      const hostile = [
+        origin.replace("http://", "http://k1yr5:s3cr3t-pass@"),
+        origin.replace("http://", "http://k1yr5:s3cr3t-pass@") + "/llama/",
+        origin.replace("http://", "http://k1yr5@") + "/api/tags",
+        origin.replace("http://", "http://:s3cr3t-pass@") + "/?x=1#top",
+      ];
+      for (const url of hostile) {
+        const engine = { url, config: {} };
+        const calls = [() => ollama.listModels(engine), () => ollama.chat({ engine, model: "m", prompt: "hi" })];
+        for (const call of calls) {
+          await assert.rejects(call(), (err) => {
+            assert.ok(err instanceof Error);
+            assert.equal(/s3cr3t-pass|k1yr5/.test(err.message), false, "error message must not echo URL credentials");
+            assert.equal(err.message, expected);
+            return true;
+          });
+        }
       }
       assert.equal(requests.length, 0, "a URL with embedded credentials must never be sent");
     }
@@ -737,23 +746,71 @@ test("openai honours engine.config.timeoutMs and explicit timeoutMs wins", async
   );
 });
 
-test("openai never echoes credentials embedded in engine.url", async () => {
+test("openai rejects an engine.url carrying a username or password up front and never echoes it", async () => {
   await withServer(
     () => {
       throw new Error("the server must not be reached when the URL embeds credentials");
     },
     async (origin, requests) => {
-      const engine = { url: origin.replace("http://", "http://k1yr5:s3cr3t-pass@"), config: {} };
-      const calls = [() => openai.listModels(engine), () => openai.chat({ engine, model: "m", prompt: "hi" })];
-      for (const call of calls) {
-        await assert.rejects(call(), (err) => {
-          assert.ok(err instanceof Error);
-          assert.equal(/s3cr3t-pass|k1yr5/.test(err.message), false, "error message must not echo URL credentials");
-          assert.match(err.message, /^Could not reach the OpenAI-compatible engine at http:\/\/127\.0\.0\.1:\d+\/v1\/[\w/]+\. Is it running\?$/);
-          return true;
-        });
+      const expected = "The OpenAI-compatible engine URL must not include a username or password; use the plain server address.";
+      const hostile = [
+        origin.replace("http://", "http://k1yr5:s3cr3t-pass@"),
+        origin.replace("http://", "http://k1yr5:s3cr3t-pass@") + "/v1",
+        origin.replace("http://", "http://k1yr5:s3cr3t-pass@") + "/llama/v1/",
+        origin.replace("http://", "http://k1yr5@") + "/v1/chat/completions",
+        origin.replace("http://", "http://:s3cr3t-pass@") + "/?x=1#top",
+      ];
+      for (const url of hostile) {
+        const engine = { url, config: {} };
+        const calls = [() => openai.listModels(engine), () => openai.chat({ engine, model: "m", prompt: "hi" })];
+        for (const call of calls) {
+          await assert.rejects(call(), (err) => {
+            assert.ok(err instanceof Error);
+            assert.equal(/s3cr3t-pass|k1yr5/.test(err.message), false, "error message must not echo URL credentials");
+            assert.equal(err.message, expected);
+            return true;
+          });
+        }
       }
       assert.equal(requests.length, 0, "a URL with embedded credentials must never be sent");
+    }
+  );
+});
+
+test("credential-looking text in a query string or path is not mistaken for URL credentials", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/llama/api/tags") return sendJson(res, 200, { models: [{ name: "m1" }] });
+      if (record.url === "/llama/api/chat") return sendJson(res, 200, { message: { content: "ok" } });
+      if (record.url === "/llama/v1/models" || record.url === "/llama/@team/v1/models") return sendJson(res, 200, { data: [{ id: "m1" }] });
+      if (record.url === "/llama/v1/chat/completions" || record.url === "/llama/@team/v1/chat/completions") {
+        return sendJson(res, 200, { choices: [{ message: { content: "ok" } }] });
+      }
+      return sendJson(res, 404, { error: "wrong path" });
+    },
+    async (origin, requests) => {
+      const query = { url: `${origin}/llama?token=k1yr5:s3cr3t@x`, config: {} };
+      assert.deepEqual(await ollama.listModels(query), { models: [{ id: "m1", name: "m1" }] });
+      assert.deepEqual(await ollama.chat({ engine: query, model: "m1", prompt: "hi" }), { text: "ok", model: "m1" });
+      assert.deepEqual(await openai.listModels(query), { models: [{ id: "m1" }] });
+      assert.deepEqual(await openai.chat({ engine: query, model: "m1", prompt: "hi" }), { text: "ok", model: "m1" });
+
+      const atPath = { url: `${origin}/llama/@team`, config: {} };
+      assert.deepEqual(await openai.listModels(atPath), { models: [{ id: "m1" }] });
+      assert.deepEqual(await openai.chat({ engine: atPath, model: "m1", prompt: "hi" }), { text: "ok", model: "m1" });
+
+      assert.deepEqual(
+        requests.map((r) => `${r.method} ${r.url}`),
+        [
+          "GET /llama/api/tags",
+          "POST /llama/api/chat",
+          "GET /llama/v1/models",
+          "POST /llama/v1/chat/completions",
+          "GET /llama/@team/v1/models",
+          "POST /llama/@team/v1/chat/completions",
+        ]
+      );
+      for (const record of requests) assertNoAuthHeaders(record);
     }
   );
 });

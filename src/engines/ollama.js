@@ -44,10 +44,18 @@ function apiBase(engine) {
   }
   if (!base) throw new Error("The Ollama engine has no URL configured.");
   if (!/^https?:\/\//i.test(base)) throw new Error("The Ollama engine URL must start with http:// or https://.");
+  let parsed;
   try {
-    if (!new URL(base).hostname) throw new Error("no host");
+    parsed = new URL(base);
+    if (!parsed.hostname) throw new Error("no host");
   } catch {
     throw new Error("The Ollama engine URL is not a valid address.");
+  }
+  // Credentials in the URL are never sent (fetch refuses such URLs) and are never echoed in
+  // errors, so reject them up front with an actionable message instead of a generic
+  // "Could not reach ..." failure. Mirrors the audio adapter.
+  if (parsed.username || parsed.password) {
+    throw new Error("The Ollama engine URL must not include a username or password; use the plain server address.");
   }
   return base;
 }
