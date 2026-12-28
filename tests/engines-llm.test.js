@@ -961,11 +961,11 @@ test("ollama refuses redirects and never contacts the redirect target", async ()
   );
 });
 
-test("openai tolerates engine.url that already includes an endpoint suffix or uppercase /V1", async () => {
+test("openai tolerates pasted /v1 endpoints and keeps prefixes that look like endpoint names", async () => {
   await withServer(
     (req, res, record) => {
-      if (record.url === "/v1/models" || record.url === "/llama/v1/models") return sendJson(res, 200, { data: [{ id: "m1" }] });
-      if (record.url === "/v1/chat/completions" || record.url === "/llama/v1/chat/completions") {
+      if (record.url.endsWith("/models")) return sendJson(res, 200, { data: [{ id: "m1" }] });
+      if (record.url.endsWith("/chat/completions")) {
         return sendJson(res, 200, { choices: [{ message: { content: "ok" } }] });
       }
       return sendJson(res, 404, { error: "wrong path" });
@@ -977,10 +977,14 @@ test("openai tolerates engine.url that already includes an endpoint suffix or up
         [`${origin}/v1/models`, "/v1/models", "/v1/chat/completions"],
         [`${origin}/v1/models/`, "/v1/models", "/v1/chat/completions"],
         [`${origin}/llama/v1/chat/completions`, "/llama/v1/models", "/llama/v1/chat/completions"],
-        [`${origin}/llama/chat/completions?copied=1`, "/llama/v1/models", "/llama/v1/chat/completions"],
-        [`${origin}/llama/models#list`, "/llama/v1/models", "/llama/v1/chat/completions"],
+        [`${origin}/llama/V1/models?copied=1`, "/llama/v1/models", "/llama/v1/chat/completions"],
         [`${origin}/V1`, "/v1/models", "/v1/chat/completions"],
         [`${origin}/llama/V1/`, "/llama/v1/models", "/llama/v1/chat/completions"],
+        // Prefixes that merely share an endpoint's name are real base paths, not pasted endpoints.
+        [`${origin}/models`, "/models/v1/models", "/models/v1/chat/completions"],
+        [`${origin}/chat/completions`, "/chat/completions/v1/models", "/chat/completions/v1/chat/completions"],
+        [`${origin}/llama/models?x=1#y`, "/llama/models/v1/models", "/llama/models/v1/chat/completions"],
+        [`${origin}/llama/chat/completions`, "/llama/chat/completions/v1/models", "/llama/chat/completions/v1/chat/completions"],
       ];
       for (const [url, modelsPath, chatPath] of cases) {
         const engine = { url, config: {} };
@@ -991,6 +995,11 @@ test("openai tolerates engine.url that already includes an endpoint suffix or up
       }
       assert.equal(requests.length, cases.length * 2);
       await assert.rejects(openai.listModels({ url: "/models", config: {} }), /no URL configured/);
+      await assert.rejects(openai.listModels({ url: "/v1/models", config: {} }), /must start with http/);
+      // A host named "v1" is an authority, never a trailing /v1 path segment.
+      assert.equal(openai.apiBase({ url: "http://v1" }), "http://v1/v1");
+      assert.equal(openai.apiBase({ url: "http://v1/v1/models" }), "http://v1/v1");
+      assert.equal(openai.apiBase({ url: "http://v1/models" }), "http://v1/models/v1");
     }
   );
 });
@@ -1591,6 +1600,10 @@ test("ollama tolerates an OpenAI-compatible /v1 suffix on engine.url and keeps o
       assert.equal(ollama.apiBase({ url: `${origin}/v1` }), origin);
       assert.equal(ollama.apiBase({ url: `${origin}/llama/V1/` }), `${origin}/llama`);
       assert.equal(ollama.apiBase({ url: `${origin}/v1/chat/completions` }), origin);
+      // A host named "v1" is an authority, never a trailing /v1 path segment.
+      assert.equal(ollama.apiBase({ url: "http://v1" }), "http://v1");
+      assert.equal(ollama.apiBase({ url: "http://v1/v1" }), "http://v1");
+      assert.equal(ollama.apiBase({ url: "http://v1/api/chat" }), "http://v1");
       await assert.rejects(ollama.listModels({ url: "/v1", config: {} }), /no URL configured/);
       await assert.rejects(ollama.listModels({ url: "/v1/chat/completions", config: {} }), /no URL configured/);
       for (const record of requests) assertNoAuthHeaders(record);

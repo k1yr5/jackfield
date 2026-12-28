@@ -3821,17 +3821,24 @@ function timeoutFor(value, fallback, engine) {
 // for the OpenAI-compatible address Ollama documents for other clients: a trailing /v1 (or
 // /v1/chat/completions, /v1/models) on an Ollama engine URL is dropped too, so a URL like
 // http://host:11434/v1 still reaches the native /api endpoints instead of /v1/api/tags.
+// Suffixes are stripped from the path only, never from the host name: a host called "v1"
+// (http://v1) is a valid address, not a trailing /v1 segment.
 function apiBase(engine) {
   let base = String((engine && engine.url) || "")
     .trim()
     .replace(/[?#][\s\S]*$/, "")
     .replace(/\/+$/, "");
   if (!base) throw new Error("The Ollama engine has no URL configured.");
+  // Split off scheme://authority so suffix stripping only ever touches the path.
+  const m = /^(https?:\/\/[^/]*)(\/[\s\S]*)?$/i.exec(base);
+  const authority = m ? m[1] : "";
+  let path = m ? m[2] || "" : base;
   for (;;) {
-    const before = base;
-    base = base.replace(/\/(?:api\/(?:tags|chat)|v1(?:\/(?:chat\/completions|models))?)$/i, "").replace(/\/+$/, "");
-    if (base === before) break;
+    const before = path;
+    path = path.replace(/\/(?:api\/(?:tags|chat)|v1(?:\/(?:chat\/completions|models))?)$/i, "").replace(/\/+$/, "");
+    if (path === before) break;
   }
+  base = authority + path;
   if (!base) throw new Error("The Ollama engine has no URL configured.");
   if (!/^https?:\/\//i.test(base)) throw new Error("The Ollama engine URL must start with http:// or https://.");
   let parsed;
@@ -4028,22 +4035,32 @@ function timeoutFor(value, fallback, engine) {
 // or already end in /v1. Path prefixes are preserved; /v1 is appended only when missing.
 // People also paste the endpoint a server prints in its UI ("Use this URL:
 // http://localhost:1234/v1/chat/completions"), so a trailing /chat/completions or /models
-// suffix is dropped instead of being joined onto the base a second time. A trailing /v1 in
-// any letter case is normalized to lowercase. A query string or fragment (for example from a
-// URL copied out of a browser tab) is dropped: endpoints are joined onto the path, so keeping
-// it would corrupt every request.
+// suffix is dropped only when it directly follows /v1 - the canonical endpoint form. Real
+// proxy prefixes that merely share those names (http://host/models, http://host/llama/chat/completions)
+// are kept as base paths. A trailing /v1 in any letter case is normalized to lowercase. A
+// query string or fragment (for example from a URL copied out of a browser tab) is dropped:
+// endpoints are joined onto the path, so keeping it would corrupt every request. Suffix work
+// happens on the path only, never on the host, so a host called "v1" stays intact.
 function apiBase(engine) {
   let base = String((engine && engine.url) || "")
     .trim()
     .replace(/[?#][\s\S]*$/, "")
     .replace(/\/+$/, "");
   if (!base) throw new Error("The OpenAI-compatible engine has no URL configured.");
-  base = base
-    .replace(/\/(?:chat\/completions|models)$/i, "")
-    .replace(/\/+$/, "");
-  if (!base) throw new Error("The OpenAI-compatible engine has no URL configured.");
-  if (/\/v1$/i.test(base)) base = base.replace(/\/v1$/i, "/v1");
-  else base = base + "/v1";
+  const m = /^(https?:\/\/[^/]*)(\/[\s\S]*)?$/i.exec(base);
+  const authority = m ? m[1] : "";
+  let path = m ? m[2] || "" : base;
+  if (authority) {
+    path = path.replace(/\/v1\/(?:chat\/completions|models)$/i, "/v1");
+  } else {
+    // A relative leftover such as "/models" or "/chat/completions" is not an address.
+    path = path.replace(/\/(?:chat\/completions|models)$/i, "");
+  }
+  path = path.replace(/\/+$/, "");
+  if (!authority && !path) throw new Error("The OpenAI-compatible engine has no URL configured.");
+  if (/\/v1$/i.test(path)) path = path.replace(/\/v1$/i, "/v1");
+  else path = path + "/v1";
+  base = authority + path;
   if (!/^https?:\/\//i.test(base)) {
     throw new Error("The OpenAI-compatible engine URL must start with http:// or https://.");
   }

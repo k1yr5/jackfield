@@ -41,17 +41,24 @@ function timeoutFor(value, fallback, engine) {
 // for the OpenAI-compatible address Ollama documents for other clients: a trailing /v1 (or
 // /v1/chat/completions, /v1/models) on an Ollama engine URL is dropped too, so a URL like
 // http://host:11434/v1 still reaches the native /api endpoints instead of /v1/api/tags.
+// Suffixes are stripped from the path only, never from the host name: a host called "v1"
+// (http://v1) is a valid address, not a trailing /v1 segment.
 function apiBase(engine) {
   let base = String((engine && engine.url) || "")
     .trim()
     .replace(/[?#][\s\S]*$/, "")
     .replace(/\/+$/, "");
   if (!base) throw new Error("The Ollama engine has no URL configured.");
+  // Split off scheme://authority so suffix stripping only ever touches the path.
+  const m = /^(https?:\/\/[^/]*)(\/[\s\S]*)?$/i.exec(base);
+  const authority = m ? m[1] : "";
+  let path = m ? m[2] || "" : base;
   for (;;) {
-    const before = base;
-    base = base.replace(/\/(?:api\/(?:tags|chat)|v1(?:\/(?:chat\/completions|models))?)$/i, "").replace(/\/+$/, "");
-    if (base === before) break;
+    const before = path;
+    path = path.replace(/\/(?:api\/(?:tags|chat)|v1(?:\/(?:chat\/completions|models))?)$/i, "").replace(/\/+$/, "");
+    if (path === before) break;
   }
+  base = authority + path;
   if (!base) throw new Error("The Ollama engine has no URL configured.");
   if (!/^https?:\/\//i.test(base)) throw new Error("The Ollama engine URL must start with http:// or https://.");
   let parsed;
