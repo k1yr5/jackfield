@@ -2874,6 +2874,51 @@ describe("jackfield server (live mode with a local Ollama stub)", { skip }, () =
     assert.equal(cleared.json.engine.config.think, undefined, "clearing config.think should restore the default request body");
   });
 
+  test("an Ollama engine registered with a pasted endpoint suffix still lists models and answers runs", { timeout: 20000 }, async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const added = await post(srv.base, "/api/engines", { kind: "ollama", name: "Stub Ollama (pasted URL)", url: `${stubUrl}/api/generate` });
+    assert.equal(added.status, 201, added.text.slice(0, 300));
+    const engine = added.json.engine;
+    assert.equal(engine.kind, "ollama");
+    assert.equal(added.json.status.online, true, `a pasted /api/generate suffix should not break model listing: ${added.text.slice(0, 300)}`);
+    assert.ok(added.json.status.models.some((m) => m.id === STUB_MODEL), "models should still come from /api/tags");
+
+    const refreshed = await post(srv.base, `/api/engines/${engine.id}/refresh`, {});
+    assert.equal(refreshed.status, 200, refreshed.text.slice(0, 300));
+    assert.equal(refreshed.json.status.online, true);
+    assert.ok(refreshed.json.status.models.some((m) => m.id === STUB_MODEL));
+
+    // The OpenAI-compatible address Ollama documents is accepted for the same engine too.
+    const pastedChat = await patch(srv.base, `/api/engines/${engine.id}`, { url: `${stubUrl}/v1/chat/completions/` });
+    assert.equal(pastedChat.status, 200, pastedChat.text.slice(0, 300));
+    assert.equal(pastedChat.json.status.online, true, `a pasted /v1/chat/completions suffix should still reach /api/tags: ${pastedChat.text.slice(0, 300)}`);
+    await patch(srv.base, `/api/engines/${engine.id}`, { url: `${stubUrl}/api/generate` });
+
+    const created = await post(srv.base, "/api/pipelines", {
+      name: "Live pasted-URL question",
+      inputs: [{ key: "question", label: "Question", type: "text", required: true }],
+      steps: [
+        { id: "answer", type: "llm", engine: "ollama", prompt: "Say hi: {{inputs.question}}", temperature: 0.3, maxTokens: 32 },
+        { id: "result", type: "output", value: "{{prev.text}}" },
+      ],
+    });
+    assert.equal(created.status, 201, created.text.slice(0, 300));
+
+    chatRequests.length = 0;
+    const started = await post(srv.base, "/api/runs", { pipelineId: created.json.pipeline.id, inputs: { question: "Suffix check" } });
+    assert.equal(started.status, 202, started.text.slice(0, 300));
+    const run = await pollRun(srv.base, started.json.run.id, { timeout: 10000 });
+    assert.equal(run.status, "succeeded", `run through a pasted-URL engine failed: ${run.error}`);
+    assert.equal(run.error, null);
+    assert.equal(run.steps[0].engine, "ollama");
+    assert.equal(run.steps[0].model, STUB_MODEL);
+    assert.equal(run.output.kind, "text");
+    assert.equal(run.output.text, stubReply, "output should come from the stub, never from the demo voice");
+    assert.equal(chatRequests.length, 1, "the stub should have received exactly one chat request");
+    assert.equal(chatRequests[0].model, STUB_MODEL);
+    assert.equal(chatRequests[0].messages[chatRequests[0].messages.length - 1].content, "Say hi: Suffix check");
+  });
+
   test("an engine whose server goes away reports offline on refresh and fails runs cleanly", async (t) => {
     if (skipWithoutRunner(t, srv)) return;
     const engines = (await get(srv.base, "/api/engines")).json.engines;
