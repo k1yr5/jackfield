@@ -932,14 +932,22 @@ function createRunner(options = {}) {
     let step = state.run.steps[index];
     step.engine = label;
 
-    let model = await resolveModel({ step: def, engine, capability, adapter, demoOn, presetModel: selection.model || "" });
-    if (state.cancelled) return { cancelled: true };
-    if (!model) {
-      throw new Error(`No model is available for engine "${engine.name || label}". Set a default model or choose one in the step.`);
+    // Image engines are workflow-driven: ComfyUI graphs without a CheckpointLoaderSimple node and
+    // A1111 installs that list no checkpoints still generate, and generate() takes no model. So an
+    // image step with no step.model, no config.defaultModel and no listed models runs with an empty
+    // model instead of failing before the engine is called; the engine's own error (if any) is
+    // surfaced by generate(). LLM / STT / TTS steps still require a resolved model.
+    let model;
+    try {
+      model = await resolveModel({ step: def, engine, capability, adapter, demoOn, presetModel: selection.model || "" });
+    } catch (err) {
+      if (capability !== "image") throw err;
+      model = "";
     }
+    if (state.cancelled) return { cancelled: true };
     step = state.run.steps[index];
     step.engine = label;
-    step.model = model;
+    step.model = model || null;
 
     if (capability === "llm") {
       const result = await adapter.chat({

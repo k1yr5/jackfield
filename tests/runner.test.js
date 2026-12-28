@@ -2735,3 +2735,48 @@ test("engine.config.timeoutMs junk is ignored and huge values clamp to the 32-bi
   assert.equal(third.status, "succeeded", third.error || "");
   assert.equal(huge.calls[0].timeoutMs, 2147483647);
 });
+
+test("image steps run without a resolved model when the image engine lists none; llm steps still require one", async () => {
+  // Workflow-driven image engines (ComfyUI graphs without CheckpointLoaderSimple, A1111 installs
+  // whose sd-models list is empty) generate fine without any model id, and generate() takes no
+  // model. A missing model must not block the image step before the engine is called.
+  const image = makeAdapter({
+    generate: (args) => ({ image: Buffer.from("<svg/>"), mime: "image/svg+xml", width: args.width, height: args.height, seed: args.seed }),
+  });
+  const llm = makeAdapter({ chat: () => ({ text: "never", model: "never" }) });
+  const store = createFakeStore({
+    engines: [
+      engine("eng_comfy", "comfyui", { config: {} }),
+      engine("eng_llm", "ollama", { config: {} }),
+    ],
+    pipelines: [
+      pipeline("pip_img_nomodel", [
+        { id: "poster", type: "image", title: "Draw", prompt: "a quiet bench" },
+        { id: "out", type: "output", title: "Out", value: "{{steps.poster.artifact}}" },
+      ]),
+      pipeline("pip_llm_nomodel", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi" }]),
+    ],
+  });
+  const registry = createFakeRegistry({ adapters: { comfyui: image, ollama: llm }, models: {} });
+  const artifacts = createFakeArtifacts();
+  const runner = createRunner({ store, artifacts, registry, demo: false, emit: () => {} });
+
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_img_nomodel", inputs: {} }).id);
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.equal(image.calls.length, 1);
+  assert.equal(image.calls[0].model, "");
+  assert.equal(image.calls[0].prompt, "a quiet bench");
+  assert.equal(run.steps[0].engine, "comfyui");
+  assert.equal(run.steps[0].model, null, "no model is invented for the image step");
+  assert.equal(run.steps[0].status, "done");
+  assert.equal(artifacts.saves.length, 1);
+  assert.equal(artifacts.saves[0].width, 768);
+  assert.equal(artifacts.saves[0].height, 512);
+  assert.equal(run.output.kind, "image");
+  assert.equal(run.output.artifactId, artifacts.saves[0].id);
+
+  const text = await waitFor(store, runner.startRun({ pipelineId: "pip_llm_nomodel", inputs: {} }).id);
+  assert.equal(text.status, "failed");
+  assert.match(text.error, /^No model is available for engine "ollama engine"/);
+  assert.equal(llm.calls.length, 0, "llm steps still refuse to run without a model");
+});
