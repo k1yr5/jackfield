@@ -55,3 +55,4 @@ Demo-mode image and audio artifacts are produced locally by the built-in demo en
 | `docs/assets/illustrations/thermos.png` | 1200 \u00d7 900 | Teal vacuum flask with a cream cup lid, a mustard body band and an ink base, beside one closed signal-orange rolled cable coil |
 | `docs/assets/illustrations/scale.png` | 1200 \u00d7 900 | Cream kitchen scale with a blank cream round dial and one ink pointer, a mustard weighing bowl and an ink base, beside one closed muted-blue rolled cable coil |
 | `docs/assets/illustrations/binoculars.png` | 1200 \u00d7 900 | Teal field binoculars with two round ink-rimmed cream lenses and a mustard bridge, on an ink neck strap, beside one closed mustard rolled cable coil |
+| `docs/assets/illustrations/mailbox.png` | 1200 \u00d7 900 | Signal-orange domed mailbox with a blank front face and an ink flag lever on a plain cream post over an ink base plate, beside one closed teal rolled cable coil |
