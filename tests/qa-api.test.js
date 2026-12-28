@@ -1,5 +1,11 @@
 ﻿"use strict";
 
+// Shift 2026-12-28 20:49Z (fresh clone @ ae98e87 rebased onto e3cad22, build --check OK, npm test on ae98e87
+// 649 tests / 646 pass / 0 fail / 3 skipped outside this file): real bundle on 18160 (fresh data dir) probed on
+// the rebased e3cad22 bundle with p1/p2/p3 scratch scripts (140 main + 73 runs/SSE/cap + 51 token/CLI/restart
+// checks = 264 pass); one probe expectation miss (the old 11-key step shape; the live StepRecord has the exact 12
+// keys of SPEC §7.2); zero product divergences, F-01..F-16 remain fixed, suite unchanged and green.
+
 // Shift 2026-12-28 20:31Z (fresh clone @ f4ab5ff, build --check OK, npm test 640 / 637 pass / 0 fail / 3 skipped
 // outside this file): real bundle on 18160 probed with p1/p2/p3/p4 scratch scripts (44 main + 26 engine/upload +
 // 45 runs/SSE/cap + 39 token/CLI/restart checks; one probe expectation miss: the template pipeline has 2 steps,
