@@ -38,13 +38,6 @@ were created for this project and are distributed under the same license.
 | `docs/assets/illustrations/mug.png` | 1200 × 900 | Teal enamel camp mug with a signal-orange rolled rim, flat dark coffee and a cream loop handle, beside one closed mustard rolled cable coil |
 | `docs/assets/illustrations/rotary-phone.png` | 1200 × 900 | Muted-blue rotary desk telephone with a cream dial of ten blank finger holes and an ink handset, beside one closed signal-orange rolled cable coil |
 | `docs/assets/illustrations/lantern.png` | 1200 × 900 | Mustard storm lantern with a teal base, a cream glass globe holding one flat mustard flame and an arched ink carry handle, beside one closed muted-blue rolled cable coil |
-
-Art direction palette: putty `#EFEAE1`, ink `#1C1B18`, signal orange `#E4572E`, teal `#1E7F78`,
-mustard `#D9A21B`, blue `#4C7FB8`.
-
-Product screenshots under `docs/screenshots/` are captures of jackfield running in demo mode.
-Demo-mode image and audio artifacts are produced locally by the built-in demo engines described in
-`docs/DEMO.md`; they are not part of `docs/assets/`.
 | `docs/assets/illustrations/record-player.png` | 1200 × 900 | Mustard portable record player with a cream platter, an ink vinyl disc with groove rings and a blank cream centre label, an ink tone arm and carry bar, beside one closed teal rolled cable coil |
 | `docs/assets/illustrations/birdhouse.png` | 1200 × 900 | Mustard gabled birdhouse with a teal roof, one round ink entry hole, a mustard perch peg and a cream post, beside one closed signal-orange rolled cable coil |
 | `docs/assets/illustrations/fishbowl.png` | 1200 × 900 | Round cream glass fishbowl holding flat teal water and one signal-orange fish, on a mustard ring stand, beside one closed mustard rolled cable coil |
@@ -65,3 +58,13 @@ Demo-mode image and audio artifacts are produced locally by the built-in demo en
 | `docs/assets/illustrations/padlock.png` | 1200 x 900 | Teal padlock with an ink shackle and a blank cream keyhole plate, beside one closed mustard rolled cable coil |
 | `docs/assets/illustrations/hourglass.png` | 1200 x 900 | Ink-framed hourglass with two cream glass bulbs with a thin inner ink keyline, a mustard sand funnel, stream and heap on an ink cap and base slab joined by two side posts, beside one closed signal-orange rolled cable coil |
 | `docs/assets/illustrations/sewing-machine.png` | 1200 x 900 | Signal-orange vintage sewing machine in side view with an ink handwheel and mustard hub, a teal thread spool on top and an ink needle bar and presser foot, beside one closed muted-blue rolled cable coil |
+
+53 assets in total: `hero.png`, `social-preview.png` and 51 illustrations under `docs/assets/illustrations/`.
+Sizes above are the pixel dimensions of the PNG files on disk; the newer entries use a lowercase `x` between the numbers.
+
+Art direction palette: putty `#EFEAE1`, ink `#1C1B18`, signal orange `#E4572E`, teal `#1E7F78`,
+mustard `#D9A21B`, blue `#4C7FB8`.
+
+Product screenshots under `docs/screenshots/` are captures of jackfield running in demo mode.
+Demo-mode image and audio artifacts are produced locally by the built-in demo engines described in
+`docs/DEMO.md`; they are not part of `docs/assets/`.
