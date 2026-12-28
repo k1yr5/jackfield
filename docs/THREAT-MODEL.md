@@ -293,6 +293,14 @@ Only two commits landed after the fifteenth pass and neither changes the trust b
   `src/engines/http.js`, `src/artifacts.js`, `src/engines/registry.js` and the adapters are
   unchanged since the fifteenth pass.
 
+Addendum (same sixteenth pass, late deltas `6297de4`, `bb63de8`): `6297de4` touches
+`tests/runner.test.js` only. `bb63de8` changes `src/demo.js` (demo replies only) and
+`docs/DEMO.md`, with tests in `tests/demo.test.js` and the bundle rebuilt. The new
+`IMPERATIVE_OPENING` regex and the two clause-scoped `DECLINES_*_CLAUSE` regexes use bounded
+repetition (`{0,24}?`, `{0,40}?`, `(?!\bbut\b)`) on user-authored system-prompt text in demo
+mode only; no network, filesystem, token, DOM or command surface is involved. Demo output is
+still rendered as text by the UI. No new exposure.
+
 ## 1. What jackfield is (and is not)
 
 jackfield is a single-user, local-first HTTP workbench on Node.js >= 22.5 with zero npm
