@@ -2487,3 +2487,67 @@ test("modelsFor answers with an empty list: status models from another capabilit
   assert.match(failed.error, /no model/i);
   assert.equal(emptyAdapterList.calls.length, 0, "the engine must not be called with another capability's model");
 });
+
+test("cancel from inside emit on the queued transition cancels at once: no step starts, nothing is saved", async () => {
+  const adapter = makeAdapter({ chat: () => ({ text: "late", model: "m" }) });
+  const artifacts = createFakeArtifacts();
+  const store = createFakeStore({
+    engines: [
+      engine("eng_llm", "ollama", { config: { defaultModel: "m" } }),
+      engine("eng_tts", "tts", { config: { defaultModel: "voice-1" } }),
+    ],
+    pipelines: [
+      pipeline("pip_queued_emit_cancel", [
+        { id: "first", type: "llm", title: "First", prompt: "one" },
+        { id: "second", type: "tts", title: "Second", text: "two" },
+      ]),
+    ],
+  });
+  const emitted = [];
+  const cancelResults = [];
+  let runner;
+  runner = createRunner({
+    store,
+    artifacts,
+    registry: createFakeRegistry({ adapters: { ollama: adapter } }),
+    demo: false,
+    now: () => Date.parse("2026-01-02T03:04:05.000Z"),
+    emit: (run) => {
+      emitted.push(run);
+      if (run.status === "queued") cancelResults.push(runner.cancel(run.id));
+    },
+  });
+
+  const started = runner.startRun({ pipelineId: "pip_queued_emit_cancel", inputs: {} });
+  assert.deepEqual(cancelResults, [true]);
+  assert.equal(started.status, "cancelled", "startRun returns the fresh cancelled row when the queued emit cancelled it");
+  assert.deepEqual(started.steps.map((s) => s.status), ["cancelled", "cancelled"]);
+  assert.equal(started.startedAt, null);
+  assert.equal(typeof started.endedAt, "string");
+  assert.equal(started.durationMs, 0);
+
+  await sleep(20);
+  const run = store.getRun(started.id);
+  assert.equal(run.status, "cancelled");
+  assert.equal(run.startedAt, null);
+  assert.equal(run.error, null);
+  assert.equal(run.output, null);
+  assert.deepEqual(run.steps.map((s) => s.status), ["cancelled", "cancelled"]);
+  for (const step of run.steps) {
+    assert.equal(step.startedAt, null);
+    assert.equal(step.endedAt, null);
+    assert.equal(step.durationMs, null);
+    assert.equal(step.engine, null);
+    assert.equal(step.model, null);
+    assert.equal(step.output, null);
+  }
+  assert.equal(adapter.calls.length, 0, "no engine call may start after the queued cancel");
+  assert.equal(artifacts.saves.length, 0, "no artifact may be saved after the queued cancel");
+  assert.equal(store.updates.length, 1, "the queued cancel is persisted exactly once");
+  assert.equal(runner.cancel(started.id), false, "an already cancelled run cannot be cancelled again");
+  assert.deepEqual(
+    emitted.map((e) => `${e.status}:${e.steps.map((s) => s.status).join(",")}`),
+    ["queued:pending,pending", "cancelled:cancelled,cancelled"]
+  );
+  assert.deepEqual(emitted[emitted.length - 1], run);
+});
