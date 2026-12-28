@@ -647,6 +647,7 @@
           }
         }
       }
+      if (editor.pipeline && editor.key === wantKey && editor.id) seedEditorLastRun(editor.id);
     }
   }
 
@@ -1244,6 +1245,7 @@
         pruneEditorValues();
         renderRunInputs();
       }
+      seedEditorLastRun(id);
       renderRunStatus();
       renderEditorHeader();
       updateEditorButtons();
@@ -1290,6 +1292,7 @@
         pruneEditorValues();
         renderChrome();
         renderEditor();
+        seedEditorLastRun(id);
         consumeFocusRun(id);
       },
       function (err) {
@@ -2150,6 +2153,66 @@
     return false;
   }
 
+  // The Run panel shows the pipeline's latest run even when it was not started from this
+  // editor visit (fresh page load, or a run started from the Desk / another tab). Entries in
+  // state.runs are summaries without step records, so a full run is taken from runCache or
+  // fetched once by id before it replaces the "Nothing has run" placeholder.
+  function latestRunSummaryFor(pipelineId) {
+    var best = null;
+    var bestAt = -Infinity;
+    for (var i = 0; i < state.runs.length; i++) {
+      var r = state.runs[i];
+      if (!r || !r.id || r.pipelineId !== pipelineId) continue;
+      var d = parseDate(r.createdAt);
+      var at = d ? d.getTime() : -Infinity;
+      if (!best || at > bestAt) {
+        best = r;
+        bestAt = at;
+      }
+    }
+    return best;
+  }
+
+  function seedEditorLastRun(pipelineId) {
+    if (!pipelineId || editor.draft || editor.id !== pipelineId) return;
+    var summary = latestRunSummaryFor(pipelineId);
+    if (!summary) return;
+    var known = editor.lastRun && editor.lastRun.id ? editor.lastRun : null;
+    var cached = hasOwn(runCache, summary.id) && runCache[summary.id] && Array.isArray(runCache[summary.id].steps) ? runCache[summary.id] : null;
+    if (known && known.id === summary.id) {
+      if (cached) editor.lastRun = cached;
+      return;
+    }
+    var summaryAt = parseDate(summary.createdAt);
+    var knownAt = known ? parseDate(known.createdAt) : null;
+    if (known && (!summaryAt || !knownAt || summaryAt.getTime() <= knownAt.getTime())) return;
+    editor.tracked[summary.id] = true;
+    if (cached) {
+      editor.lastRun = cached;
+      if (currentRoute && currentRoute.name === "editor" && currentRoute.id === pipelineId) renderRunStatus();
+      return;
+    }
+    apiGet("/api/runs/" + encodeURIComponent(summary.id)).then(
+      function (data) {
+        var run = data && data.run ? data.run : null;
+        if (!run || !run.id || editor.id !== pipelineId || !editor.tracked[summary.id]) return;
+        cacheRun(run);
+        upsertRunSummary(summarizeRun(run));
+        var current = editor.lastRun && editor.lastRun.id ? editor.lastRun : null;
+        if (current && current.id !== run.id) {
+          var curAt = parseDate(current.createdAt);
+          var runAt = parseDate(run.createdAt);
+          if (curAt && runAt && curAt.getTime() > runAt.getTime()) return;
+        }
+        editor.lastRun = run;
+        if (currentRoute && currentRoute.name === "editor" && currentRoute.id === pipelineId) renderRunStatus();
+      },
+      function () {
+        /* keep the placeholder; the next state refresh tries again */
+      }
+    );
+  }
+
   function renderRunStatus(errorMessage) {
     if (!els.runStatus) return;
     clear(els.runStatus);
@@ -2603,6 +2666,7 @@
       }
     } else if (route.name === "editor") {
       if (editor.tracked && editor.tracked[run.id]) renderRunStatus();
+      if (editor.pipeline && editor.id) seedEditorLastRun(editor.id);
     } else if (route.name === "pipelines") {
       if (els.pipelineList && !els.pipelineList.querySelector('[aria-busy="true"]')) renderPipelines();
     }
