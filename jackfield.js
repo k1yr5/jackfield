@@ -4911,7 +4911,8 @@ function validatePipeline(input, { existing = null } = {}) {
     if (!KEY_RE.test(key)) bad(`Input ${i + 1}: key must match [a-z][a-z0-9_]* (max 25 characters).`);
     if (seenKeys.has(key)) bad(`Input ${i + 1}: key "${key}" is used twice.`);
     seenKeys.add(key);
-    const type = INPUT_TYPES.includes(it.type) ? it.type : "text";
+    if (it.type !== undefined && !INPUT_TYPES.includes(it.type)) bad(`Input "${key}": type must be one of ${INPUT_TYPES.join(", ")}.`);
+    const type = it.type === undefined ? "text" : it.type;
     const label = optString(it, "label", "", 40, `Input "${key}"`).trim() || key;
     if (label.length > 40) bad(`Input "${key}": label must be at most 40 characters.`);
     const placeholder = optString(it, "placeholder", "", 120, `Input "${key}"`);
