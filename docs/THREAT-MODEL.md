@@ -8,7 +8,7 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `0aef4d5`, tenth review pass): every file in
+Review status at the time of writing (commit `68095d1`, eleventh review pass): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
 `comfyui.js`, `a1111.js`), `runner.js`, `template.js`, `demo.js`, the UI
@@ -83,6 +83,35 @@ The late deltas add no new exposure:
   `Environment=` per systemd.exec, so `/etc/jackfield/jackfield.env` stays the secret source);
   the container CI step only asserts the image contents, user, volume, port, env, command and
   healthcheck and that no token is baked in. `5c004af` and `0aef4d5` are documentation.
+
+Re-checked at `68095d1` (eleventh pass; after `0aef4d5` up to `68095d1`): `SR-002` is still
+unchanged — `src/engines/http.js` has not been modified since `5fb8708`, so the buffering gap at
+`:77`, `:109` and `:119` (caps at `:82`, `:124`; `redirect: "error"` at `:52`; 50 ms timeout floor
+at `:49`) remains the one open finding. The deltas add no new exposure:
+- `44f9dbf` audio adapter: the multipart boundary is re-drawn until it does not occur inside any
+  field value or the file bytes (32 attempts, else a clear error), and the engine only ever sees
+  the leaf of a caller-supplied filename (`../../secret.wav` and `C:\fakepath\memo.wav` both go
+  out as `secret.wav` / `memo.wav` through the existing `headerSafe` filter). The boundary was
+  already 128 random bits; this only removes a theoretical delimiter collision.
+- `68095d1` audio adapter: a positive sub-millisecond `timeoutMs` is kept at 1 ms instead of
+  rounding to 0, so `http.js` applies its 50 ms floor (same change as `9a50d91` for the LLM
+  adapters); no new target, header or body.
+- `14e1060` server validation is strictly tighter: `optNumber` accepts only finite JSON numbers
+  (no numeric strings, `""` or `null`), `optString` no longer treats `null` as "use the default",
+  step ids, step engine kinds, input keys, engine names and `required` must be strings/booleans
+  as documented, and `enabled` on engine updates must be a boolean. Token-holders get a clear
+  400 for wrongly typed fields; no coercion path into a store row remains.
+- `514d1da` `index.html` only adds the initial `is-open` class and `hidden` attribute to the step
+  palette (the UI script toggles both); static markup, no script or data.
+- `1a2b5b0` `docker-compose.yml` runs the service with a read-only root filesystem and a `/tmp`
+  tmpfs, so the `jackfield-data` volume at `/data` is the only persistent writable path; the CI
+  step asserts `ReadonlyRootfs` and the `/tmp` tmpfs. Hardening only.
+- `db30021` `demo.js` adds `SUMMARY_ONLY` / `isSummaryInstructionOnly`: bounded repetitions
+  (`{0,4}` over a word class, `*` over a closed literal alternation) anchored to the whole
+  collapsed single-line prompt; timed against 100k-character adversarial inputs (repeated
+  " please", "a ", "in bullets ") it finishes in under 20 ms. Output is still a plain string
+  stored by the runner. `ff206f7`, `5f162ff`, the CI/build changes and the remaining commits are
+  tests and documentation.
 
 ## 1. What jackfield is (and is not)
 
