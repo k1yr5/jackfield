@@ -562,6 +562,30 @@ test("openai.chat joins text parts when content is an array", async () => {
   );
 });
 
+test("openai.chat accepts a lone content part object and still rejects non-text objects", async () => {
+  await withServer(
+    (req, res, record) => {
+      const prompt = record.json.messages[record.json.messages.length - 1].content;
+      if (prompt === "text-object") return sendJson(res, 200, { choices: [{ message: { role: "assistant", content: { type: "text", text: "One part." } } }] });
+      if (prompt === "output-text-object") return sendJson(res, 200, { choices: [{ message: { content: { type: "output_text", text: "Solo." } } }] });
+      if (prompt === "untyped-object") return sendJson(res, 200, { choices: [{ message: { content: { text: "Plain." } } }] });
+      if (prompt === "image-object") return sendJson(res, 200, { choices: [{ message: { content: { type: "image_url", image_url: { url: "x" } } } }] });
+      if (prompt === "empty-object") return sendJson(res, 200, { choices: [{ message: { content: {} } }] });
+      if (prompt === "bad-text-object") return sendJson(res, 200, { choices: [{ message: { content: { type: "text", text: 7 } } }] });
+      return sendJson(res, 200, { choices: [{ message: { content: "fallback" } }] });
+    },
+    async (origin) => {
+      const engine = { url: origin, config: {} };
+      assert.deepEqual(await openai.chat({ engine, model: "m", prompt: "text-object" }), { text: "One part.", model: "m" });
+      assert.deepEqual(await openai.chat({ engine, model: "m", prompt: "output-text-object" }), { text: "Solo.", model: "m" });
+      assert.deepEqual(await openai.chat({ engine, model: "m", prompt: "untyped-object" }), { text: "Plain.", model: "m" });
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "image-object" }), /without text content/);
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "empty-object" }), /without text content/);
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "bad-text-object" }), /without text content/);
+    }
+  );
+});
+
 test("openai.chat validates response fields with clear messages", async () => {
   await withServer(
     (req, res, record) => {
@@ -1148,6 +1172,62 @@ test("openai refuses redirects and never contacts the redirect target", async ()
           for (const record of requests) assertNoAuthHeaders(record);
           assert.equal(targetRequests.length, 0, "the redirect target must never be contacted");
         }
+      );
+    }
+  );
+});
+
+test("both adapters treat an empty string in the text field as a valid, empty answer", async () => {
+  await withServer(
+    (req, res, record) => {
+      const prompt = record.json.messages[record.json.messages.length - 1].content;
+      if (record.url === "/api/chat") {
+        return sendJson(res, 200, { message: { role: "assistant", content: prompt === "blank" ? "  " : "" } });
+      }
+      return sendJson(res, 200, { choices: [{ message: { role: "assistant", content: prompt === "blank" ? "  " : "" } }] });
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      assert.deepEqual(await ollama.chat({ engine, model: "m1", prompt: "nothing" }), { text: "", model: "m1" });
+      assert.deepEqual(await ollama.chat({ engine, model: "m1", prompt: "blank" }), { text: "  ", model: "m1" });
+      assert.deepEqual(await openai.chat({ engine, model: "m1", prompt: "nothing" }), { text: "", model: "m1" });
+      assert.deepEqual(await openai.chat({ engine, model: "m1", prompt: "blank" }), { text: "  ", model: "m1" });
+      assert.equal(requests.length, 4);
+    }
+  );
+});
+
+test("both adapters never forward credentials stored in engine.config as request headers or body fields", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/api/tags") return sendJson(res, 200, { models: [{ name: "m1" }] });
+      if (record.url === "/api/chat") return sendJson(res, 200, { message: { content: "ok" } });
+      if (record.url === "/v1/models") return sendJson(res, 200, { data: [{ id: "m1" }] });
+      return sendJson(res, 200, { choices: [{ message: { content: "ok" } }] });
+    },
+    async (origin, requests) => {
+      const engine = {
+        url: origin,
+        config: {
+          timeoutMs: 2000,
+          apiKey: "sk-config-secret",
+          token: "tok-config-secret",
+          headers: { Authorization: "Bearer sk-config-secret", "X-Api-Key": "sk-config-secret" },
+        },
+      };
+      assert.deepEqual(await ollama.listModels(engine), { models: [{ id: "m1", name: "m1" }] });
+      assert.deepEqual(await ollama.chat({ engine, model: "m1", prompt: "hi" }), { text: "ok", model: "m1" });
+      assert.deepEqual(await openai.listModels(engine), { models: [{ id: "m1" }] });
+      assert.deepEqual(await openai.chat({ engine, model: "m1", prompt: "hi" }), { text: "ok", model: "m1" });
+      assert.equal(requests.length, 4);
+      for (const record of requests) {
+        assertNoAuthHeaders(record);
+        assert.equal(/sk-config-secret|tok-config-secret/.test(record.text), false, "credentials from engine.config must not leak into the request body");
+        assert.equal(/sk-config-secret|tok-config-secret/.test(JSON.stringify(record.headers)), false, "credentials from engine.config must not leak into request headers");
+      }
+      assert.deepEqual(
+        requests.map((r) => `${r.method} ${r.url}`),
+        ["GET /api/tags", "POST /api/chat", "GET /v1/models", "POST /v1/chat/completions"]
       );
     }
   );

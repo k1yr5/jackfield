@@ -78,21 +78,29 @@ function optionNumber(value, fallback, name) {
 
 // Content is usually a string; newer APIs may return an array of parts such as
 // [{ type: "text", text: "..." }]. Text parts are joined in order; null means no usable text.
+// A lone part object ({ type: "text", text: "..." }) is accepted in place of a one-item array,
+// because some gateways serialize a single part that way instead of wrapping it.
+function partText(part) {
+  if (typeof part === "string") return part;
+  if (
+    part &&
+    typeof part === "object" &&
+    !Array.isArray(part) &&
+    typeof part.text === "string" &&
+    (part.type === undefined || part.type === "text" || part.type === "output_text")
+  ) {
+    return part.text;
+  }
+  return null;
+}
+
 function contentToText(content) {
   if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return null;
+  if (!Array.isArray(content)) return partText(content);
   const pieces = [];
   for (const part of content) {
-    if (typeof part === "string") {
-      pieces.push(part);
-    } else if (
-      part &&
-      typeof part === "object" &&
-      typeof part.text === "string" &&
-      (part.type === undefined || part.type === "text" || part.type === "output_text")
-    ) {
-      pieces.push(part.text);
-    }
+    const text = partText(part);
+    if (text !== null) pieces.push(text);
   }
   if (pieces.length === 0 && content.length > 0) return null;
   return pieces.join("");
