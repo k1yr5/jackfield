@@ -428,6 +428,7 @@ textarea.code, input.code, .code-input { font-family: var(--font-mono); font-siz
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 16px); opacity: 0; pointer-events: none; background: var(--ink); color: var(--side-text); padding: 10px 18px; border-radius: 999px; font-size: 0.88rem; font-weight: 650; box-shadow: 0 8px 24px -8px rgba(28, 27, 24, 0.5); z-index: 90; max-width: min(92vw, 540px); text-align: center; transition: opacity 0.18s ease, transform 0.18s ease; }
 .toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
 .toast.is-error { background: var(--err); color: #fff; }
+.toast.is-ok { background: var(--ok); color: #fff; }
 
 /* ---------- workbench cards, run rows, run summary and editor inputs (classes emitted by app.js) ---------- */
 .ui-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }

@@ -374,8 +374,8 @@
     if (!els.toast) return;
     if (toastTimer) clearTimeout(toastTimer);
     var cls = "toast";
-    if (kind === "error") cls += " toast-error";
-    else if (kind === "ok") cls += " toast-ok";
+    if (kind === "error") cls += " is-error";
+    else if (kind === "ok") cls += " is-ok";
     els.toast.className = cls + " is-visible";
     els.toast.textContent = String(message);
     toastTimer = setTimeout(function () {
