@@ -167,11 +167,11 @@ An engine is one HTTP endpoint you have already started. jackfield stores its ki
 | `a1111` | `image` | `http://127.0.0.1:7860` | Start AUTOMATIC1111 or Forge with `--api`. |
 | `demo` | all four | — | Built-in simulated engine. Used in `--demo` mode; URL is empty. |
 
-One thing that surprises people: the model-list check for `stt` and `tts` falls back to a default model name instead of failing, so an STT or TTS engine with a wrong URL still shows as online. If a speech step fails with a connection error, check the engine's URL and port first. [ENGINES.md](ENGINES.md) explains the exact behaviour.
+One thing that surprises people: the model-list check for `stt` and `tts` is best-effort. An unreachable address (connection refused or a timeout) is reported offline, but a server that answers HTTP without a usable `/v1/models` route — a 404, invalid JSON or an empty list — still counts as online with `config.model`, `whisper-1` or `tts-1` as a placeholder model. If a speech step fails, check the engine's URL, port and the model name in the step. [ENGINES.md](ENGINES.md) explains the exact behaviour.
 
 ### Discover what is running
 
-Discovery probes these addresses on `127.0.0.1` in parallel, each with a 700 ms timeout, and reports the ones whose model list succeeds:
+Discovery probes these addresses on `127.0.0.1` in parallel, each with a 700 ms timeout, and reports the ones whose model list succeeds. Two kinds have a best-effort check: `comfyui` (`8188`) reports online even when nothing answers, with an empty model list, so that port is always offered; and `stt` (`8178`) / `tts` (`8880`) report a server that answers HTTP without a usable `/v1/models` route (a 404, invalid JSON or an empty list) with `config.model`, `whisper-1` or `tts-1` as the model name. A closed port or a timeout is not reported for any other kind.
 
 | Kind | Ports probed |
 | --- | --- |
@@ -226,7 +226,7 @@ Rules for engine input:
   - `defaultModel` (string, at most 80 characters): used by the runner when a step's model is empty or `auto`.
   - `workflowJson` (string, at most 60,000 characters): ComfyUI workflow in API format.
   - `model` (string): for `stt` and `tts`, the model shown when the server does not return a usable `/v1/models` list.
-  - `timeoutMs` (number, 250–600000): optional timeout override; the Ollama and OpenAI-compatible adapters use it instead of their default 4 s model-list and 60 s generation timeouts.
+  - `timeoutMs` (number, 250–600000): optional timeout override for the `ollama`, `openai`, `stt` and `tts` adapters. For those four kinds it replaces both the 4 s model-list timeout and the 60 s generation timeout. The `comfyui` and `a1111` adapters ignore it in v0.1 and keep the fixed 4 s model-list and 60 s generation limits.
 - `enabled` (boolean, default `true`, changeable with `PATCH`): disabled engines stay listed but are not chosen for runs.
 
 Status is refreshed on registration, on demand, and in a background sweep every 30 seconds. `POST /api/engines/:id/refresh` checks one engine right away. `PATCH /api/engines/:id` updates `name`, `url`, `config` and/or `enabled`; `DELETE /api/engines/:id` removes it.
@@ -402,7 +402,7 @@ curl -s -X PUT http://127.0.0.1:4340/api/pipelines/pip_xxxxxxxxxx \
 curl -s -X DELETE http://127.0.0.1:4340/api/pipelines/pip_xxxxxxxxxx
 ```
 
-`PUT` replaces the pipeline with the submitted definition. `POST .../duplicate` makes a non-builtin copy with the inputs and steps of the original. Runs already recorded keep their own copy of the pipeline name and step results, so editing or deleting a pipeline does not rewrite history.
+`PUT` updates the pipeline with the submitted definition; fields you leave out keep their current values. `POST .../duplicate` makes a non-builtin copy with the inputs and steps of the original. Runs already recorded keep their own copy of the pipeline name and step results, so editing or deleting a pipeline does not rewrite history.
 
 ## Uploading inputs
 

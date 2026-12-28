@@ -99,9 +99,10 @@ key vault of its own.
 ### How do I cancel or delete a run?
 
 Cancel a queued or running run from its page or with `POST /api/runs/<id>/cancel`; it is marked
-cancelled and stops before the next step. Delete any run with `DELETE /api/runs/<id>`; its
-artifact files are removed too. The newest 300 runs are kept — older ones are
-pruned with their artifacts when a new run starts.
+cancelled and stops before the next step. An engine call already in flight is not interrupted —
+its result is ignored when it returns, even if it returns an error. Delete any run with
+`DELETE /api/runs/<id>`; its artifact files are removed too. Roughly the newest 300 runs are
+kept; older finished ones are pruned with their artifacts when a new run starts.
 
 ### What happens to my files when I upload them?
 

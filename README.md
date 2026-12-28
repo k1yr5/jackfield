@@ -98,8 +98,11 @@ talks to a specific, documented HTTP surface:
 
 **Discover engines** probes `127.0.0.1` on ports 11434 (Ollama), 8080, 1234 and 8000
 (OpenAI-compatible), 8178 (speech to text), 8880 (text to speech), 8188 (ComfyUI) and 7860
-(AUTOMATIC1111). Anything that answers its model list within 700 ms is offered for adding. The
-same probe is one API call:
+(AUTOMATIC1111). Anything that answers its model list within 700 ms is offered for adding. Two
+v0.1 caveats: the ComfyUI check never fails, so port 8188 can be offered even when nothing is
+listening, and a speech server that answers without a usable model list is offered with a
+fallback model name (see [docs/ENGINES.md](docs/ENGINES.md#discovery)). The same probe is one API
+call:
 
 ```bash
 curl -s -X POST http://127.0.0.1:4340/api/engines/discover \

@@ -15,8 +15,12 @@ All requests go through one small `fetch` layer with these shared rules:
 - **No redirects.** Requests use `redirect: "error"`; a redirect response is treated as a
   failure. Register the final engine URL.
 - **Timeouts.** Model-list checks time out after 4000 ms; generation calls after 60000 ms (the
-  ComfyUI poll loop shares that 60 s budget). Set `config.timeoutMs` on an engine (250 to 600000)
-  to change its generation timeout — useful for slow image models.
+  ComfyUI poll loop shares that 60 s budget). Setting `config.timeoutMs` on an engine (250 to
+  600000) changes the generation timeout for `ollama`, `openai`, `stt` and `tts` engines, since
+  those adapters read it directly. It also replaces the 4 s model-list timeout for `ollama`,
+  `openai`, `stt` and `tts`. The `comfyui` and `a1111` adapters ignore it in v0.1 and keep the
+  fixed 4 s model-list and 60 s generation limits, so a slow image job can still time out at
+  60 s.
 - **Errors are short.** A failure becomes a sentence such as `Could not reach Ollama at
   http://127.0.0.1:11434. Is it running?`, `… did not answer within 60000 ms.`, or `HTTP 404: …`
   with a trimmed snippet of the engine's own error. URLs are shown without credentials or query
@@ -65,8 +69,8 @@ unreachable port marks the engine offline with the reason.
   setups it binds IPv4 only, so prefer `http://127.0.0.1:11434`.
 - Model names include the tag (`llama3.2:3b`, `qwen2.5:7b-instruct`). A name without a tag works
   only if that exact tag exists.
-- The first request after a model has been idle includes the load time, so give it a generous
-  `timeoutMs` if your machine is slow to load weights.
+- The first request after a model has been idle includes the load time, so set a generous
+  `config.timeoutMs` on the engine (for example `120000`) if your machine is slow to load weights.
 
 ---
 
@@ -120,12 +124,12 @@ Anything that accepts OpenAI-style transcription requests: **whisper.cpp server*
 
 **Model list** — `GET <url>/v1/models` (best effort)
 
-If `/v1/models` answers with a list, those ids are offered. If it fails, returns nothing usable
-or does not exist, jackfield falls back to `config.model`, and to `whisper-1` when that is unset.
-This call never raises an error, so a reachable server that lacks `/v1/models` still counts as
-online with the fallback model. Note that in v0.1 this also means an unreachable STT address is
-shown as online with the fallback model — the connection problem surfaces when a run actually
-calls the engine. Steps pick the first listed model (usually your `config.model` or `whisper-1`).
+If `/v1/models` answers with a list, those ids are offered (with `config.model` kept first when
+it is set). If the route returns an HTTP error such as 404, invalid JSON or an empty list,
+jackfield falls back to `config.model`, and to `whisper-1` when that is unset; a server that
+answers but lacks `/v1/models` therefore still counts as online with the fallback model. A
+connection failure or timeout is different: it marks the engine offline with the reason. Steps
+pick the first listed model (usually your `config.model` or `whisper-1`).
 
 **Transcribe** — `POST <url>/v1/audio/transcriptions`, `multipart/form-data`
 
@@ -164,10 +168,10 @@ Anything that answers OpenAI-style speech requests with audio bytes: **Kokoro**,
 
 **Model list** — `GET <url>/v1/models` (best effort)
 
-Same fallback as `stt`: `config.model` when set, otherwise `tts-1`. The call never raises an
-error, so the model list does not decide whether the engine shows online: a TTS engine is
-reported online with the fallback model even if the address is wrong or nothing is listening,
-and a failure only appears on the step when a run tries to speak.
+Same rules as `stt`: `/v1/models` ids are offered when the route answers with a list, with
+`config.model` kept first; an HTTP error, invalid JSON or an empty list falls back to
+`config.model`, then `tts-1`. A connection failure or timeout marks the engine offline with the
+reason, so an address where nothing is listening no longer shows as online.
 
 **Speak** — `POST <url>/v1/audio/speech`
 
@@ -205,9 +209,10 @@ saves, so the ComfyUI kind takes a **workflow template** and fills in your promp
 **Model list** — `GET <url>/object_info/CheckpointLoaderSimple` (best effort)
 
 jackfield reads the checkpoint names from `CheckpointLoaderSimple.input.required.ckpt_name[0]`
-and offers them as models. If the request fails or the node is absent, the list is simply empty —
-a ComfyUI engine is never marked offline because of this call alone, but a ComfyUI server that
-does not answer at all is reported offline.
+and offers them as models. If the request fails or the node is absent, the list is simply empty
+and the engine still shows online — this status check never fails. A ComfyUI server that is not
+running is therefore shown as online with an empty model list, and the connection problem
+surfaces when an image step runs.
 
 **Image request**
 
@@ -244,8 +249,8 @@ does not answer at all is reported offline.
    first node error it sent back (for example an unknown checkpoint name or class type).
 
 3. **Poll history.** `GET <url>/history/<prompt_id>` every 450 ms until the call's timeout
-   (60 s by default; raise `config.timeoutMs` for big workflows). jackfield looks for the entry
-   for the prompt id and checks its status.
+   (60 s, fixed in v0.1: the ComfyUI adapter does not read `config.timeoutMs`). jackfield looks
+   for the entry for the prompt id and checks its status.
 
 4. **Fetch the image.** From the first output image jackfield builds
    `GET <url>/view?filename=<file>&subfolder=<subfolder>&type=<type>` and reads the bytes. The
@@ -344,20 +349,22 @@ succeeds:
 | `http://127.0.0.1:8080` | `openai` | `GET /v1/models` |
 | `http://127.0.0.1:1234` | `openai` | `GET /v1/models` |
 | `http://127.0.0.1:8000` | `openai` | `GET /v1/models` |
-| `http://127.0.0.1:8178` | `stt` | `GET /v1/models`, else the audio fallback |
-| `http://127.0.0.1:8880` | `tts` | `GET /v1/models`, else the audio fallback |
-| `http://127.0.0.1:8188` | `comfyui` | `GET /object_info/CheckpointLoaderSimple` |
+| `http://127.0.0.1:8178` | `stt` | `GET /v1/models`; an HTTP answer without a usable list falls back to `config.model` / `whisper-1` |
+| `http://127.0.0.1:8880` | `tts` | `GET /v1/models`; an HTTP answer without a usable list falls back to `config.model` / `tts-1` |
+| `http://127.0.0.1:8188` | `comfyui` | `GET /object_info/CheckpointLoaderSimple` (never fails, so `8188` is always reported) |
 | `http://127.0.0.1:7860` | `a1111` | `GET /sdapi/v1/sd-models` |
 
 The reply reports how many candidates were probed and which answered, including the models each
 one listed and whether that URL is already registered. With `{"add": true}` jackfield registers
 every found candidate that is not already registered under the same kind and URL.
 
-Two things to know in v0.1: the STT (`8178`) and TTS (`8880`) candidates use the audio adapter's
-fallback model list, which never fails, so those two addresses can be reported as found even
-when nothing is listening there. When in doubt, add the engine and check its status or run a
-short pipeline. And discovery only looks at `127.0.0.1`: engines on other hosts, other ports or
-behind a path prefix are added by hand.
+Things to know in v0.1: `comfyui` (`8188`) uses a status check that never fails — if nothing
+answers, or the node is absent, the model list is simply empty — so that port is always reported
+as found. For `stt` (`8178`) and `tts` (`8880`), a closed port or timeout fails the check like
+any other engine, but any server that answers HTTP without a usable `/v1/models` route (a 404,
+invalid JSON, an empty list) still counts as found with the fallback model name `config.model`,
+`whisper-1` or `tts-1`. And discovery only looks at `127.0.0.1`: engines on other hosts, other
+ports or behind a path prefix are added by hand.
 
 ## Common quirks at a glance
 

@@ -61,7 +61,12 @@ The first release: one file that connects the local engines you already run.
   or TLS reverse proxy when used remotely.
 - jackfield does not manage weights or GPUs, does not upload input images to ComfyUI workflows,
   and does not send API-key headers to engines.
-- The STT and TTS status check falls back to a default model name instead of reporting an
-  offline engine, so a wrong address for those two kinds only shows up when a step runs.
+- The ComfyUI status check never fails, so port 8188 is always reported online and offered by
+  discovery even when nothing is listening. The STT and TTS model-list check is best-effort too:
+  a server that answers HTTP without a usable `/v1/models` route shows online with a fallback
+  model name, while an unreachable one is reported offline.
+- Engine `config.timeoutMs` is honoured by the `ollama`, `openai`, `stt` and `tts` adapters only;
+  ComfyUI and AUTOMATIC1111 calls keep the fixed 4 s model-list and 60 s generation limits in
+  0.1.0.
 
 [0.1.0]: https://github.com/k1yr5/jackfield/releases/tag/v0.1.0
