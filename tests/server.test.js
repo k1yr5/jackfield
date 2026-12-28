@@ -2647,6 +2647,7 @@ describe("jackfield server (live mode with a local Ollama stub)", { skip }, () =
     assert.equal(user.content, `Answer briefly: ${question}`, "template variables should be rendered before the engine call");
     assert.equal(sent.options.temperature, 0.2);
     assert.equal(sent.options.num_predict, 64);
+    assert.equal("think" in sent, false, "config.think is unset, so the documented body must not gain a think field");
 
     // A changed upstream reply is picked up per run (nothing is cached from the first call).
     stubReply = `${REPLY_MARKER}-second: a fresh answer.`;
@@ -2655,6 +2656,63 @@ describe("jackfield server (live mode with a local Ollama stub)", { skip }, () =
     const second = await pollRun(srv.base, again.json.run.id, { timeout: 10000 });
     assert.equal(second.status, "succeeded", `second live run failed: ${second.error}`);
     assert.equal(second.output.text, stubReply);
+  });
+
+  test("Ollama config.think reaches /api/chat, is normalised, and an unusable value fails before any request", { timeout: 20000 }, async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const engines = (await get(srv.base, "/api/engines")).json.engines;
+    const engine = engines.find((e) => e.name === "Stub Ollama");
+    assert.ok(engine, "the stub engine from the previous test should still be registered");
+    const pipelines = (await get(srv.base, "/api/pipelines")).json.pipelines;
+    const pipeline = pipelines.find((p) => p.name === "Live stub question");
+    assert.ok(pipeline, "the live pipeline from the previous test should still exist");
+
+    try {
+      const enabled = await patch(srv.base, `/api/engines/${engine.id}`, { config: { think: true } });
+      assert.equal(enabled.status, 200, enabled.text.slice(0, 240));
+      assert.equal(enabled.json.engine.config.think, true);
+      assert.equal(enabled.json.engine.kind, "ollama", "patching config keeps the engine kind");
+      assert.equal(enabled.json.engine.name, "Stub Ollama", "patching config keeps the engine name");
+
+      chatRequests.length = 0;
+      const first = await post(srv.base, "/api/runs", { pipelineId: pipeline.id, inputs: { question: "Think briefly about patch cables." } });
+      assert.equal(first.status, 202, first.text.slice(0, 240));
+      const firstRun = await pollRun(srv.base, first.json.run.id, { timeout: 10000 });
+      assert.equal(firstRun.status, "succeeded", `run with think:true failed: ${firstRun.error}`);
+      assert.equal(chatRequests.length, 1);
+      assert.equal(chatRequests[0].think, true, "config.think: true should be sent as a top-level think field");
+
+      const level = await patch(srv.base, `/api/engines/${engine.id}`, { config: { think: " HIGH " } });
+      assert.equal(level.status, 200, level.text.slice(0, 240));
+      chatRequests.length = 0;
+      const second = await post(srv.base, "/api/runs", { pipelineId: pipeline.id, inputs: { question: "Think at a level about patch cables." } });
+      assert.equal(second.status, 202, second.text.slice(0, 240));
+      const secondRun = await pollRun(srv.base, second.json.run.id, { timeout: 10000 });
+      assert.equal(secondRun.status, "succeeded", `run with think:" HIGH " failed: ${secondRun.error}`);
+      assert.equal(chatRequests.length, 1);
+      assert.equal(chatRequests[0].think, "high", "reasoning levels should be trimmed and lowercased");
+
+      chatRequests.length = 0;
+      const bad = await patch(srv.base, `/api/engines/${engine.id}`, { config: { think: "sometimes" } });
+      if (bad.status === 200) {
+        const rejected = await post(srv.base, "/api/runs", { pipelineId: pipeline.id, inputs: { question: "Should never reach the engine." } });
+        assert.equal(rejected.status, 202, rejected.text.slice(0, 240));
+        const badRun = await pollRun(srv.base, rejected.json.run.id, { timeout: 10000 });
+        assert.equal(badRun.status, "failed", "an unusable think value should fail the run");
+        assert.match(badRun.error, /think/i, `the failure should name the think option: ${badRun.error}`);
+        assert.ok(!/\n\s+at\s/.test(badRun.error), "the failure must not leak a stack trace");
+        assert.deepEqual(badRun.steps.map((s) => s.status), ["failed", "skipped"]);
+        assert.equal(chatRequests.length, 0, "no /api/chat request may be made with an unusable think value");
+      } else {
+        assert.equal(bad.status, 400, `an unusable think value should either be refused (400) or fail the run: ${bad.status} ${bad.text.slice(0, 200)}`);
+        assert.match(bad.json.error, /think/i);
+      }
+    } finally {
+      await patch(srv.base, `/api/engines/${engine.id}`, { config: {} });
+    }
+    const cleared = await get(srv.base, `/api/engines/${engine.id}`);
+    assert.equal(cleared.status, 200, cleared.text.slice(0, 240));
+    assert.equal(cleared.json.engine.config.think, undefined, "clearing config.think should restore the default request body");
   });
 
   test("an engine whose server goes away reports offline on refresh and fails runs cleanly", async (t) => {
