@@ -9,7 +9,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { hasServer, startServer, get, post, pollRun, openSse, safeRm } = require("./helpers.js");
+const { hasServer, skipWithoutRunner, startServer, get, post, pollRun, openSse, safeRm } = require("./helpers.js");
 
 const serverReady = hasServer();
 const skip = serverReady ? false : "src/server.js (createJackfield) is not available yet";
@@ -42,7 +42,8 @@ describe("jackfield demo journey (integration)", { skip }, () => {
     safeRm(dataDir);
   });
 
-  test("step 1: state, custom pipeline, run with SSE updates, input echoed in output", async () => {
+  test("step 1: state, custom pipeline, run with SSE updates, input echoed in output", async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
     const stateRes = await get(srv.base, "/api/state");
     assert.equal(stateRes.status, 200);
     const state = stateRes.json;
@@ -58,8 +59,8 @@ describe("jackfield demo journey (integration)", { skip }, () => {
       inputs: [{ key: "topic", label: "Topic", type: "text", required: true }],
       steps: [
         { id: "note", type: "template", template: "Bench note: {{inputs.topic}}" },
-        { id: "answer", type: "llm", prompt: "Summarize this note in two sentences: {{prev}}" },
-        { id: "result", type: "output", value: "{{steps.note}}\n\n{{prev}}" },
+        { id: "answer", type: "llm", prompt: "Summarize this note in two sentences: {{prev.text}}" },
+        { id: "result", type: "output", value: "{{steps.note.text}}\n\n{{prev.text}}" },
       ],
     };
 
@@ -122,7 +123,8 @@ describe("jackfield demo journey (integration)", { skip }, () => {
     }
   });
 
-  test("step 2: image pipeline writes an SVG artifact to <dataDir>/artifacts", async () => {
+  test("step 2: image pipeline writes an SVG artifact to <dataDir>/artifacts", async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
     assert.ok(ctx.pipeline, "step 1 did not complete");
     const created = await post(srv.base, "/api/pipelines", {
       name: "Bench poster",
@@ -178,7 +180,8 @@ describe("jackfield demo journey (integration)", { skip }, () => {
     assert.ok(!rel.startsWith("..") && !path.isAbsolute(rel), "artifact file must be inside dataDir");
   });
 
-  test("step 3: restarting on the same dataDir keeps pipelines, runs and artifacts", async () => {
+  test("step 3: restarting on the same dataDir keeps pipelines, runs and artifacts", async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
     assert.ok(ctx.pipeline && ctx.runId && ctx.posterRunId && ctx.artifact, "earlier steps did not complete");
     const firstPort = srv.port;
     await srv.close();

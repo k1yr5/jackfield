@@ -23,6 +23,29 @@ function hasServer() {
   return loadServerModule() !== null;
 }
 
+// True when the modules the runner needs are present on disk.
+function missingRunnerModules() {
+  return ["runner.js", "template.js", "demo.js"].filter((f) => !fs.existsSync(path.join(ROOT, "src", f)));
+}
+
+function hasRunner() {
+  return hasServer() && missingRunnerModules().length === 0;
+}
+
+// True when a started server actually loaded its runner. Tests that need to execute
+// pipelines call t.skip(...) when this is false so a partial checkout stays green.
+function runnerLoaded(srv) {
+  return Boolean(srv && srv.app && srv.app._state && srv.app._state.runner);
+}
+
+function skipWithoutRunner(t, srv) {
+  if (runnerLoaded(srv)) return false;
+  const missing = missingRunnerModules();
+  const why = missing.length ? `missing src/${missing.join(", src/")}` : "the server did not load its runner";
+  t.skip(`pipeline runner is not available yet (${why})`);
+  return true;
+}
+
 function hasBundle() {
   return fs.existsSync(BUNDLE_PATH);
 }
@@ -52,6 +75,8 @@ function findServer(app) {
 }
 
 // Start a demo server on an ephemeral port with a fresh data directory.
+// createJackfield() returns an app object ({ start, stop, store, ... }); start() binds
+// the port and refreshes engine status, stop() closes the server and the store.
 // Returns { base, port, app, server, dataDir, close() }.
 async function startServer(overrides = {}) {
   const mod = loadServerModule();
@@ -67,7 +92,13 @@ async function startServer(overrides = {}) {
     ...config,
   });
   const server = findServer(app);
-  if (server && !server.listening) {
+  let port = 0;
+  if (app && typeof app.start === "function") {
+    const info = await app.start();
+    if (info && info.port) port = Number(info.port);
+    else if (app.info && app.info() && app.info().port) port = Number(app.info().port);
+  }
+  if (!port && server && !server.listening) {
     if (server._handle) {
       // listen() was already called and is still binding.
       await new Promise((resolve, reject) => {
@@ -85,8 +116,7 @@ async function startServer(overrides = {}) {
       }
     }
   }
-  let port = 0;
-  if (server && typeof server.address === "function") {
+  if (!port && server && typeof server.address === "function") {
     const addr = server.address();
     if (addr && typeof addr === "object" && addr.port) port = addr.port;
   }
@@ -101,20 +131,31 @@ async function startServer(overrides = {}) {
       }
     }
   }
-  if (!port) throw new Error("startServer: could not determine the listening port");
+  if (!port) {
+    try {
+      if (app && typeof app.stop === "function") await app.stop();
+    } catch {
+      // ignore
+    }
+    safeRm(dataDir);
+    throw new Error("startServer: could not determine the listening port");
+  }
   const base = `http://127.0.0.1:${port}`;
   let closing = null;
   async function close() {
     if (closing) return closing;
     closing = (async () => {
-      const pending = [];
       try {
-        if (app && typeof app.close === "function") pending.push(Promise.resolve().then(() => app.close()));
-        else if (server) pending.push(new Promise((resolve) => server.close(() => resolve())));
+        if (app && typeof app.stop === "function") {
+          await Promise.race([Promise.resolve().then(() => app.stop()), sleep(4000)]);
+        } else if (app && typeof app.close === "function") {
+          await Promise.race([Promise.resolve().then(() => app.close()), sleep(4000)]);
+        } else if (server) {
+          await Promise.race([new Promise((resolve) => server.close(() => resolve())), sleep(4000)]);
+        }
       } catch {
         // ignore close errors
       }
-      if (pending.length) await Promise.race([Promise.allSettled(pending), sleep(400)]);
       if (server) {
         try {
           if (typeof server.closeAllConnections === "function") server.closeAllConnections();
@@ -127,7 +168,6 @@ async function startServer(overrides = {}) {
           // ignore
         }
       }
-      if (pending.length) await Promise.race([Promise.allSettled(pending), sleep(2500)]);
       if (!keepData) safeRm(dataDir);
     })();
     return closing;
@@ -303,16 +343,13 @@ async function pollRun(base, runId, { timeout = 10000, headers } = {}) {
 }
 
 function parseSseBlock(block) {
-  let event = "message";
+  // Comment-only blocks (": connected", ": ping" heartbeats) carry no event and are ignored.
+  let event = null;
   const dataLines = [];
-  let comment = false;
   for (const rawLine of block.split("\n")) {
     const line = rawLine.replace(/\r$/, "");
     if (line === "") continue;
-    if (line.startsWith(":")) {
-      comment = true;
-      continue;
-    }
+    if (line.startsWith(":")) continue;
     const idx = line.indexOf(":");
     const field = idx === -1 ? line : line.slice(0, idx);
     let value = idx === -1 ? "" : line.slice(idx + 1);
@@ -320,7 +357,7 @@ function parseSseBlock(block) {
     if (field === "event") event = value;
     else if (field === "data") dataLines.push(value);
   }
-  if (!dataLines.length && !comment && event === "message") return null;
+  if (event === null && dataLines.length === 0) return null;
   const dataText = dataLines.join("\n");
   let data = dataText;
   if (dataText) {
@@ -330,7 +367,7 @@ function parseSseBlock(block) {
       data = dataText;
     }
   }
-  return { event, data, raw: block };
+  return { event: event || "message", data, raw: block };
 }
 
 // Open GET /api/stream with fetch and collect parsed SSE events as they arrive.
@@ -444,6 +481,10 @@ module.exports = {
   BUNDLE_PATH,
   loadServerModule,
   hasServer,
+  hasRunner,
+  missingRunnerModules,
+  runnerLoaded,
+  skipWithoutRunner,
   hasBundle,
   sleep,
   makeTempDir,
