@@ -1305,3 +1305,40 @@ test("transcribe/speak: a timeout while the reply body is still streaming aborts
     }
   );
 });
+
+test("transcribe/speak/listModels: positive sub-millisecond timeouts hit the 50 ms http floor instead of the 60 s default", async () => {
+  await withServer(
+    (req, res) => {
+      // Same slow reply for every route: any adapter that ignored the timeout would wait long here.
+      delayedReply(res, 1500, () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ text: "too late", data: [{ id: "late-model" }] }));
+      });
+    },
+    async (origin) => {
+      const file = { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" };
+      const timedOutAt50 = (err) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /did not answer within 50 ms/);
+        assert.equal(err.code, "ETIMEOUT");
+        return true;
+      };
+
+      const started = Date.now();
+      // 0.5 ms must not round down to 0 and be read as "no timeout given".
+      await assert.rejects(transcribe({ engine: { url: origin }, model: "whisper-1", file, timeoutMs: 0.5 }), timedOutAt50);
+      await assert.rejects(speak({ engine: { url: origin }, model: "tts-1", text: "hi", timeoutMs: 0.5 }), timedOutAt50);
+      await assert.rejects(listModels({ url: origin }, "stt", { timeoutMs: 0.5 }), timedOutAt50);
+      // Numeric strings, values just under 1 ms and engine.config.timeoutMs take the same path.
+      await assert.rejects(transcribe({ engine: { url: origin }, model: "whisper-1", file, timeoutMs: "0.5" }), timedOutAt50);
+      await assert.rejects(speak({ engine: { url: origin }, model: "tts-1", text: "hi", timeoutMs: 0.99 }), timedOutAt50);
+      await assert.rejects(listModels({ url: origin, config: { timeoutMs: 0.5 } }, "tts"), timedOutAt50);
+      await assert.rejects(
+        transcribe({ engine: { url: origin, config: { timeoutMs: 0.5 } }, model: "whisper-1", file }),
+        timedOutAt50
+      );
+      await assert.rejects(speak({ engine: { url: origin, config: { timeoutMs: "0.5" } }, model: "tts-1", text: "hi" }), timedOutAt50);
+      assert.ok(Date.now() - started < 1400, "every call rejects at the floor, well before the slow reply");
+    }
+  );
+});

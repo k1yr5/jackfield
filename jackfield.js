@@ -2307,7 +2307,9 @@ function timeoutFor(value, fallback, engine) {
   for (const raw of candidates) {
     if (raw === undefined || raw === null || raw === "") continue;
     const n = Number(raw);
-    if (Number.isFinite(n) && n > 0) return Math.floor(n);
+    // Floor at 1 ms: a positive sub-millisecond value (0.5) must not round down to 0,
+    // because http.js treats 0 as "unset" and would silently wait the 60 s default.
+    if (Number.isFinite(n) && n > 0) return Math.max(1, Math.floor(n));
   }
   return fallback;
 }
