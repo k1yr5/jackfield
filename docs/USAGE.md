@@ -153,6 +153,22 @@ ssh -L 4340:127.0.0.1:4340 you@server
 
 If you must expose the port, put a TLS-terminating reverse proxy in front of jackfield and use a token. Do not expose plain HTTP directly to the internet.
 
+## Install and packaging
+
+Running `jackfield.js` directly is the whole install. The repository also carries packaging for machines that prefer something else; all of it runs the same single-file server.
+
+- **Installer script (`scripts/install.sh`).** Downloads `jackfield.js` for `main` (or `VERSION=<tag or branch>`) and puts it at `/usr/local/bin/jackfield` when that directory is writable, otherwise at `./jackfield.js`. Set `DEST=<path>` to choose a destination file, or a directory ending in `/`. It needs Node.js 22.5 or newer and `curl` or `wget`, and does not run npm. The header of the script shows the download commands if you prefer to read it before running it.
+- **Docker (`Dockerfile`).** `docker build -t jackfield .`, then:
+
+  ```bash
+  docker run --rm -p 127.0.0.1:4340:4340 -v jackfield-data:/data \
+    -e JACKFIELD_TOKEN="$(openssl rand -hex 24)" jackfield
+  ```
+
+  Open `http://127.0.0.1:4340/?token=<the token>`. Inside the container jackfield listens on `0.0.0.0`, so a token is always required; if you leave `JACKFIELD_TOKEN` out, jackfield makes one and prints the login URL once in `docker logs`. The image ships the prebuilt bundle with no npm install and keeps its data in `/data`.
+- **Compose (`docker-compose.yml`).** Put `JACKFIELD_TOKEN=<secret>` in a `.env` file next to the Compose file (ignored by git) or export it, then run `docker compose up -d --build`. The port is published on `127.0.0.1:4340` only, and data lives in the `jackfield-data` volume. To reach engines running on the host, uncomment `extra_hosts` in the file and register them as `http://host.docker.internal:<port>`; those engines must listen on an address Docker can reach, not only host loopback.
+- **systemd (`packaging/jackfield.service`).** A hardened unit that runs as the `jackfield` user from `/opt/jackfield`, keeps data in `/var/lib/jackfield`, and reads an optional `/etc/jackfield/jackfield.env` for `JACKFIELD_TOKEN` (plus optional host, port or data overrides). The setup commands are in the comments at the top of the unit file.
+
 ## Connecting engines
 
 An engine is one HTTP endpoint you have already started. jackfield stores its kind, name, URL, enabled flag and a small JSON config.
@@ -573,7 +589,7 @@ When a token is configured, send it as `X-Jackfield-Token: <secret>` or `Authori
 | `GET` | `/api/pipelines` | `{pipelines}`, built-ins first, then most recently updated. |
 | `POST` | `/api/pipelines` | Create a pipeline. `201` `{pipeline}`. |
 | `GET` | `/api/pipelines/:id` | `{pipeline}`. |
-| `PUT` | `/api/pipelines/:id` | Replace a pipeline. `200` `{pipeline}`. |
+| `PUT` | `/api/pipelines/:id` | Update a pipeline; fields left out keep their current values. `200` `{pipeline}`. |
 | `DELETE` | `/api/pipelines/:id` | Remove a pipeline. `200` `{ok:true}`. |
 | `POST` | `/api/pipelines/:id/duplicate` | Copy a pipeline as a non-builtin with a unique name. `201` `{pipeline}`. |
 | `POST` | `/api/runs` | Start a run from `{pipelineId, inputs}`. `202` `{run}`. |

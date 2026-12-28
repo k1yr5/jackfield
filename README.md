@@ -82,6 +82,8 @@ Or copy the single file `jackfield.js` anywhere and run `node jackfield.js --dem
 a starter such as *Voice memo → summary* or *Prompt → image*, and press **Run**. Data lands in
 `./jackfield-data` unless you pass `--data <dir>`.
 
+Prefer a container or a service? `Dockerfile`, `docker-compose.yml`, `packaging/jackfield.service` and `scripts/install.sh` are in the repository; [docs/USAGE.md](docs/USAGE.md#install-and-packaging) has the commands.
+
 ## Connect your real engines
 
 Start your engine, then add it under **Engines** (or press **Discover engines**). Each kind
@@ -180,6 +182,7 @@ Details and non-goals: [docs/SECURITY.md](docs/SECURITY.md) and
 - [docs/USAGE.md](docs/USAGE.md) — CLI flags, environment variables, data directory, pipelines, API
 - [docs/ENGINES.md](docs/ENGINES.md) — the exact HTTP calls behind every engine kind
 - [docs/FAQ.md](docs/FAQ.md) — honest answers to the usual questions
+- [docs/CREDITS.md](docs/CREDITS.md) — artwork and illustration credits
 - [docs/SECURITY.md](docs/SECURITY.md) · [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) — security posture
 - [CONTRIBUTING.md](CONTRIBUTING.md) — how to build, test and send a change
 - [CHANGELOG.md](CHANGELOG.md) — what shipped in each version

@@ -42,8 +42,9 @@ The first release: one file that connects the local engines you already run.
   `POST /api/runs` starts a run, `GET /api/stream` pushes `hello` and `run` events with 15-second
   heartbeats (up to 24 listeners), `GET /api/artifacts/:id` serves files inline or as a download.
 - **Storage.** SQLite database (`engines`, `pipelines`, `runs`, `artifacts`, `settings`) plus
-  `artifacts/` files under the data directory; the newest 300 runs are kept. Deleting the data
-  directory resets everything.
+  `artifacts/` files under the data directory; finished runs beyond roughly 300 are pruned
+  together with their artifacts when a new run starts, and deleting the data directory resets
+  everything.
 - **Security posture.** Loopback-only by default with a Host header guard, one shared token for
   remote binds (`X-Jackfield-Token`, `Authorization: Bearer`, or an HttpOnly `jf_token` cookie
   after the `?token=` exchange), JSON body limit of 512 KB, upload cap of 20 MB with a MIME
