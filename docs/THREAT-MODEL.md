@@ -8,7 +8,7 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (code at `3947a64`, thirty-fifth review pass; deltas re-checked since `2f6a2bd`: `27fb554` runner forwards the configured per-engine timeout (clamped 1..2147483647 ms), `979a2c1`/`a3b3723` assets and credits, `4cb3cc8` docs (the real 100,000-character prompt cap), `4e40fc4` screenshots, `bea8b3b` the skip link focuses `#main` without writing the hash, `7aac8b0`/`fa3bd40` live API test records, `5dda994` demo extracts tasks from pasted notes that end with a question (start-anchored label strip with bounded `{1,30}`, linear; 100k-char prompts stay under 20 ms), `38b9075` credits, `343c7a1` audio infers the transcribe part mime from the filename extension only when the caller sent no usable mime type (explicit mime wins, unknown or dot-only extensions keep the generic default), `342a6b0`/`699c5d7` this document's status, `9c48faa` the Docker HEALTHCHECK falls back to a one-time `/?token=` cookie exchange using the probe's own environment token when that token cannot travel in an HTTP header (the server never logs query strings, a wrong token still fails, CI pins both paths), `9682a38` tests only, `1eab081` stacked runs layout CSS, `fd9fd92` audio ignores non-string language values and trims/lowercases capability names, `677dc08` openai strips chained pasted `/v1/...` endpoint suffixes in one linear pass on the path only (host untouched), `0e37fb1` runner lets image steps run with an empty model when none resolves (LLM/STT/TTS still require one; `generate()` takes no model), `3947a64` screenshots; before that at `2f6a2bd`, thirty-fourth review pass; deltas re-checked since `348e42a`: `e48efda` server header/target tests only, `b4f2375` screenshots, `edf8ee2` audio BOM-prefixed UTF-16 text is never sniffed as MPEG audio, `ff41074` runner tests only, `0a18a4a`/`ec0fe56` assets and docs, `d41240f` demo punctuation-only prompt handling and factual opener wording (plain text), `dc8a974`/`1b1217b` tests only, `df17d6b` openai content-filter error message (fixed text), `2f6a2bd` installer runs the downloaded bundle with `--version` before replacing anything and CI covers it; late `27fb554` runner forwards `engine.config.timeoutMs` (floored, clamped to 1 ms..2^31-1; junk ignored) to chat/transcribe/speak/generate, `979a2c1`/`a3b3723` add two illustrations; before that at `348e42a`, thirty-third review pass; deltas re-checked since `bce0014`: `52ded39` runner test only, `0f6d60c` demo choice-question comparisons, `bf6c9b2` build flag validation, `5d77f8e` compact-rail chip CSS, `348e42a` API boundary test only; before that at `bce0014`, thirty-second review pass; deltas re-checked since `53d9c3e`: `5e735d3`/`be0944c` late from the previous pass, `cba78f3` docs only, `3a662ec`/`6d1c3dd` assets and credits, then `bce0014` in this pass; before that at `53d9c3e`, thirty-first review pass; deltas re-checked since `8792677`: `e222bf0`/`9c0de09` docs and assets only, then `e8fa73f`/`5e63ade`/`c77f4eb`/`ee4bb3e`/`af90b38`/`f22f20c`/`857508c`/`53d9c3e` in this pass; before that at `8792677` plus late `2f89775`/`1e35be4`, thirtieth review pass; deltas re-checked since `5a76e29`: `b368bc6`/`bc33a33`/`7af1297` late from the previous pass, then `744334e`/`1db1908`/`a2d457e`/`80f3d3a`/`3c16e33`/`3690546`/`8792677` in this pass and `2f89775`/`1e35be4` late during the push; before that `47be0c4`/`e01aaa6`/`a0a8636`/`5180c4f`/`b92d506` in the twenty-ninth, `06b7f5d`/`be70848`/`aff6e04`/`85197a1`/`8c90a4d` in the twenty-eighth, `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd`/`4fbadc7`/`9ff7593` in the twenty-seventh, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (code at `b55fb38`, thirty-sixth review pass; deltas re-checked since `3947a64`: `0c384cc` store stamps and inserts new pipelines, runs and artifacts in one immediate transaction (statements, ids and returned rows unchanged), `a47ac8e` API reference tables and the curl block get captions and region labels for scrolling (static text via the existing DOM helpers), `ed3d000` docs only, `4452737` this document and the review notes, `684872f` demo evaluates bare arithmetic prompts with a small hand-written parser (candidate <= 160 and expression <= 120 characters, no `eval`; lead-in regex timed under 1 ms at 100k characters), `feccc95` CI verifies the healthcheck cookie fallback for a whitespace-padded token, `ed83247`/`a0c0b62` illustrations and credits, `975577b`/`b7cbd2b` tests only, `b55fb38` audio validates ID3v2 and MPEG frame headers before sniffing an undeclared reply as MP3 (stricter, no new input path); before that at `3947a64`, thirty-fifth review pass; deltas re-checked since `2f6a2bd`: `27fb554` runner forwards the configured per-engine timeout (clamped 1..2147483647 ms), `979a2c1`/`a3b3723` assets and credits, `4cb3cc8` docs (the real 100,000-character prompt cap), `4e40fc4` screenshots, `bea8b3b` the skip link focuses `#main` without writing the hash, `7aac8b0`/`fa3bd40` live API test records, `5dda994` demo extracts tasks from pasted notes that end with a question (start-anchored label strip with bounded `{1,30}`, linear; 100k-char prompts stay under 20 ms), `38b9075` credits, `343c7a1` audio infers the transcribe part mime from the filename extension only when the caller sent no usable mime type (explicit mime wins, unknown or dot-only extensions keep the generic default), `342a6b0`/`699c5d7` this document's status, `9c48faa` the Docker HEALTHCHECK falls back to a one-time `/?token=` cookie exchange using the probe's own environment token when that token cannot travel in an HTTP header (the server never logs query strings, a wrong token still fails, CI pins both paths), `9682a38` tests only, `1eab081` stacked runs layout CSS, `fd9fd92` audio ignores non-string language values and trims/lowercases capability names, `677dc08` openai strips chained pasted `/v1/...` endpoint suffixes in one linear pass on the path only (host untouched), `0e37fb1` runner lets image steps run with an empty model when none resolves (LLM/STT/TTS still require one; `generate()` takes no model), `3947a64` screenshots; before that at `2f6a2bd`, thirty-fourth review pass; deltas re-checked since `348e42a`: `e48efda` server header/target tests only, `b4f2375` screenshots, `edf8ee2` audio BOM-prefixed UTF-16 text is never sniffed as MPEG audio, `ff41074` runner tests only, `0a18a4a`/`ec0fe56` assets and docs, `d41240f` demo punctuation-only prompt handling and factual opener wording (plain text), `dc8a974`/`1b1217b` tests only, `df17d6b` openai content-filter error message (fixed text), `2f6a2bd` installer runs the downloaded bundle with `--version` before replacing anything and CI covers it; late `27fb554` runner forwards `engine.config.timeoutMs` (floored, clamped to 1 ms..2^31-1; junk ignored) to chat/transcribe/speak/generate, `979a2c1`/`a3b3723` add two illustrations; before that at `348e42a`, thirty-third review pass; deltas re-checked since `bce0014`: `52ded39` runner test only, `0f6d60c` demo choice-question comparisons, `bf6c9b2` build flag validation, `5d77f8e` compact-rail chip CSS, `348e42a` API boundary test only; before that at `bce0014`, thirty-second review pass; deltas re-checked since `53d9c3e`: `5e735d3`/`be0944c` late from the previous pass, `cba78f3` docs only, `3a662ec`/`6d1c3dd` assets and credits, then `bce0014` in this pass; before that at `53d9c3e`, thirty-first review pass; deltas re-checked since `8792677`: `e222bf0`/`9c0de09` docs and assets only, then `e8fa73f`/`5e63ade`/`c77f4eb`/`ee4bb3e`/`af90b38`/`f22f20c`/`857508c`/`53d9c3e` in this pass; before that at `8792677` plus late `2f89775`/`1e35be4`, thirtieth review pass; deltas re-checked since `5a76e29`: `b368bc6`/`bc33a33`/`7af1297` late from the previous pass, then `744334e`/`1db1908`/`a2d457e`/`80f3d3a`/`3c16e33`/`3690546`/`8792677` in this pass and `2f89775`/`1e35be4` late during the push; before that `47be0c4`/`e01aaa6`/`a0a8636`/`5180c4f`/`b92d506` in the twenty-ninth, `06b7f5d`/`be70848`/`aff6e04`/`85197a1`/`8c90a4d` in the twenty-eighth, `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd`/`4fbadc7`/`9ff7593` in the twenty-seventh, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -1552,6 +1552,89 @@ finding:
   most one concatenation of the first oversized piece is made, so work is linear in the reply
   length. The result is still trimmed by the existing error builder into the same engine-error
   path (stored/streamed as text, no regex, path, header or HTML use). No new request or surface.
+
+Re-checked at `b55fb38` (thirty-sixth pass; commits `3947a64`..`b55fb38`): **no open finding.**
+Deltas since the thirty-fifth pass, by sink class:
+- `0c384cc` `src/store.js:351-371, 448-477, 531-558` (+ `tests/store.test.js`): `addPipeline()`,
+  `addRun()` and `addArtifact()` now allocate the sequencing stamp and run the parameterized
+  `INSERT` (and return `store.get*()` of the new row) inside the same `writeTransaction()` immediate
+  transaction. `explicitCreatedAt` is still `String(run.createdAt)` / `String(meta.createdAt)` when
+  supplied and `nextStamp()` otherwise; SQL text, bound parameters, ids and returned shapes are
+  unchanged. `writeTransaction()` still joins a caller-managed transaction via `db.isTransaction`
+  (probe fallback for older Node builds) and rolls back on throw. No new input path or output
+  surface.
+- `684872f` `src/demo.js:1002-1123` (+ rebuilt `jackfield.js`, `docs/DEMO.md`,
+  `tests/demo.test.js`): plain arithmetic prompts ("what is 17 * 23", "calculate (12 + 8) / 4") are
+  evaluated by a hand-written recursive-descent parser, not `eval`/`Function`. Input is
+  `questionCandidate(prompt)` capped at 160 characters; `arithmeticExpression()` rewrites only a
+  closed list of fixed operators/words and accepts only `first.length <= 160`, `expr.length <= 120`,
+  and `/^[\d\s+\-*/().]+$/` with at least one digit and one operator. `parseArithmetic()` recurses
+  only on parentheses, unary signs and primaries inside that 120-character expression (depth bounded
+  by the expression length, no stack risk), throws on trailing input, division by zero and
+  non-finite results, and `arithmeticReply()` refuses `|value| >= 1e15`. The `ARITH_LEAD` prefix regex
+  is start-anchored with a closed alternation, fixed suffixes and no nested unbounded quantifier;
+  timed at 100k-char adversarial prompts (`so and but ...`, `and ... calculate`): 0.99-1.0 ms.
+  Output is a plain-text string (the normalized expression contains only digits, spaces and
+  `+-*/().`), rendered as text like every other reply; no new sink.
+- `b55fb38` `src/engines/audio.js:214-243, 258-259` (+ rebuilt `jackfield.js`,
+  `tests/engines-audio.test.js`): `sniffAudioMime()` now calls `hasId3Header(buf)` (length >= 10,
+  literal `ID3`, major version 2..4, revision not 0xFF, flag low nibble zero, four syncsafe size
+  bytes) and `looksLikeMpegFrame(buf)` (length >= 4, 11-bit sync, version/layer not reserved,
+  bitrate index not 1111, sample-rate index not 11) instead of looser prefix checks. Pure byte tests,
+  O(1), only tighten which undeclared/generic replies are classified as `audio/mpeg`; real ID3/MPEG
+  fixtures and the UTF-16 text rejection stay intact, and `resolveSpeakMime()`'s allow-list and
+  text-rejection paths are untouched.
+- `a47ac8e` `src/ui/app.js:3510-3544, 3603-3640` (+ rebuilt `ui/bundle.js`, `jackfield.js`):
+  `apiTable()` accepts a static `{ label, caption }` options object and adds a `caption` (text via
+  `mk`), `role="region"`, `aria-label` and `tabindex="0"` on the table wrapper; the curl block gets
+  static `role="region"`, `aria-label`, `tabindex`. All values are fixed literals from the API page,
+  inserted with the existing `mk()`/`setAttribute` helpers; no HTML-string sink and no data reaches
+  these attributes.
+- `feccc95` `.github/workflows/ci.yml:1064-1105`: CI adds a second container run with a
+  whitespace-padded token; it requires 401 without a token, runs the image's own healthcheck probe
+  (must succeed), runs it with the trimmed token (must fail) and waits for `healthy`. The padded
+  value is a literal CI test credential, no new trigger, permission, secret or action; it is passed
+  by `--env` as before.
+- `ed3d000` docs only; `4452737` this document and the review notes; `975577b`, `b7cbd2b` tests only;
+  `ed83247`, `a0c0b62` illustration PNGs and `docs/CREDITS.md`.
+
+Re-verified in source on the tree at `b55fb38` (files unchanged since the thirty-fifth pass):
+- Token gate `src/server.js:897-951`: `authenticate()` checks `X-Jackfield-Token`,
+  `Authorization: Bearer`, GET/HEAD-only `?token=` and the HMAC-derived cookie through
+  `constantTimeEquals()` (SHA-256 both sides then `timingSafeEqual`); a valid `?token=` 303s to the
+  same pathname/query with `token` deleted, sets `HttpOnly; SameSite=Strict` and
+  `Cache-Control: no-store`; failures get 401 JSON or the CSP-protected token page;
+  `src/server.js:883-895, 932-935` Host guard unchanged (applies when no token is configured;
+  token = admin).
+- Artifact response `src/server.js:830-848`: `servedArtifactMime()` + `ARTIFACT_MIMES` allow-list
+  decides `inline` vs `attachment`; every artifact response carries `ARTIFACT_CSP`
+  (`default-src 'none'; style-src 'unsafe-inline'; sandbox`), `nosniff` (via `SECURITY_HEADERS`),
+  `Cross-Origin-Resource-Policy: same-origin` and a sanitized ASCII `filename`; uploaded or demo
+  SVG/HTML cannot run script when opened directly. Upload cap `MAX_UPLOAD_BYTES` is checked on the
+  declared length and while reading (`src/server.js:812-828`); `JSON_LIMIT` 512 KB;
+  `MAX_SSE_CLIENTS = 24`; `MAX_RUNS_KEPT = 300`.
+- Engine I/O `src/engines/http.js:58`: the only engine `fetch(` in `src/` uses `redirect: "error"`;
+  every body goes through `readCapped()` (`fetchJson` 16 MB, `fetchBuffer` 64 MB, error bodies
+  <= 64 KB); discovery still probes only the fixed 8-entry `127.0.0.1` list in `registry.js`;
+  `src/cli.js:173` `spawn` uses fixed argv for `--open`.
+- UI sink scan: no `innerHTML` / `outerHTML` / `insertAdjacentHTML` / `document.write` / `srcdoc` /
+  `eval` / `new Function` in `src/ui/app.js`; the only `fetch(` is the same-origin wrapper at
+  `src/ui/app.js:325`.
+- `docs/SECURITY.md` and root `SECURITY.md` re-read: GitHub Security Advisories-only private
+  reporting, 72 h acknowledgment, 0.1.x supported, only your own instance, no DoS, no public
+  disclosure, token = admin. Unchanged and accurate.
+
+Checks this pass:
+- `node scripts/build.mjs --check` -> OK (17 modules; `bundle.js` + `jackfield.js` up to date).
+- Full `node --test tests` at `b55fb38` -> 635 tests, 632 pass, 0 fail, 3 skipped (POSIX-only
+  permission tests on Windows), 0 todo.
+- `ARITH_LEAD` timing at 100k-char adversarial prompts -> 0.99-1.0 ms.
+
+**Open items: none.** Informational for 0.1.x: `SR-020` only.
+Next concrete improvement: add a `tests/demo.test.js` case pinning that markup or letters in an
+arithmetic prompt ("what is <b>2</b> + 2", "what is 2 + alert(1)") do not take the arithmetic path
+(no expression echo), and that deeply nested parentheses over the 120-character expression budget
+fall through to the ordinary question reply without throwing.
 
 ## 8. Reporting
 
