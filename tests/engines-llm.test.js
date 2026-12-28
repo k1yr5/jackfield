@@ -961,6 +961,54 @@ test("ollama tolerates pasted /api/tags and /api/chat endpoint URLs", async () =
   );
 });
 
+test("both adapters report empty HTTP replies (200 or 204, no body) with a clear message", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/api/tags") {
+        res.writeHead(204);
+        return res.end();
+      }
+      if (record.url === "/api/chat" || record.url === "/v1/models") {
+        res.writeHead(200, { "Content-Type": "application/json", "Content-Length": "0" });
+        return res.end();
+      }
+      res.writeHead(204);
+      res.end();
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      await assert.rejects(ollama.listModels(engine), (err) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.message, `Ollama at ${origin} sent an empty reply to the model-list request (expected a JSON object listing models).`);
+        return true;
+      });
+      await assert.rejects(ollama.chat({ engine, model: "m", prompt: "hi" }), (err) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.message, `Ollama at ${origin} sent an empty reply to the chat request (expected a JSON object).`);
+        return true;
+      });
+      await assert.rejects(openai.listModels(engine), (err) => {
+        assert.ok(err instanceof Error);
+        assert.equal(
+          err.message,
+          `OpenAI-compatible engine at ${origin}/v1 sent an empty reply to the model-list request (expected a JSON object listing models).`
+        );
+        return true;
+      });
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "hi" }), (err) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.message, `OpenAI-compatible engine at ${origin}/v1 sent an empty reply to the chat request (expected a JSON object).`);
+        return true;
+      });
+      assert.deepEqual(
+        requests.map((r) => `${r.method} ${r.url}`),
+        ["GET /api/tags", "POST /api/chat", "GET /v1/models", "POST /v1/chat/completions"]
+      );
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
+
 test("both adapters reject engine URLs that are not http(s) addresses with a clear error", async () => {
   for (const url of ["localhost:11434", "ftp://127.0.0.1:11434", "127.0.0.1:11434"]) {
     await assert.rejects(ollama.listModels({ url, config: {} }), /Ollama engine URL must start with http:\/\/ or https:\/\//, `ollama listModels ${url}`);

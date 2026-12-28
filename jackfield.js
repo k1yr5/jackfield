@@ -3284,7 +3284,10 @@ function optionNumber(value, fallback, name) {
 async function listModels(engine, options = {}) {
   const base = apiBase(engine);
   const timeoutMs = timeoutFor(options && options.timeoutMs, LIST_TIMEOUT_MS, engine);
-  const { json } = await fetchJson(joinUrl(base, "/api/tags"), { method: "GET", timeoutMs, label: LABEL });
+  const { json, text } = await fetchJson(joinUrl(base, "/api/tags"), { method: "GET", timeoutMs, label: LABEL });
+  if (text === "") {
+    throw new Error(`Ollama at ${safeUrl(base)} sent an empty reply to the model-list request (expected a JSON object listing models).`);
+  }
   if (!json || typeof json !== "object" || Array.isArray(json)) {
     throw new Error(`Ollama at ${safeUrl(base)} sent a reply in an unexpected shape (expected a JSON object listing models).`);
   }
@@ -3333,13 +3336,16 @@ async function chat(input) {
     options: { temperature: temp, num_predict: max },
   };
 
-  const { json } = await fetchJson(joinUrl(base, "/api/chat"), {
+  const { json, text: replyText } = await fetchJson(joinUrl(base, "/api/chat"), {
     method: "POST",
     json: body,
     timeoutMs: timeoutFor(timeoutMs, DEFAULT_TIMEOUT_MS, engine),
     label: LABEL,
   });
 
+  if (replyText === "") {
+    throw new Error(`Ollama at ${safeUrl(base)} sent an empty reply to the chat request (expected a JSON object).`);
+  }
   if (!json || typeof json !== "object" || Array.isArray(json)) {
     throw new Error(`Ollama at ${safeUrl(base)} sent a reply in an unexpected shape (expected a JSON object).`);
   }
@@ -3473,7 +3479,10 @@ function contentToText(content) {
 async function listModels(engine, options = {}) {
   const base = apiBase(engine);
   const timeoutMs = timeoutFor(options && options.timeoutMs, LIST_TIMEOUT_MS, engine);
-  const { json } = await fetchJson(joinUrl(base, "models"), { method: "GET", timeoutMs, label: LABEL });
+  const { json, text } = await fetchJson(joinUrl(base, "models"), { method: "GET", timeoutMs, label: LABEL });
+  if (text === "") {
+    throw new Error(`${LABEL} at ${safeUrl(base)} sent an empty reply to the model-list request (expected a JSON object listing models).`);
+  }
   if (!json || typeof json !== "object" || Array.isArray(json)) {
     throw new Error(`${LABEL} at ${safeUrl(base)} sent a reply in an unexpected shape (expected a JSON object listing models).`);
   }
@@ -3520,13 +3529,16 @@ async function chat(input) {
     max_tokens: max,
   };
 
-  const { json } = await fetchJson(joinUrl(base, "chat/completions"), {
+  const { json, text: replyText } = await fetchJson(joinUrl(base, "chat/completions"), {
     method: "POST",
     json: body,
     timeoutMs: timeoutFor(timeoutMs, DEFAULT_TIMEOUT_MS, engine),
     label: LABEL,
   });
 
+  if (replyText === "") {
+    throw new Error(`${LABEL} at ${safeUrl(base)} sent an empty reply to the chat request (expected a JSON object).`);
+  }
   if (!json || typeof json !== "object" || Array.isArray(json)) {
     throw new Error(`${LABEL} at ${safeUrl(base)} sent a reply in an unexpected shape (expected a JSON object).`);
   }
