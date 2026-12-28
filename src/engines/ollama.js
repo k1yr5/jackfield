@@ -65,7 +65,8 @@ async function listModels(engine, options = {}) {
 }
 
 // POST /api/chat -> { text, model }
-async function chat({ engine, model, system, prompt, temperature, maxTokens, timeoutMs } = {}) {
+async function chat(input) {
+  const { engine, model, system, prompt, temperature, maxTokens, timeoutMs } = input && typeof input === "object" ? input : {};
   const base = apiBase(engine);
   const modelName = typeof model === "string" ? model.trim() : "";
   if (!modelName) throw new Error("Choose a model before sending a chat request to Ollama.");

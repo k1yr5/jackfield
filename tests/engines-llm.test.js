@@ -314,9 +314,63 @@ test("ollama keeps base paths and tolerates trailing slashes", async () => {
   );
 });
 
+test("ollama honours engine.config.timeoutMs and explicit timeoutMs wins", async () => {
+  await withServer(
+    async (req, res) => {
+      await sleep(200);
+      sendJson(res, 200, { models: [{ name: "m1" }], message: { content: "late enough" } });
+    },
+    async (origin) => {
+      const shortFuse = { url: origin, config: { timeoutMs: 80 } };
+      await assert.rejects(ollama.chat({ engine: shortFuse, model: "m1", prompt: "hi" }), (err) => {
+        assert.equal(err.code, "ETIMEOUT");
+        assert.match(err.message, /did not answer within 80 ms/);
+        return true;
+      });
+      await assert.rejects(ollama.listModels(shortFuse), (err) => {
+        assert.equal(err.code, "ETIMEOUT");
+        assert.match(err.message, /did not answer within 80 ms/);
+        return true;
+      });
+      // An explicit timeoutMs overrides engine.config.timeoutMs in both directions.
+      assert.deepEqual(await ollama.chat({ engine: shortFuse, model: "m1", prompt: "hi", timeoutMs: 2000 }), {
+        text: "late enough",
+        model: "m1",
+      });
+      const generous = { url: origin, config: { timeoutMs: 2000 } };
+      assert.deepEqual(await ollama.listModels(generous), { models: [{ id: "m1", name: "m1" }] });
+      await assert.rejects(ollama.listModels(generous, { timeoutMs: 80 }), (err) => err.code === "ETIMEOUT");
+    }
+  );
+});
+
+test("ollama never echoes credentials embedded in engine.url", async () => {
+  await withServer(
+    () => {
+      throw new Error("the server must not be reached when the URL embeds credentials");
+    },
+    async (origin, requests) => {
+      const engine = { url: origin.replace("http://", "http://k1yr5:s3cr3t-pass@"), config: {} };
+      const calls = [() => ollama.listModels(engine), () => ollama.chat({ engine, model: "m", prompt: "hi" })];
+      for (const call of calls) {
+        await assert.rejects(call(), (err) => {
+          assert.ok(err instanceof Error);
+          assert.equal(/s3cr3t-pass|k1yr5/.test(err.message), false, "error message must not echo URL credentials");
+          assert.match(err.message, /^Could not reach the Ollama at http:\/\/127\.0\.0\.1:\d+\/api\/\w+\. Is it running\?$/);
+          return true;
+        });
+      }
+      assert.equal(requests.length, 0, "a URL with embedded credentials must never be sent");
+    }
+  );
+});
+
 test("ollama rejects missing configuration, model, prompt and bad numeric options", async () => {
   await assert.rejects(ollama.listModels({ url: "" }), /no URL configured/);
   await assert.rejects(ollama.listModels({}), /no URL configured/);
+  await assert.rejects(ollama.listModels(null), /no URL configured/);
+  await assert.rejects(ollama.chat(null), /no URL configured/);
+  await assert.rejects(ollama.chat(), /no URL configured/);
   const engine = { url: "http://127.0.0.1:9", config: {} };
   await assert.rejects(ollama.chat({ engine, model: "", prompt: "hi" }), /Choose a model/);
   await assert.rejects(ollama.chat({ engine, model: "m" }), /needs a prompt string/);
@@ -476,6 +530,11 @@ test("openai.chat joins text parts when content is an array", async () => {
       if (prompt === "output-text") {
         return sendJson(res, 200, { choices: [{ message: { content: [{ type: "output_text", text: "A" }, { text: "B" }] } }] });
       }
+      if (prompt === "string-parts") {
+        return sendJson(res, 200, {
+          choices: [{ message: { content: ["A", " ", { type: "text", text: "B" }, { type: "text", text: 7 }, null] } }],
+        });
+      }
       if (prompt === "empty-array") {
         return sendJson(res, 200, { choices: [{ message: { content: [] } }] });
       }
@@ -491,6 +550,9 @@ test("openai.chat joins text parts when content is an array", async () => {
 
       const renamed = await openai.chat({ engine, model: "requested", prompt: "output-text" });
       assert.deepEqual(renamed, { text: "AB", model: "requested" });
+
+      const mixed = await openai.chat({ engine, model: "mixed-model", prompt: "string-parts" });
+      assert.deepEqual(mixed, { text: "A B", model: "mixed-model" });
 
       const empty = await openai.chat({ engine, model: "requested", prompt: "empty-array" });
       assert.deepEqual(empty, { text: "", model: "requested" });
@@ -621,9 +683,63 @@ test("openai URL handling: base paths, /v1 suffix tolerance and trailing slashes
   );
 });
 
+test("openai honours engine.config.timeoutMs and explicit timeoutMs wins", async () => {
+  await withServer(
+    async (req, res) => {
+      await sleep(200);
+      sendJson(res, 200, { data: [{ id: "m1" }], choices: [{ message: { content: "late enough" } }] });
+    },
+    async (origin) => {
+      const shortFuse = { url: origin, config: { timeoutMs: 80 } };
+      await assert.rejects(openai.chat({ engine: shortFuse, model: "m1", prompt: "hi" }), (err) => {
+        assert.equal(err.code, "ETIMEOUT");
+        assert.match(err.message, /did not answer within 80 ms/);
+        return true;
+      });
+      await assert.rejects(openai.listModels(shortFuse), (err) => {
+        assert.equal(err.code, "ETIMEOUT");
+        assert.match(err.message, /did not answer within 80 ms/);
+        return true;
+      });
+      // An explicit timeoutMs overrides engine.config.timeoutMs in both directions.
+      assert.deepEqual(await openai.chat({ engine: shortFuse, model: "m1", prompt: "hi", timeoutMs: 2000 }), {
+        text: "late enough",
+        model: "m1",
+      });
+      const generous = { url: origin, config: { timeoutMs: 2000 } };
+      assert.deepEqual(await openai.listModels(generous), { models: [{ id: "m1" }] });
+      await assert.rejects(openai.listModels(generous, { timeoutMs: 80 }), (err) => err.code === "ETIMEOUT");
+    }
+  );
+});
+
+test("openai never echoes credentials embedded in engine.url", async () => {
+  await withServer(
+    () => {
+      throw new Error("the server must not be reached when the URL embeds credentials");
+    },
+    async (origin, requests) => {
+      const engine = { url: origin.replace("http://", "http://k1yr5:s3cr3t-pass@"), config: {} };
+      const calls = [() => openai.listModels(engine), () => openai.chat({ engine, model: "m", prompt: "hi" })];
+      for (const call of calls) {
+        await assert.rejects(call(), (err) => {
+          assert.ok(err instanceof Error);
+          assert.equal(/s3cr3t-pass|k1yr5/.test(err.message), false, "error message must not echo URL credentials");
+          assert.match(err.message, /^Could not reach the OpenAI-compatible engine at http:\/\/127\.0\.0\.1:\d+\/v1\/[\w/]+\. Is it running\?$/);
+          return true;
+        });
+      }
+      assert.equal(requests.length, 0, "a URL with embedded credentials must never be sent");
+    }
+  );
+});
+
 test("openai rejects missing configuration, model, prompt and bad numeric options", async () => {
   await assert.rejects(openai.listModels({ url: "" }), /no URL configured/);
   await assert.rejects(openai.listModels({}), /no URL configured/);
+  await assert.rejects(openai.listModels(null), /no URL configured/);
+  await assert.rejects(openai.chat(null), /no URL configured/);
+  await assert.rejects(openai.chat(), /no URL configured/);
   const engine = { url: "http://127.0.0.1:9", config: {} };
   await assert.rejects(openai.chat({ engine, model: "", prompt: "hi" }), /Choose a model/);
   await assert.rejects(openai.chat({ engine, model: "m" }), /needs a prompt string/);
