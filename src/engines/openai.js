@@ -238,17 +238,49 @@ function refusalFromMessage(message) {
 
 // Reasoning models behind OpenAI-compatible servers (llama.cpp, LM Studio, vLLM, ...) can spend
 // the whole token budget on their reasoning trace and answer with no text at all: content is
-// "" / null / [] while the trace sits in `reasoning_content` (llama.cpp, vLLM) or `reasoning`
-// (some gateways). That is not a usable answer, so chat() reports it with an actionable message
+// "" / null / [] while the trace sits in `reasoning_content` (llama.cpp, vLLM), `reasoning`
+// (some gateways), `thinking` (gateways that pass Ollama-style messages through), or in
+// reasoning-typed content parts such as { type: "thinking", thinking: "..." } /
+// { type: "reasoning", text: "..." } (the parts are never treated as answer text by
+// contentToText). That is not a usable answer, so chat() reports it with an actionable message
 // instead of returning an empty string or a generic missing-content error. Blank or non-string
 // values do not count as reasoning.
-function reasoningFromMessage(message) {
-  if (!message || typeof message !== "object") return "";
-  for (const key of ["reasoning_content", "reasoning"]) {
-    const raw = message[key];
+const REASONING_PART_TYPES = new Set(["thinking", "reasoning"]);
+
+function partReasoning(part) {
+  if (!part || typeof part !== "object" || Array.isArray(part)) return "";
+  if (typeof part.type !== "string" || !REASONING_PART_TYPES.has(part.type.trim().toLowerCase())) return "";
+  for (const key of ["thinking", "text", "reasoning"]) {
+    const raw = part[key];
     if (typeof raw === "string" && raw.trim()) return raw.trim();
   }
   return "";
+}
+
+function reasoningFromMessage(message) {
+  if (!message || typeof message !== "object") return "";
+  for (const key of ["reasoning_content", "reasoning", "thinking"]) {
+    const raw = message[key];
+    if (typeof raw === "string" && raw.trim()) return raw.trim();
+  }
+  const content = message.content;
+  if (Array.isArray(content)) {
+    // Explicit stack, the same way collectParts walks the array, so deeply nested junk cannot
+    // overflow the call stack.
+    const stack = [];
+    for (let i = content.length - 1; i >= 0; i--) stack.push(content[i]);
+    while (stack.length > 0) {
+      const item = stack.pop();
+      if (Array.isArray(item)) {
+        for (let i = item.length - 1; i >= 0; i--) stack.push(item[i]);
+        continue;
+      }
+      const piece = partReasoning(item);
+      if (piece) return piece;
+    }
+    return "";
+  }
+  return partReasoning(content);
 }
 
 // GET /v1/models -> { models: [{ id }] } sorted by id.

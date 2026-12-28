@@ -2306,3 +2306,68 @@ test("ollama.chat reports thinking-only replies with no answer text as a clear e
     }
   );
 });
+
+test("openai.chat treats Ollama-style message.thinking and thinking/reasoning content parts as reasoning, never as text", async () => {
+  await withServer(
+    (req, res, record) => {
+      const prompt = record.json.messages[record.json.messages.length - 1].content;
+      const reply = (message, finish_reason) =>
+        sendJson(res, 200, { model: "m", choices: [{ index: 0, message: { role: "assistant", ...message }, finish_reason }] });
+      // Gateways that pass Ollama-style messages through put the trace in message.thinking.
+      if (prompt === "thinking-field-length") return reply({ content: "", thinking: "Let me think..." }, "length");
+      if (prompt === "thinking-field-null-length") return reply({ content: null, thinking: "Let me think..." }, "length");
+      if (prompt === "thinking-field-stop") return reply({ content: "", thinking: "Let me think..." }, "stop");
+      if (prompt === "thinking-field-and-text") return reply({ content: "42", thinking: "6 * 7 = 42" }, "length");
+      if (prompt === "thinking-field-not-string") return reply({ content: "", thinking: { text: "Thinking." } }, "length");
+      // Newer gateways put reasoning blocks inside the content array instead of on the message.
+      if (prompt === "thinking-part-length") {
+        return reply({ content: [{ type: "thinking", thinking: "Step one." }, { type: "redacted_thinking", data: "abc" }] }, "length");
+      }
+      if (prompt === "thinking-part-upper-type") return reply({ content: [{ type: " Thinking ", thinking: "Step one." }] }, "length");
+      if (prompt === "thinking-part-stop") return reply({ content: [{ type: "thinking", thinking: "Step one." }] }, "stop");
+      if (prompt === "reasoning-part") return reply({ content: [{ type: "reasoning", text: "Because." }] }, "stop");
+      if (prompt === "nested-thinking-part") return reply({ content: [[{ type: "reasoning", reasoning: "Nested trace." }]] }, "stop");
+      if (prompt === "lone-thinking-part") return reply({ content: { type: "thinking", thinking: "Solo trace." } }, "stop");
+      if (prompt === "thinking-part-and-text") {
+        return reply({ content: [{ type: "thinking", thinking: "hmm" }, { type: "text", text: "Answer." }] }, "stop");
+      }
+      if (prompt === "blank-thinking-part") {
+        return reply({ content: [{ type: "thinking", thinking: "   " }, { type: "image_url", image_url: { url: "x" } }] }, "length");
+      }
+      if (prompt === "bad-thinking-part") return reply({ content: [{ type: "thinking", thinking: 7 }] }, "stop");
+      return reply({ content: "fine" }, "stop");
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      const chat = (prompt) => openai.chat({ engine, model: "m", prompt });
+      const budget = /^Error: OpenAI-compatible engine spent its whole token budget on reasoning and returned no answer \(finish_reason "length"\)\. Raise maxTokens for this step\.$/;
+      const noAnswer = /^Error: OpenAI-compatible engine returned reasoning but no answer\. Raise maxTokens for this step\.$/;
+      const missing = /^Error: OpenAI-compatible engine at http:\/\/127\.0\.0\.1:\d+\/v1 replied without text content \(missing "choices\[0\]\.message\.content"\)\.$/;
+
+      await assert.rejects(chat("thinking-field-length"), budget);
+      await assert.rejects(chat("thinking-field-null-length"), budget);
+      await assert.rejects(chat("thinking-field-stop"), noAnswer);
+      await assert.rejects(chat("thinking-part-length"), budget);
+      await assert.rejects(chat("thinking-part-upper-type"), budget);
+      await assert.rejects(chat("thinking-part-stop"), noAnswer);
+      await assert.rejects(chat("reasoning-part"), noAnswer);
+      await assert.rejects(chat("nested-thinking-part"), noAnswer);
+      await assert.rejects(chat("lone-thinking-part"), noAnswer);
+
+      // A real answer always wins, whether in the string content or in text parts beside the trace.
+      assert.deepEqual(await chat("thinking-field-and-text"), { text: "42", model: "m" });
+      assert.deepEqual(await chat("thinking-part-and-text"), { text: "Answer.", model: "m" });
+
+      // Non-string thinking values and blank traces are not reasoning: plain behavior is unchanged.
+      assert.deepEqual(await chat("thinking-field-not-string"), { text: "", model: "m" });
+      await assert.rejects(chat("blank-thinking-part"), missing);
+      await assert.rejects(chat("bad-thinking-part"), missing);
+
+      assert.equal(requests.length, 14);
+      for (const record of requests) {
+        assert.equal(record.url, "/v1/chat/completions");
+        assertNoAuthHeaders(record);
+      }
+    }
+  );
+});
