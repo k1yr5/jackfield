@@ -4,10 +4,11 @@
 // Every test here maps to a check in research/jackfield/qa-api.md. Tests marked `skip` with a
 // TODO describe real divergences that are still open in src/ (fixing the product turns them on).
 // Shift 2026-12-28 (final pass, main @ d6ce243): stt language 17..80 now works, everything else
-// in the checklist re-verified; open items are F-04 (/assets/app.js empty), F-09 (lenient type
+// in the checklist re-verified; open items were F-04 (/assets/app.js empty), F-09 (lenient type
 // coercion in the pipeline + engine validators; see qa-api.md) and F-11 (JSON content-type
 // substring match). F-09's test now also covers id:true, label:null, numeric strings and the
-// engine PATCH coercions; F-11's test adds application/jsonx.
+// engine PATCH coercions; F-11's test adds application/jsonx. dcdc392 then landed src/ui/app.js
+// and rebuilt the bundle, so the F-04 test is live again (checked against the rebuilt bundle).
 // F-06 (input `default` on runs), F-07 (discover 405 + Allow) and F-08 (inputPreview artifact
 // name) are fixed in src/server.js and their regression tests are live again.
 
@@ -329,18 +330,13 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
     }
   );
 
-  // Regression (F-04, open): src/ui/app.js is not on main, so /assets/app.js is an empty 200 and
-  // the single-page interface cannot boot.
-  await t.test(
-    "static: /assets/app.js is served non-empty",
-    { skip: "TODO qa-api: src/ui/app.js is missing from main; /assets/app.js is 0 bytes; see research/jackfield/qa-api.md F-04" },
-    async () => {
-      const r = await request(srv.port, "GET", "/assets/app.js");
-      assert.equal(r.status, 200);
-      assert.match(r.headers["content-type"], /^text\/javascript/);
-      assert.ok(r.buf.length > 0, "app.js should not be empty");
-    }
-  );
+  // Regression (F-04, fixed by dcdc392): src/ui/app.js landed and /assets/app.js is served non-empty.
+  await t.test("static: /assets/app.js is served non-empty", async () => {
+    const r = await request(srv.port, "GET", "/assets/app.js");
+    assert.equal(r.status, 200);
+    assert.match(r.headers["content-type"], /^text\/javascript/);
+    assert.ok(r.buf.length > 1000, "app.js should not be empty");
+  });
 
   await t.test("engines: CRUD, PATCH, refresh, discover and bad input", async () => {
     const st = await request(srv.port, "GET", "/api/state");
