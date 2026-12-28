@@ -2551,3 +2551,112 @@ test("cancel from inside emit on the queued transition cancels at once: no step 
   );
   assert.deepEqual(emitted[emitted.length - 1], run);
 });
+
+test("cancel() finalizes persisted queued and running runs that are not active in this runner", () => {
+  const store = createFakeStore();
+  const emitted = [];
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry(),
+    demo: false,
+    now: () => Date.parse("2026-01-02T03:04:05.000Z"),
+    emit: (run) => emitted.push(run),
+  });
+  const pendingStep = (id) => ({ id, type: "llm", title: id, status: "pending", engine: null, model: null, startedAt: null, endedAt: null, durationMs: null, error: null, output: null });
+  const base = { pipelineId: "pip_x", pipelineName: "Persisted", inputs: {}, output: null, error: null, createdAt: "2026-01-01T00:00:00.000Z" };
+  store.addRun({ ...base, id: "run_queued0001", status: "queued", startedAt: null, endedAt: null, durationMs: null, steps: [pendingStep("a"), pendingStep("b")] });
+  store.addRun({
+    ...base,
+    id: "run_running001",
+    status: "running",
+    startedAt: "2026-01-02T03:04:04.000Z",
+    endedAt: null,
+    durationMs: null,
+    steps: [
+      { ...pendingStep("a"), status: "running", startedAt: "2026-01-02T03:04:04.250Z", engine: "ollama", model: "llama3" },
+      pendingStep("b"),
+    ],
+  });
+  store.addRun({ ...base, id: "run_done000001", status: "succeeded", startedAt: "2026-01-02T03:04:00.000Z", endedAt: "2026-01-02T03:04:01.000Z", durationMs: 1000, steps: [] });
+
+  assert.equal(runner.cancel("run_queued0001"), true);
+  const queued = store.getRun("run_queued0001");
+  assert.equal(queued.status, "cancelled");
+  assert.equal(queued.startedAt, null);
+  assert.equal(queued.endedAt, "2026-01-02T03:04:05.000Z");
+  assert.equal(queued.durationMs, 0);
+  assert.equal(queued.error, null);
+  assert.equal(queued.output, null);
+  assert.deepEqual(queued.steps.map((s) => [s.status, s.endedAt, s.durationMs, s.error]), [
+    ["cancelled", null, null, null],
+    ["cancelled", null, null, null],
+  ]);
+
+  assert.equal(runner.cancel("run_running001"), true);
+  const running = store.getRun("run_running001");
+  assert.equal(running.status, "cancelled");
+  assert.equal(running.error, null);
+  assert.equal(running.output, null);
+  assert.equal(running.endedAt, "2026-01-02T03:04:05.000Z");
+  assert.equal(running.durationMs, 1000);
+  assert.deepEqual(running.steps.map((s) => [s.status, s.startedAt, s.endedAt, s.durationMs]), [
+    ["cancelled", "2026-01-02T03:04:04.250Z", "2026-01-02T03:04:05.000Z", 750],
+    ["cancelled", null, null, null],
+  ]);
+  assert.equal(running.steps[0].engine, "ollama", "the engine that was running stays visible on the step");
+  assert.equal(running.steps[0].model, "llama3");
+
+  assert.equal(runner.cancel("run_queued0001"), false, "a finalized run cannot be cancelled again");
+  assert.equal(runner.cancel("run_running001"), false);
+  assert.equal(runner.cancel("run_done000001"), false, "a succeeded run is never rewritten");
+  assert.equal(store.getRun("run_done000001").status, "succeeded");
+  assert.equal(runner.cancel("run_missing001"), false);
+  assert.deepEqual(emitted.map((e) => `${e.id}:${e.status}`), ["run_queued0001:cancelled", "run_running001:cancelled"]);
+  assert.deepEqual(emitted[0], queued);
+  assert.deepEqual(emitted[1], running);
+});
+
+test("a transient persistence failure mid-run fails the run cleanly and leaves the runner usable", async () => {
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: "llama3" } })],
+    pipelines: [pipeline("pip_flaky", [{ id: "one", type: "llm", prompt: "hi" }, { id: "two", type: "llm", prompt: "again" }])],
+  });
+  const realUpdate = store.updateRun.bind(store);
+  let updates = 0;
+  store.updateRun = (id, patch) => {
+    updates += 1;
+    if (updates === 2) throw new Error("disk is full");
+    return realUpdate(id, patch);
+  };
+  const emitted = [];
+  const adapter = makeAdapter({ chat: () => ({ text: "ok", model: "llama3" }) });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { ollama: adapter } }),
+    demo: false,
+    emit: (run) => emitted.push(run),
+  });
+
+  const started = runner.startRun({ pipelineId: "pip_flaky", inputs: {} });
+  const failed = await waitFor(store, started.id);
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.error, "disk is full");
+  assert.equal(failed.output, null);
+  assert.deepEqual(failed.steps.map((s) => s.status), ["failed", "skipped"]);
+  assert.equal(failed.steps[0].error, "disk is full");
+  assert.equal(failed.steps[1].error, null);
+  assert.equal(adapter.calls.length, 0, "the engine is not called after the step could not be persisted as running");
+  assert.equal(runner.cancel(started.id), false, "the failed run is no longer active");
+  assert.equal(emitted[emitted.length - 1].status, "failed");
+  assert.deepEqual(emitted[emitted.length - 1], failed);
+
+  // Once the store recovers, the runner keeps working and later runs complete normally.
+  const second = runner.startRun({ pipelineId: "pip_flaky", inputs: {} });
+  const done = await waitFor(store, second.id);
+  assert.equal(done.status, "succeeded");
+  assert.deepEqual(done.steps.map((s) => s.status), ["done", "done"]);
+  assert.equal(done.output.text, "ok");
+  assert.equal(adapter.calls.length, 2);
+});
