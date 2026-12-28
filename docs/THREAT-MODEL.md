@@ -1710,6 +1710,14 @@ engine reply with `content: ""` and only a very large `reasoning_content` string
 fails that step with the fixed reasoning-only message (no part of the trace in `run.error`, SSE
 or the run JSON), and a matching case for Ollama `message.thinking`.
 
+Late deltas pulled from `origin/main` while this pass was being pushed, reviewed with no new finding:
+- `b4bd99b` (`docs/CREDITS.md`): docs only.
+- `1959d7d` `src/ui/app.js:376-385, 3451` and `src/ui/app.css:432`: adds a `warn` toast kind
+  (`is-warn`, fixed 6.5 s like errors) and uses it when an engine is added while it registers
+  offline; the message still goes through `textContent`, the only server-derived part is
+  `status.error` from the token-holder's own configured engine, and `.toast.is-warn` is a static
+  colour rule with no `url()`. Rebuilt `bundle.js` / `jackfield.js`; `build.mjs --check` OK.
+
 ## 8. Reporting
 
 See `docs/SECURITY.md` (pointer: `SECURITY.md` at the repository root) for how to report a
