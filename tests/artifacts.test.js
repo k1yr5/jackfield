@@ -348,6 +348,26 @@ describe("sanitizeName", () => {
       }
     }
   });
+
+  test("reserved device names stay within 80 characters after truncation", () => {
+    // A reserved first segment exposed by truncation must not push the name past 80 code points.
+    const con = sanitizeName("CON." + "a".repeat(100) + ".gz");
+    assert.equal(Array.from(con).length, 80);
+    assert.ok(con.startsWith("_CON."), con);
+    assert.ok(con.endsWith(".gz"), con);
+
+    const com1 = sanitizeName("com1." + "b".repeat(120) + ".png");
+    assert.equal(Array.from(com1).length, 80);
+    assert.ok(com1.startsWith("_com1."), com1);
+    assert.ok(com1.endsWith(".png"), com1);
+
+    assert.equal(sanitizeName("CON.tar.gz"), "_CON.tar.gz");
+    assert.equal(sanitizeName("nul." + "c".repeat(200)), "_nul." + "c".repeat(75));
+    // Same through the fallback path.
+    const viaFallback = sanitizeName("", "CON." + "d".repeat(100) + ".wav");
+    assert.equal(Array.from(viaFallback).length, 80);
+    assert.ok(viaFallback.startsWith("_CON."), viaFallback);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -403,6 +423,9 @@ describe("validateUpload", () => {
       "audio/*",
       "audio/",
       "audio/../x",
+      "audio/a..b",
+      "audio/..wav",
+      "audio/...",
       "audio/wav/evil",
       "audio/wav extra",
       "image/png/evil",
@@ -465,6 +488,8 @@ describe("validateUpload", () => {
     assert.equal(isAllowedUploadMime("image/svg+xml"), true);
     assert.equal(isAllowedUploadMime("image/jpg"), false);
     assert.equal(isAllowedUploadMime("audio/*"), false);
+    assert.equal(isAllowedUploadMime("audio/a..b"), false);
+    assert.equal(isAllowedUploadMime("audio/x-custom-codec"), true);
     assert.equal(isAllowedUploadMime("text/plain"), false);
   });
 
@@ -675,6 +700,36 @@ describe("saveBuffer", () => {
       /FOREIGN KEY/
     );
     assert.deepEqual(listFiles(dir), []);
+  });
+
+  test("numeric metadata is coerced conservatively", (t) => {
+    const { artifacts, store } = setup(t);
+    const out = artifacts.saveBuffer({
+      buffer: Buffer.from("x"),
+      mime: "image/png",
+      kind: "image",
+      name: "m.png",
+      width: "640",
+      height: 480,
+      durationSec: "abc",
+    });
+    assert.equal(out.width, 640);
+    assert.equal(out.height, 480);
+    assert.equal(out.durationSec, null);
+
+    const odd = artifacts.saveBuffer({
+      buffer: Buffer.from("x"),
+      mime: "image/png",
+      kind: "image",
+      name: "o.png",
+      width: true,
+      height: [],
+      durationSec: "  ",
+    });
+    assert.equal(odd.width, null);
+    assert.equal(odd.height, null);
+    assert.equal(odd.durationSec, null);
+    assert.equal(store.calls.add[1].width, null);
   });
 
   test("two saves never collide and the sha256 matches node:crypto", (t) => {
@@ -1094,6 +1149,105 @@ describe("with the real SQLite store", () => {
       assert.equal(store.getArtifact(upload.id), null);
       assert.equal(artifacts.remove(upload.id), false);
       assert.equal(artifacts.read(upload.id), null);
+    }
+  );
+
+  test(
+    "a reopened database stays in sync with files and rejected uploads never touch disk",
+    { skip: typeof createStore !== "function" && "src/store.js is not present" },
+    (t) => {
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "jackfield-artifacts-real-"));
+      const dbPath = path.join(dataDir, "jackfield.db");
+      const opened = [];
+      const openStore = () => {
+        const s = createStore({ dbPath });
+        opened.push(s);
+        return s;
+      };
+      t.after(() => {
+        for (const s of opened) {
+          try {
+            s.close();
+          } catch {
+            // already closed
+          }
+        }
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      });
+
+      const store = openStore();
+      const artifacts = createArtifacts({ dataDir, store });
+      const wav = Buffer.from("RIFF....WAVEfmt ");
+      const audio = artifacts.saveBuffer({
+        buffer: wav,
+        mime: "audio/wav",
+        kind: "audio",
+        name: "speech_1.wav",
+        runId: "run_reopen01",
+        stepId: "speech_1",
+        durationSec: 2.5,
+      });
+      const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="768" height="512"/>');
+      const image = artifacts.saveBuffer({
+        buffer: svg,
+        mime: "Image/SVG+XML; charset=utf-8",
+        kind: "image",
+        name: "poster.svg",
+        runId: "run_reopen01",
+        stepId: "draw",
+        width: 768,
+        height: 512,
+      });
+      const upload = artifacts.saveUpload({ buffer: Buffer.from("memo bytes"), mime: "audio/mpeg", name: "../../Memo (1).mp3" });
+      assert.equal(upload.name, "Memo (1).mp3");
+      assert.equal(upload.mime, "audio/mpeg");
+      assert.equal(upload.path, "artifacts/" + upload.id + ".mp3");
+
+      // Close and reopen with a fresh store and artifacts instance.
+      store.close();
+      const store2 = openStore();
+      const artifacts2 = createArtifacts({ dataDir, store: store2 });
+      const gotImage = artifacts2.read(image.id);
+      assert.equal(gotImage.mime, "image/svg+xml");
+      assert.equal(gotImage.name, "poster.svg");
+      assert.equal(gotImage.width, 768);
+      assert.equal(gotImage.height, 512);
+      assert.equal(gotImage.durationSec, null);
+      assert.equal(gotImage.path, path.join(dataDir, "artifacts", image.id + ".svg"));
+      assert.deepEqual(gotImage.buffer, svg);
+      assert.deepEqual(artifacts2.read(audio.id).buffer, wav);
+
+      assert.equal(artifacts2.removeByRun("run_reopen01"), 2);
+      assert.equal(store2.getArtifact(audio.id), null);
+      assert.equal(store2.getArtifact(image.id), null);
+      assert.equal(fs.existsSync(path.join(dataDir, "artifacts", audio.id + ".wav")), false);
+      assert.equal(fs.existsSync(path.join(dataDir, "artifacts", image.id + ".svg")), false);
+
+      // Uploads survive run deletion and can be removed on their own.
+      assert.equal(artifacts2.read(upload.id).buffer.toString(), "memo bytes");
+      assert.equal(artifacts2.remove(upload.id), true);
+      assert.equal(artifacts2.read(upload.id), null);
+      assert.deepEqual(listFiles(path.join(dataDir, "artifacts")), []);
+
+      // Rejected uploads never reach the store or create the artifacts directory.
+      store2.close();
+      const store3 = openStore();
+      const freshDir = path.join(dataDir, "fresh");
+      const artifacts3 = createArtifacts({ dataDir: freshDir, store: store3 });
+      assert.throws(
+        () => artifacts3.saveUpload({ buffer: Buffer.from("<script/>"), mime: "text/html", name: "x.html" }),
+        (err) => err.status === 415
+      );
+      assert.throws(
+        () => artifacts3.saveUpload({ buffer: Buffer.alloc(MAX_UPLOAD_BYTES + 1), mime: "audio/wav", name: "big.wav" }),
+        (err) => err.status === 413
+      );
+      assert.throws(
+        () => artifacts3.saveUpload({ buffer: Buffer.alloc(0), mime: "image/png", name: "empty.png" }),
+        (err) => err.status === 400
+      );
+      assert.equal(store3.listArtifactsByRun("run_any").length, 0);
+      assert.equal(fs.existsSync(path.join(freshDir, "artifacts")), false);
     }
   );
 });

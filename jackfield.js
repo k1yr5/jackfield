@@ -94,8 +94,8 @@ function readOnlySet(values) {
 }
 
 const IMAGE_UPLOAD_MIMES = readOnlySet(IMAGE_UPLOAD_MIME_LIST);
-// Concrete audio/<subtype> only: "audio/*", "audio/", "audio/../x" are rejected.
-const AUDIO_MIME_RE = /^audio\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/;
+// Concrete audio/<subtype> only: "audio/*", "audio/", "audio/../x" and "audio/a..b" are rejected.
+const AUDIO_MIME_RE = /^audio\/(?!.*\.\.)[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/;
 
 // mime -> file extension for stored artifacts. Unknown mimes store as ".bin".
 const MIME_EXT = Object.freeze({
@@ -178,9 +178,12 @@ function toBuffer(value, label) {
 }
 
 function finiteOrNull(value) {
-  if (value === null || value === undefined || value === "") return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
 }
 
 function truncateCodePoints(str, max) {
@@ -220,7 +223,9 @@ function cleanName(name) {
   base = base.replace(/[.\s]+$/g, "");
   if (!base) base = DEFAULT_NAME;
 
-  if (RESERVED_WINDOWS_NAME_RE.test(base)) base = "_" + base;
+  // Test the first dot-separated segment too ("CON.tar.gz" is reserved on Windows) and do it
+  // before truncation, so the "_" prefix is counted against the 80-character limit.
+  if (RESERVED_WINDOWS_NAME_RE.test(base.split(".")[0])) base = "_" + base;
 
   const total = Array.from(base).length + Array.from(ext).length;
   if (total > MAX_NAME_CHARS) {
@@ -231,7 +236,6 @@ function cleanName(name) {
 
   const out = (base + ext).replace(/^[.\s]+|[.\s]+$/g, "");
   if (!out || out === "." || out === "..") return "";
-  if (RESERVED_WINDOWS_NAME_RE.test(out.split(".")[0])) return "_" + out;
   return out;
 }
 
