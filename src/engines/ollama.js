@@ -266,6 +266,18 @@ async function chat(input) {
   if (typeof message.content !== "string") {
     throw new Error(`Ollama at ${safeUrl(base)} replied without text (missing "message.content" string).`);
   }
+  // With thinking enabled (or on models that always think), a reasoning model can use up
+  // num_predict before it writes any answer: message.content is "" and the trace sits in
+  // message.thinking, with done_reason "length" when the token budget ran out. Report that
+  // clearly instead of handing an empty answer to the pipeline. A real answer always wins, and
+  // blank or non-string thinking values are ignored.
+  if (message.content === "" && typeof message.thinking === "string" && message.thinking.trim()) {
+    const doneReason = typeof json.done_reason === "string" ? json.done_reason.trim().toLowerCase() : "";
+    if (doneReason === "length") {
+      throw new Error(`Ollama spent its whole token budget on thinking and returned no answer (done_reason "length"). Raise maxTokens for this step or set think: false.`);
+    }
+    throw new Error(`Ollama returned thinking but no answer. Raise maxTokens for this step or set think: false.`);
+  }
   const replyModel = typeof json.model === "string" && json.model.trim() ? json.model.trim() : modelName;
   return { text: message.content, model: replyModel };
 }

@@ -236,6 +236,21 @@ function refusalFromMessage(message) {
   return found.join(" ").trim();
 }
 
+// Reasoning models behind OpenAI-compatible servers (llama.cpp, LM Studio, vLLM, ...) can spend
+// the whole token budget on their reasoning trace and answer with no text at all: content is
+// "" / null / [] while the trace sits in `reasoning_content` (llama.cpp, vLLM) or `reasoning`
+// (some gateways). That is not a usable answer, so chat() reports it with an actionable message
+// instead of returning an empty string or a generic missing-content error. Blank or non-string
+// values do not count as reasoning.
+function reasoningFromMessage(message) {
+  if (!message || typeof message !== "object") return "";
+  for (const key of ["reasoning_content", "reasoning"]) {
+    const raw = message[key];
+    if (typeof raw === "string" && raw.trim()) return raw.trim();
+  }
+  return "";
+}
+
 // GET /v1/models -> { models: [{ id }] } sorted by id.
 async function listModels(engine, options = {}) {
   const base = apiBase(engine);
@@ -323,6 +338,8 @@ async function chat(input) {
     throw new Error(`${LABEL} at ${safeUrl(base)} replied without a message (missing "choices[0].message").`);
   }
   const text = contentToText(message.content);
+  const finishReason =
+    typeof first.finish_reason === "string" ? first.finish_reason.trim().toLowerCase() : "";
   // A refusal with no text answer (content null, missing, an empty array or an empty string) is
   // reported with the engine's reason. A reply that does carry text is returned even if a
   // refusal field is also present.
@@ -331,14 +348,22 @@ async function chat(input) {
   // safety filter with finish_reason "content_filter" and no text at all: content null or "".
   // Report the filter as the reason instead of the generic missing-content error or an empty
   // answer. A reply that still carries text is returned as usual.
-  const filtered =
-    (text === null || text === "") &&
-    typeof first.finish_reason === "string" &&
-    first.finish_reason.trim().toLowerCase() === "content_filter";
-  if (text === null || (text === "" && (refusal || filtered))) {
+  const filtered = (text === null || text === "") && finishReason === "content_filter";
+  if (text === null || text === "") {
     if (refusal) throw new Error(`${LABEL} refused to answer: ${snippet(refusal, 200)}`);
     if (filtered) throw new Error(`${LABEL} blocked the reply with its content filter (finish_reason "content_filter") and returned no text.`);
-    throw new Error(`${LABEL} at ${safeUrl(base)} replied without text content (missing "choices[0].message.content").`);
+    // A reasoning-only reply (no answer text, but a reasoning trace) is reported as such. When
+    // the engine also ran out of tokens, say so, because raising maxTokens is the fix.
+    if (reasoningFromMessage(message)) {
+      if (finishReason === "length") {
+        throw new Error(`${LABEL} spent its whole token budget on reasoning and returned no answer (finish_reason "length"). Raise maxTokens for this step.`);
+      }
+      throw new Error(`${LABEL} returned reasoning but no answer. Raise maxTokens for this step.`);
+    }
+    // No refusal, filter or reasoning explanation: keep the original missing-content errors.
+    if (text === null) {
+      throw new Error(`${LABEL} at ${safeUrl(base)} replied without text content (missing "choices[0].message.content").`);
+    }
   }
   const replyModel = typeof json.model === "string" && json.model.trim() ? json.model.trim() : modelName;
   return { text, model: replyModel };

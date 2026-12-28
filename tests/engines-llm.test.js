@@ -2203,3 +2203,106 @@ test("openai.chat reports a content-filtered reply with no text as a clear error
     }
   );
 });
+
+test("openai.chat reports reasoning-only replies with no answer text as a clear error", async () => {
+  await withServer(
+    (req, res, record) => {
+      const prompt = record.json.messages[record.json.messages.length - 1].content;
+      const reply = (message, finish_reason) =>
+        sendJson(res, 200, { model: "m", choices: [{ index: 0, message: { role: "assistant", ...message }, finish_reason }] });
+      if (prompt === "reasoning-content-length") return reply({ content: "", reasoning_content: "Let me think..." }, "length");
+      if (prompt === "reasoning-content-null-length") return reply({ content: null, reasoning_content: "Let me think..." }, "length");
+      if (prompt === "reasoning-field-length") return reply({ content: [], reasoning: "Step one, step two." }, "length");
+      if (prompt === "reasoning-upper-length") return reply({ content: "", reasoning_content: "Thinking." }, "  LENGTH ");
+      if (prompt === "reasoning-stop") return reply({ content: "", reasoning_content: "Thinking." }, "stop");
+      if (prompt === "reasoning-no-reason-field") return reply({ reasoning: "Thinking." });
+      if (prompt === "reasoning-and-text") return reply({ content: "42", reasoning_content: "6 * 7 = 42" }, "length");
+      if (prompt === "reasoning-and-refusal") return reply({ content: "", reasoning_content: "Thinking.", refusal: "No can do." }, "length");
+      if (prompt === "reasoning-and-filtered") return reply({ content: null, reasoning_content: "Thinking." }, "content_filter");
+      if (prompt === "reasoning-blank") return reply({ content: "", reasoning_content: "   ", reasoning: 7 }, "length");
+      if (prompt === "no-reasoning-length") return reply({ content: "" }, "length");
+      if (prompt === "no-reasoning-null-length") return reply({ content: null }, "length");
+      return reply({ content: "fine" }, "stop");
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      const chat = (prompt) => openai.chat({ engine, model: "m", prompt });
+      const budget = /^Error: OpenAI-compatible engine spent its whole token budget on reasoning and returned no answer \(finish_reason "length"\)\. Raise maxTokens for this step\.$/;
+      const noAnswer = /^Error: OpenAI-compatible engine returned reasoning but no answer\. Raise maxTokens for this step\.$/;
+
+      await assert.rejects(chat("reasoning-content-length"), budget);
+      await assert.rejects(chat("reasoning-content-null-length"), budget);
+      await assert.rejects(chat("reasoning-field-length"), budget);
+      // finish_reason is matched trimmed and case-insensitively.
+      await assert.rejects(chat("reasoning-upper-length"), budget);
+      await assert.rejects(chat("reasoning-stop"), noAnswer);
+      await assert.rejects(chat("reasoning-no-reason-field"), noAnswer);
+
+      // The engine's own refusal reason and the content filter stay more specific than reasoning.
+      await assert.rejects(chat("reasoning-and-refusal"), /refused to answer: No can do\.$/);
+      await assert.rejects(chat("reasoning-and-filtered"), /content filter \(finish_reason "content_filter"\)/);
+
+      // A real answer still wins, even when reasoning is present alongside it.
+      assert.deepEqual(await chat("reasoning-and-text"), { text: "42", model: "m" });
+
+      // Blank or non-string reasoning values are not reasoning: plain empty answers keep working.
+      assert.deepEqual(await chat("reasoning-blank"), { text: "", model: "m" });
+      assert.deepEqual(await chat("no-reasoning-length"), { text: "", model: "m" });
+      await assert.rejects(chat("no-reasoning-null-length"), /replied without text content \(missing "choices\[0\]\.message\.content"\)/);
+
+      assert.equal(requests.length, 12);
+      for (const record of requests) {
+        assert.equal(record.url, "/v1/chat/completions");
+        assertNoAuthHeaders(record);
+      }
+    }
+  );
+});
+
+test("ollama.chat reports thinking-only replies with no answer text as a clear error", async () => {
+  await withServer(
+    (req, res, record) => {
+      const prompt = record.json.messages[record.json.messages.length - 1].content;
+      const reply = (message, done_reason) =>
+        sendJson(res, 200, { model: "qwen3:8b", message: { role: "assistant", ...message }, done: true, ...(done_reason === undefined ? {} : { done_reason }) });
+      if (prompt === "thinking-length") return reply({ content: "", thinking: "Let me think..." }, "length");
+      if (prompt === "thinking-upper-length") return reply({ content: "", thinking: "Thinking." }, "  Length ");
+      if (prompt === "thinking-stop") return reply({ content: "", thinking: "Thinking." }, "stop");
+      if (prompt === "thinking-no-reason-field") return reply({ content: "", thinking: "Thinking." });
+      if (prompt === "thinking-and-text") return reply({ content: "42", thinking: "6 * 7 = 42" }, "length");
+      if (prompt === "thinking-blank") return reply({ content: "", thinking: "   " }, "length");
+      if (prompt === "thinking-not-string") return reply({ content: "", thinking: { text: "Thinking." } }, "length");
+      if (prompt === "no-thinking-length") return reply({ content: "" }, "length");
+      if (prompt === "no-thinking-no-content") return reply({ thinking: "" }, "length");
+      return reply({ content: "fine" }, "stop");
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: { think: true } };
+      const chat = (prompt) => ollama.chat({ engine, model: "qwen3:8b", prompt });
+      const budget = /^Error: Ollama spent its whole token budget on thinking and returned no answer \(done_reason "length"\)\. Raise maxTokens for this step or set think: false\.$/;
+      const noAnswer = /^Error: Ollama returned thinking but no answer\. Raise maxTokens for this step or set think: false\.$/;
+
+      await assert.rejects(chat("thinking-length"), budget);
+      // done_reason is matched trimmed and case-insensitively.
+      await assert.rejects(chat("thinking-upper-length"), budget);
+      await assert.rejects(chat("thinking-stop"), noAnswer);
+      await assert.rejects(chat("thinking-no-reason-field"), noAnswer);
+
+      // A real answer still wins, even when thinking is present alongside it.
+      assert.deepEqual(await chat("thinking-and-text"), { text: "42", model: "qwen3:8b" });
+
+      // Blank or non-string thinking values are not thinking: plain empty answers keep working.
+      assert.deepEqual(await chat("thinking-blank"), { text: "", model: "qwen3:8b" });
+      assert.deepEqual(await chat("thinking-not-string"), { text: "", model: "qwen3:8b" });
+      assert.deepEqual(await chat("no-thinking-length"), { text: "", model: "qwen3:8b" });
+      await assert.rejects(chat("no-thinking-no-content"), /replied without text \(missing "message\.content" string\)/);
+
+      assert.equal(requests.length, 9);
+      for (const record of requests) {
+        assert.equal(record.url, "/api/chat");
+        assert.deepEqual(record.json.options, { temperature: 0.7, num_predict: 1024 });
+        assertNoAuthHeaders(record);
+      }
+    }
+  );
+});
