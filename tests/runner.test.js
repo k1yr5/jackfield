@@ -1554,6 +1554,33 @@ test("template and output steps cap rendered text at 100,000 characters", async 
   assert.equal(run.output.text.length, 100000);
 });
 
+test("engine steps cap rendered prompts, system text, speech text and negative prompts at 100,000 characters", async () => {
+  const demoAdapter = makeDemoAdapter();
+  const store = createFakeStore({
+    pipelines: [
+      pipeline("pip_prompts", [
+        { id: "big", type: "template", title: "Big", template: "{{inputs.big}}{{inputs.big}}" },
+        { id: "ask", type: "llm", title: "Ask", system: "{{steps.big}}{{steps.big}}", prompt: "{{steps.big}}{{steps.big}}" },
+        { id: "voice", type: "tts", title: "Voice", text: "{{steps.big}}{{steps.big}}" },
+        { id: "draw", type: "image", title: "Draw", prompt: "{{steps.big}}{{steps.big}}", negative: "{{steps.big}}{{steps.big}}" },
+      ]),
+    ],
+  });
+  const runner = createRunner({ store, artifacts: createFakeArtifacts(), registry: createFakeRegistry(), demo: demoAdapter, emit: () => {} });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_prompts", inputs: { big: "q".repeat(60000) } }).id);
+  assert.equal(run.status, "succeeded", run.error || "");
+  const capped = "q".repeat(99999) + "…";
+  assert.equal(run.steps[0].output.text.length, 100000);
+  assert.equal(demoAdapter.calls.chat.length, 1);
+  assert.equal(demoAdapter.calls.chat[0].system, capped);
+  assert.equal(demoAdapter.calls.chat[0].prompt, capped);
+  assert.equal(demoAdapter.calls.speak.length, 1);
+  assert.equal(demoAdapter.calls.speak[0].text, capped);
+  assert.equal(demoAdapter.calls.generate.length, 1);
+  assert.equal(demoAdapter.calls.generate[0].prompt, capped);
+  assert.equal(demoAdapter.calls.generate[0].negative, capped);
+});
+
 test("image steps clamp dimensions, steps, seeds and engine-returned numbers", async () => {
   const demoAdapter = makeDemoAdapter({
     async generate(args) {

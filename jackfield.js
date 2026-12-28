@@ -6040,8 +6040,10 @@ function createRunner(options = {}) {
       const result = await adapter.chat({
         engine,
         model,
-        system: render(def.system || "", ctx),
-        prompt: render(def.prompt, ctx),
+        // SR-021: rendered text is capped before it reaches an engine, so a large template of
+        // repeated references cannot expand into a huge request body.
+        system: capText(render(def.system || "", ctx), MAX_TEXT),
+        prompt: capText(render(def.prompt, ctx), MAX_TEXT),
         temperature: def.temperature ?? 0.7,
         maxTokens: def.maxTokens ?? 1024,
       });
@@ -6054,7 +6056,7 @@ function createRunner(options = {}) {
     }
 
     if (capability === "stt") {
-      const ref = render(def.audio, ctx).trim();
+      const ref = capText(render(def.audio, ctx).trim(), MAX_TEXT);
       if (!ref) throw new Error("No audio reference is set for this step.");
       let file;
       try {
@@ -6084,7 +6086,7 @@ function createRunner(options = {}) {
     }
 
     if (capability === "tts") {
-      const text = render(def.text || "{{prev}}", ctx);
+      const text = capText(render(def.text || "{{prev}}", ctx), MAX_TEXT);
       if (!text || !text.trim()) throw new Error("Nothing to read aloud.");
       const result = await adapter.speak({ engine, model, text, voice: def.voice });
       if (state.cancelled) return { cancelled: true };
@@ -6111,9 +6113,9 @@ function createRunner(options = {}) {
     }
 
     // image
-    const prompt = render(def.prompt || "{{prev}}", ctx);
+    const prompt = capText(render(def.prompt || "{{prev}}", ctx), MAX_TEXT);
     if (!prompt || !prompt.trim()) throw new Error("Nothing to draw.");
-    const negative = render(def.negative || "", ctx);
+    const negative = capText(render(def.negative || "", ctx), MAX_TEXT);
     const width = clampInt(def.width, DIM_RANGE, 768);
     const height = clampInt(def.height, DIM_RANGE, 512);
     const stepsCount = clampInt(def.steps, STEPS_RANGE, 20);
