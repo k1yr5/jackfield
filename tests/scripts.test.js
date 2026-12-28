@@ -124,6 +124,24 @@ describe("scripts/build.mjs", () => {
     assert.equal(build(dir).status, 0);
     assert.equal(build(dir, ["--check"]).status, 0);
   });
+
+  test("--check fails when a required UI source is empty", () => {
+    const dir = scratchBuild();
+    fs.writeFileSync(path.join(dir, "src/ui/app.js"), "", "utf8");
+    const r = build(dir, ["--check"]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /missing or empty UI sources: src\/ui\/app\.js \(empty\)\./);
+    assert.doesNotMatch(r.stdout, /build --check: OK/);
+  });
+
+  test("--check fails when a required UI source is missing", () => {
+    const dir = scratchBuild();
+    fs.rmSync(path.join(dir, "src/ui/icon.svg"));
+    const r = build(dir, ["--check"]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /missing or empty UI sources: src\/ui\/icon\.svg \(missing\)\./);
+    assert.doesNotMatch(r.stdout, /build --check: OK/);
+  });
 });
 
 // ---------------------------------------------------------------------------
