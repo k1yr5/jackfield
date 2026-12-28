@@ -1552,3 +1552,48 @@ test("both adapters trim the outgoing model name, preserve prompt/system text an
     }
   );
 });
+
+test("ollama tolerates an OpenAI-compatible /v1 suffix on engine.url and keeps other path prefixes", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url.endsWith("/api/tags")) return sendJson(res, 200, { models: [{ name: "m1" }] });
+      if (record.url.endsWith("/api/chat")) return sendJson(res, 200, { message: { content: "ok" } });
+      return sendJson(res, 404, { error: "wrong path" });
+    },
+    async (origin, requests) => {
+      const cases = [
+        // Ollama documents http://host:11434/v1 for OpenAI-compatible clients; a pasted URL
+        // with that suffix must still reach the native /api endpoints, never /v1/api/tags.
+        [`${origin}/v1`, "/api/tags", "/api/chat"],
+        [`${origin}/v1/`, "/api/tags", "/api/chat"],
+        [`${origin}/V1`, "/api/tags", "/api/chat"],
+        [`${origin}/v1?copied=1#top`, "/api/tags", "/api/chat"],
+        [`${origin}/llama/v1`, "/llama/api/tags", "/llama/api/chat"],
+        [`${origin}/llama/v1/`, "/llama/api/tags", "/llama/api/chat"],
+        [`${origin}/v1/chat/completions`, "/api/tags", "/api/chat"],
+        [`${origin}/v1/models/`, "/api/tags", "/api/chat"],
+        [`${origin}/llama/v1/chat/completions`, "/llama/api/tags", "/llama/api/chat"],
+        [`${origin}/llama/v1/models`, "/llama/api/tags", "/llama/api/chat"],
+        [`${origin}/llama/api/tags/v1`, "/llama/api/tags", "/llama/api/chat"],
+        // Only a whole /v1 segment is dropped: lookalike prefixes stay part of the base path.
+        [`${origin}/llama/v1beta`, "/llama/v1beta/api/tags", "/llama/v1beta/api/chat"],
+        [`${origin}/llama/v10`, "/llama/v10/api/tags", "/llama/v10/api/chat"],
+        [`${origin}/llama/my-v1`, "/llama/my-v1/api/tags", "/llama/my-v1/api/chat"],
+      ];
+      for (const [url, tagsPath, chatPath] of cases) {
+        const engine = { url, config: {} };
+        assert.deepEqual(await ollama.listModels(engine), { models: [{ id: "m1", name: "m1" }] }, `listModels for ${url}`);
+        assert.deepEqual(await ollama.chat({ engine, model: "m1", prompt: "hi" }), { text: "ok", model: "m1" }, `chat for ${url}`);
+        assert.equal(requests[requests.length - 2].url, tagsPath, `tags path for ${url}`);
+        assert.equal(requests[requests.length - 1].url, chatPath, `chat path for ${url}`);
+      }
+      assert.equal(requests.length, cases.length * 2);
+      assert.equal(ollama.apiBase({ url: `${origin}/v1` }), origin);
+      assert.equal(ollama.apiBase({ url: `${origin}/llama/V1/` }), `${origin}/llama`);
+      assert.equal(ollama.apiBase({ url: `${origin}/v1/chat/completions` }), origin);
+      await assert.rejects(ollama.listModels({ url: "/v1", config: {} }), /no URL configured/);
+      await assert.rejects(ollama.listModels({ url: "/v1/chat/completions", config: {} }), /no URL configured/);
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
