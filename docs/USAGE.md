@@ -227,9 +227,27 @@ Rules for engine input:
   - `workflowJson` (string, at most 60,000 characters): ComfyUI workflow in API format.
   - `model` (string): for `stt` and `tts`, the model shown when the server does not return a usable `/v1/models` list.
   - `timeoutMs` (number, 250–600000): optional timeout override for the `ollama`, `openai`, `stt` and `tts` adapters. For those four kinds it replaces both the 4 s model-list timeout and the 60 s generation timeout. The `comfyui` and `a1111` adapters ignore it in v0.1 and keep the fixed 4 s model-list and 60 s generation limits.
-- `enabled` (boolean, default `true`, changeable with `PATCH`): disabled engines stay listed but are not chosen for runs.
+- `enabled` (boolean, always `true` when an engine is added; change it with `PATCH`): disabled engines stay listed but are not chosen for runs.
 
-Status is refreshed on registration, on demand, and in a background sweep every 30 seconds. `POST /api/engines/:id/refresh` checks one engine right away. `PATCH /api/engines/:id` updates `name`, `url`, `config` and/or `enabled`; `DELETE /api/engines/:id` removes it.
+Status is refreshed on registration, on demand, and in a background sweep every 30 seconds. `POST /api/engines/:id/refresh` checks one engine right away. `DELETE /api/engines/:id` removes it.
+
+`PATCH /api/engines/:id` updates the fields you send and leaves the rest as they are: `name`, `url`, `config` and/or `enabled`. Two details:
+
+- A `config` you send replaces the stored config object as a whole; it is not merged key by key. Send the complete object, or omit `config` to keep the current one.
+- `kind` cannot be changed. Sending the same kind is accepted; sending a different one is a `400`.
+
+```bash
+# pause an engine without deleting it
+curl -s -X PATCH http://127.0.0.1:4340/api/engines/eng_xxxxxxxxxx \
+  -H 'Content-Type: application/json' -d '{"enabled":false}'
+
+# replace its config (include every key the engine should keep)
+curl -s -X PATCH http://127.0.0.1:4340/api/engines/eng_xxxxxxxxxx \
+  -H 'Content-Type: application/json' \
+  -d '{"config":{"defaultModel":"llama3.2:3b","timeoutMs":120000}}'
+```
+
+The reply is `{engine, status}` with freshly checked status, as for `POST /api/engines`. `GET /api/engines/:id` re-checks one engine and returns `{engine}`, with the status inside `engine.status`.
 
 ## Building pipelines
 
