@@ -98,6 +98,17 @@ prefills the text inputs from the old run, so you can adjust them and press **Ru
 image inputs are not carried over and need to be attached again. **Copy JSON** copies the whole
 run record to the clipboard.
 
+### Why is a long answer cut off at 100,000 characters?
+
+Text output from an `llm`, `stt`, `template` or `output` step is kept to 100,000 characters.
+Anything longer is trimmed at that limit on a whole-character boundary, without an ellipsis and
+without failing the run; the trim also applies to the run's text output. Set a sensible
+`maxTokens` on the step or ask the model for a shorter answer if you keep running into it.
+
+Audio and image outputs have a separate size limit: an artifact larger than 64 MB fails its
+step with `Artifact is too large (max 64 MB).` Uploaded inputs are smaller, at 20 MB. See
+[USAGE.md](USAGE.md#running-pipelines) for the exact rules.
+
 ### Can pipelines branch, loop or run steps in parallel?
 
 Not in v0.1. Steps run top to bottom, one after another, and a failing step stops the run (later

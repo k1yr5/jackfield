@@ -522,6 +522,12 @@ Input rules:
 - Audio and image values must be ids of existing upload artifacts of that kind, otherwise `400`.
 - An unknown `pipelineId` returns `404`.
 
+Output caps:
+
+- Text produced by an `llm`, `stt`, `template` or `output` step is kept to at most 100,000 characters; anything longer is cut at that point (on a whole character) without an ellipsis or an error. This applies to the step's output and to the run's text output.
+- Saved audio and image artifacts are limited to 64 MB. A larger engine reply fails the step with `Artifact is too large (max 64 MB).`
+- TTS steps keep the first 2000 characters of the spoken text in the step output for display; the engine still receives the full rendered text.
+
 A run moves through `queued` → `running` → `succeeded`, `failed` or `cancelled`. Each step moves through `pending` → `running` → `done`, `failed`, `cancelled` or `skipped`. Steps run in order; when one fails, the step is marked `failed`, the remaining steps are `skipped`, and the run ends as `failed` with a short error message (at most 400 characters, no stack trace). Cancelling marks the remaining steps and the run `cancelled`.
 
 In the Runs view, a finished run offers **Run again** and **Copy JSON**. **Run again** opens the
