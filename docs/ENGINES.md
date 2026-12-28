@@ -25,7 +25,12 @@ All requests go through one small `fetch` layer with these shared rules:
   `/audio/transcriptions` or `/audio/speech`, normalize a trailing `/v1` to lowercase and
   append `/v1` only when it is missing. So `http://127.0.0.1:8880`,
   `http://127.0.0.1:8880/v1` and `http://127.0.0.1:8880/v1/audio/speech` all reach the same
-  speech endpoint, and path prefixes such as `http://host:8080/llama` are kept. `ollama`,
+  speech endpoint, and path prefixes such as `http://host:8080/llama` are kept. `ollama` is
+  tolerant in its own way: it drops any `?query` or `#fragment` and a pasted trailing whole
+  segment `/api/tags`, `/api/chat`, `/v1`, `/v1/chat/completions` or `/v1/models`
+  (repeatedly, in any letter case), then joins `/api/...`, keeping path prefixes such as
+  `http://host:11434/ollama`. So an address copied from Ollama's OpenAI-compatible docs,
+  `http://127.0.0.1:11434/v1`, still reaches the native `/api/tags` and `/api/chat`.
   `comfyui` and `a1111` use the URL as given (minus trailing slashes).
 - **Reply size caps.** JSON replies larger than 16 MB and binary replies larger than 64 MB are
   rejected with a short error. The cap is enforced while the reply is read, not after: a declared
@@ -92,6 +97,9 @@ unreachable port marks the engine offline with the reason.
 
 - Default port **11434** (`ollama serve`). Ollama accepts `127.0.0.1` and `localhost`; on some
   setups it binds IPv4 only, so prefer `http://127.0.0.1:11434`.
+- Pasted addresses are fine. `http://127.0.0.1:11434/v1`, `…/v1/chat/completions`, `…/v1/models`,
+  `…/api/tags` and `…/api/chat` all resolve to the same native `/api/tags` and `/api/chat` calls
+  (see Base URLs above). jackfield always uses Ollama's native API, never its `/v1` layer.
 - Model names include the tag (`llama3.2:3b`, `qwen2.5:7b-instruct`). A name without a tag works
   only if that exact tag exists.
 - The first request after a model has been idle includes the load time, so set a generous
