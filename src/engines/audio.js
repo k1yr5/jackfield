@@ -325,6 +325,20 @@ function requireModel(model, label) {
   return value;
 }
 
+// Whisper-style servers expect a bare language code ("en", "zh", "yue"), not a locale tag:
+// faster-whisper rejects "en-US" with HTTP 400 and whisper.cpp does not recognise it. Trim the
+// value, drop the literal "auto" (auto-detection is an omitted field), lowercase bare codes and
+// reduce locale tags ("en-US", "zh_CN", "pt-BR", "yue-Hant-HK") to their primary subtag. Any
+// other value ("english", "auto-detect") is passed through trimmed, untouched.
+function normalizeLanguage(value) {
+  const lang = value === undefined || value === null ? "" : String(value).trim();
+  if (!lang || lang.toLowerCase() === "auto") return "";
+  const bare = /^[A-Za-z]{2,3}$/.test(lang);
+  const locale = /^([A-Za-z]{2,3})(?:[-_][A-Za-z0-9]{1,8})+$/.test(lang);
+  if (bare || locale) return lang.split(/[-_]/)[0].toLowerCase();
+  return lang;
+}
+
 /**
  * POST <base>/v1/audio/transcriptions (multipart) -> {text, model}
  */
@@ -345,10 +359,8 @@ async function transcribe({ engine, model, file, language, timeoutMs } = {}) {
   const fields = { model: modelName };
   // "auto" is not a language code any server knows; the portable way to ask for
   // auto-detection is to leave the field out (the UI placeholder says "auto" too).
-  const lang = language === undefined || language === null ? "" : String(language).trim();
-  if (lang && lang.toLowerCase() !== "auto") {
-    fields.language = lang;
-  }
+  const lang = normalizeLanguage(language);
+  if (lang) fields.language = lang;
   const mime = normalizeMime(file.mime, "application/octet-stream");
   const multipart = buildMultipart(fields, {
     fieldName: "file",

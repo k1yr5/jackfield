@@ -415,6 +415,42 @@ test("transcribe: language 'auto' is sent as an omitted field, real codes are tr
   );
 });
 
+test("transcribe: locale tags are reduced to the primary language code servers accept", async () => {
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ text: "ok" }));
+    },
+    async (origin, requests) => {
+      const file = { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" };
+      const cases = [
+        ["en-US", "en"],
+        ["EN", "en"],
+        ["zh_CN", "zh"],
+        ["pt-br", "pt"],
+        ["yue-Hant-HK", "yue"],
+        ["es-419", "es"],
+      ];
+      for (const [language] of cases) {
+        await transcribe({ engine: { url: origin }, model: "whisper-1", file, language });
+      }
+      // Non-locale values are passed through trimmed, exactly as before.
+      await transcribe({ engine: { url: origin }, model: "whisper-1", file, language: "english" });
+      await transcribe({ engine: { url: origin }, model: "whisper-1", file, language: " en_US.UTF-8 " });
+      assert.equal(requests.length, cases.length + 2);
+
+      const parts = (req) => parseMultipart(req.body, boundaryOf(req.headers["content-type"]));
+      cases.forEach(([input, expected], i) => {
+        const part = parts(requests[i]).find((p) => p.name === "language");
+        assert.ok(part, "language field sent for " + input);
+        assert.equal(part.text, expected, input);
+      });
+      assert.equal(parts(requests[cases.length]).find((p) => p.name === "language").text, "english");
+      assert.equal(parts(requests[cases.length + 1]).find((p) => p.name === "language").text, "en_US.UTF-8");
+    }
+  );
+});
+
 test("transcribe: base url with /v1, without /v1, with a path prefix and trailing slash", async () => {
   await withServer(
     (req, res) => {
