@@ -537,7 +537,7 @@ test("transcribe: errors map to clear Error messages (status, snippet <= 200, in
   );
 });
 
-test("transcribe: a 200 reply carrying an error payload surfaces the engine's reason (bounded to 200 chars)", async () => {
+test("transcribe: a 200 reply carrying an error payload surfaces the engine's reason, including validation lists (bounded to 200 chars)", async () => {
   let payload = null;
   await withServer(
     (req, res) => {
@@ -577,8 +577,36 @@ test("transcribe: a 200 reply carrying an error payload surfaces the engine's re
         return true;
       });
 
-      // No usable reason (nested code-only error, blank or non-string values) keeps the generic message.
-      for (const bad of [{ error: { code: 5 } }, { error: "   ", detail: "" }, { error: 42, detail: ["x"] }]) {
+      // FastAPI-style validation lists: object entries are joined in order, junk entries skipped.
+      payload = { detail: [{ loc: ["body", "language"], msg: "unsupported language", type: "value_error" }, { msg: "second problem" }] };
+      await assert.rejects(call(), /reported an error: unsupported language; second problem$/);
+
+      payload = { error: [{ message: "first" }, null, 42, "bare", ["nested"], { type: "missing" }, { inner: { msg: "too deep" } }, { msg: " third " }] };
+      await assert.rejects(call(), /reported an error: first; third$/);
+
+      payload = { error: [], detail: [{ msg: "detail list wins" }] };
+      await assert.rejects(call(), /reported an error: detail list wins$/);
+
+      payload = { error: { msg: "top-level msg key" } };
+      await assert.rejects(call(), /reported an error: top-level msg key$/);
+
+      payload = { detail: Array.from({ length: 60 }, (_, i) => ({ msg: `problem ${i} ` + "p".repeat(20) })) };
+      await assert.rejects(call(), (err) => {
+        const reason = err.message.replace(/^transcribe: the engine reported an error: /, "");
+        assert.ok(reason.length <= 200, "joined reason snippet stays within 200 chars, got " + reason.length);
+        assert.match(reason, /^problem 0 /);
+        assert.equal(err.message.includes("problem 59"), false, "list is truncated");
+        return true;
+      });
+
+      // No usable reason (nested code-only error, blank or non-string values, list entries without
+      // text of their own) keeps the generic message.
+      for (const bad of [
+        { error: { code: 5 } },
+        { error: "   ", detail: "" },
+        { error: 42, detail: ["x"] },
+        { detail: [{ type: "missing" }, null, 7, ["x"], { loc: ["body", "file"] }] },
+      ]) {
         payload = bad;
         await assert.rejects(call(), /did not include text$/);
       }

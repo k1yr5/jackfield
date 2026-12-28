@@ -3358,15 +3358,34 @@ function normalizeLanguage(value) {
   return lang;
 }
 
-// Reason text from an error payload: a plain string, or an object carrying a string
-// message/detail (OpenAI: {"error":{"message":"..."}}, FastAPI: {"detail":"..."}).
-function errorDetail(raw) {
+// Reason text from one error entry: a plain string, or an object carrying a string
+// message/msg/detail (OpenAI: {"error":{"message":"..."}}, FastAPI validation items: {"msg":"..."},
+// FastAPI HTTPException: {"detail":"..."}).
+function detailText(raw) {
   if (typeof raw === "string") return raw.trim();
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     if (typeof raw.message === "string" && raw.message.trim()) return raw.message.trim();
+    if (typeof raw.msg === "string" && raw.msg.trim()) return raw.msg.trim();
     if (typeof raw.detail === "string" && raw.detail.trim()) return raw.detail.trim();
   }
   return "";
+}
+
+// A FastAPI-style validation list ({detail:[{loc, msg, type}, ...]}) is joined in order with
+// "; ", skipping entries that carry no usable text (bare strings, numbers, empty objects), and
+// bounded before snippet() trims it. Bare strings outside a list are still accepted as a reason.
+function errorDetail(raw) {
+  if (!Array.isArray(raw)) return detailText(raw);
+  let out = "";
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const piece = detailText(item);
+    if (!piece) continue;
+    const next = out ? `${out}; ${piece}` : piece;
+    if (next.length >= 400) return next.slice(0, 400);
+    out = next;
+  }
+  return out;
 }
 
 /**
