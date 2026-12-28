@@ -110,11 +110,17 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    decides, so a block of notes that happens to mention a question later stays out of this
    branch. Domain nouns such as `action`, `item`, `task` and `list` are kept as keywords
    rather than treated as filler, while comparison filler (`between`, `difference`, `versus`,
-   `vs`) is skipped so "What's the difference between HTTP and HTTPS?" answers about `http`
-   and `https`.
+   `vs`) and weak lead-ins (`way`, `keep`, `little`, `turn`, `new`, `actually`) are skipped so
+   "What's the difference between HTTP and HTTPS?" answers about `http` and `https`, and "What
+   is a good way to keep patch cables tidy on a small bench?" answers about `patch`, `cables`,
+   `tidy` and `small`.
 5. **Anything else** — a short structured take with the first substantive sentence (list
    markers and heading or label lines such as "Meeting notes" or "Attendees: Ana, Bo" are
-   skipped while later sentences remain), theme keywords and a suggested next step.
+   skipped while later sentences remain), theme keywords and a suggested next step. List
+   markers and markdown headings are removed per line before sentences are split, so numbered
+   notes like `1. Water temperature matters` give the gist "Water temperature matters" rather
+   than a stray `1.`, emphasis markers are dropped, and a note that is only a markdown heading
+   falls back to its heading text.
 
 Every branch closes with one short line naming the built-in demo engine, and no input (including
 an empty prompt) ever produces empty text. `chat` reports `demo-text-1` unless a model name is

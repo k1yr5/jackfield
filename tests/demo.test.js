@@ -1162,3 +1162,44 @@ test("chat question answers skip comparison filler words when picking keywords",
   assert.ok(versus.text.includes("coffee"));
   assert.ok(!/\bversus\b/i.test(versus.text.split("\n")[0]));
 });
+
+test("chat question answers skip weak filler words when picking keywords", async () => {
+  const bench = await demo.chat({ prompt: "What is a good way to keep patch cables tidy on a small bench?" });
+  assert.match(bench.text, /^Your question touches on patch, cables, tidy, and small, /);
+  const opening = bench.text.split(/\n/)[0].split(". ")[0];
+  for (const filler of ["way", "keep"]) assert.ok(!new RegExp(`\\b${filler}\\b`, "i").test(opening), filler);
+  assert.ok(bench.text.includes(DEMO_NOTE));
+  assert.equal(bench.text.split("built-in demo engine").length - 1, 1);
+
+  const laptop = await demo.chat({ prompt: "Tell me a little about how local language models run on a laptop." });
+  assert.match(laptop.text, /^Your question touches on local, language, models, and /);
+  assert.ok(!/\blittle\b/i.test(laptop.text.split(/\n/)[0].split(". ")[0]));
+  assert.ok(laptop.text.includes("local") && laptop.text.includes("language"));
+
+  const notes = await demo.chat({ prompt: "Can you turn these notes into a short announcement?\n- New studio hours start Monday" });
+  assert.match(notes.text, /^Your question touches on announcement, studio, hours, and start, /);
+  assert.ok(!/\bturn\b/i.test(notes.text.split(/\n/)[0].split(". ")[0]));
+
+  assert.equal((await demo.chat({ prompt: "Tell me a little about how local language models run on a laptop." })).text, laptop.text);
+});
+
+test("chat generic gist reads numbered notes and markdown headings cleanly", async () => {
+  const numbered = await demo.chat({ prompt: "3 things to know about brewing tea:\n1. Water temperature matters\n2. Steep for three minutes\n3. Warm the pot first" });
+  assert.match(numbered.text, /^Here is a short, structured take/);
+  assert.ok(numbered.text.includes("- Gist: Water temperature matters"));
+  assert.ok(!numbered.text.includes("- Gist: 1."));
+  assert.ok(!numbered.text.includes("- Gist: 3 things"));
+  assert.equal(numbered.text.split("built-in demo engine").length - 1, 1);
+
+  const markdown = await demo.chat({ prompt: "## Bench notes\n**The kettle** is warm and the cables are labeled." });
+  assert.ok(markdown.text.includes("- Gist: The kettle is warm and the cables are labeled."));
+  assert.ok(!markdown.text.includes("##"));
+  assert.ok(!markdown.text.includes("**"));
+
+  const headingOnly = await demo.chat({ prompt: "## Agenda" });
+  assert.ok(headingOnly.text.includes("- Gist: Agenda"));
+  assert.ok(!headingOnly.text.trim().endsWith("- Gist:"));
+
+  const again = await demo.chat({ prompt: "3 things to know about brewing tea:\n1. Water temperature matters\n2. Steep for three minutes\n3. Warm the pot first" });
+  assert.equal(again.text, numbered.text);
+});

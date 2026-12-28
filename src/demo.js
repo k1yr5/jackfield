@@ -113,7 +113,8 @@ const STOP_WORDS = new Set(
     "simple summarize summary bullet bullets extract question questions wondering " +
     "based using use used better best good great thing things stuff really quite much many lot " +
     "lots okay ok hi hello hey over understand understands say says said something anything " +
-    "between difference differences versus vs " +
+    "between difference differences versus vs way ways keep keeps keeping little turn turns turning " +
+    "new actually basically simply bit sort kind " +
     "someone anyone everyone sentences sentence words word paragraph paragraphs one two three " +
     "four five six seven eight nine ten first second third example examples work works working"
   ).split(/\s+/)
@@ -568,11 +569,28 @@ function looksLikeHeading(sentence, hasMore) {
   return countWords(s) <= 4 && /\b(notes?|memo|agenda|minutes|attendees?|standup|recap|summary|overview|topics?|outline|todo|to-do|tasks?|action items?|transcript)\b/i.test(s);
 }
 
+// Strip list markers and markdown headings line by line before splitting sentences, so numbered
+// notes give a real gist ("Water temperature matters") instead of a stray marker fragment ("1.").
 function firstSubstantiveSentence(text) {
-  const sentences = splitSentences(text)
-    .map((s) => stripListMarker(s))
-    .filter(Boolean);
-  if (!sentences.length) return "";
+  const lines = cleanText(text).replace(/\r/g, "").split("\n");
+  const sentences = [];
+  const headings = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (isMarkdownHeading(line)) {
+      const label = stripInlineMarkdown(line.replace(/^#{1,6}\s+/, "")).trim();
+      if (/[A-Za-z0-9]/.test(label)) headings.push(label);
+      continue;
+    }
+    const body = stripListMarker(line);
+    if (!body) continue;
+    for (const piece of splitSentences(body)) {
+      const cleaned = stripInlineMarkdown(stripListMarker(piece)).trim();
+      if (/[A-Za-z0-9]/.test(cleaned)) sentences.push(cleaned);
+    }
+  }
+  if (!sentences.length) return headings.length ? trimToWord(headings[0], 140) : "";
   for (let i = 0; i < sentences.length; i++) {
     if (!looksLikeHeading(sentences[i], i < sentences.length - 1)) return trimToWord(sentences[i], 140);
   }
