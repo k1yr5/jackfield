@@ -2948,6 +2948,25 @@ function createJackfield(config = {}) {
     return base.slice(0, 72) + " " + crypto.randomBytes(2).toString("hex");
   }
 
+  // Methods a known API route accepts, so an unsupported verb gets 405 + Allow (not 404).
+  function allowedMethods(pathname, parts) {
+    if (pathname === "/api/healthz" || pathname === "/api/state") return ["GET"];
+    if (pathname === "/api/engines") return ["GET", "POST"];
+    if (pathname === "/api/engines/discover") return ["POST"];
+    if (parts[1] === "engines" && parts.length === 3) return ["GET", "PATCH", "DELETE"];
+    if (parts[1] === "engines" && parts.length === 4 && parts[3] === "refresh") return ["POST"];
+    if (pathname === "/api/pipelines") return ["GET", "POST"];
+    if (parts[1] === "pipelines" && parts.length === 3) return ["GET", "PUT", "DELETE"];
+    if (parts[1] === "pipelines" && parts.length === 4 && parts[3] === "duplicate") return ["POST"];
+    if (pathname === "/api/runs") return ["GET", "POST"];
+    if (parts[1] === "runs" && parts.length === 3) return ["GET", "DELETE"];
+    if (parts[1] === "runs" && parts.length === 4 && parts[3] === "cancel") return ["POST"];
+    if (pathname === "/api/uploads") return ["POST"];
+    if (parts[1] === "artifacts" && parts.length === 3) return ["GET"];
+    if (pathname === "/api/stream") return ["GET", "HEAD"];
+    return [];
+  }
+
   // ---------- API ----------
   async function handleApi(req, res, url) {
     const method = (req.method || "GET").toUpperCase();
@@ -3184,6 +3203,10 @@ function createJackfield(config = {}) {
     if (pathname === "/api/stream" && method === "GET") return handleStream(req, res);
     if (pathname === "/api/stream" && method === "HEAD") return send(res, 200, "", { "Content-Type": "text/event-stream; charset=utf-8" });
 
+    const allow = allowedMethods(pathname, parts);
+    if (allow.length && !allow.includes(method)) {
+      return sendJson(res, 405, { error: "Method not allowed." }, { Allow: allow.join(", ") });
+    }
     throw new HttpError(404, "No such API route.");
   }
 
@@ -3220,19 +3243,25 @@ function createJackfield(config = {}) {
     return false;
   }
 
-  function authenticate(req, url) {
+  // Opaque session handle derived from the shared token: the cookie never carries the raw
+  // secret itself, but stays valid across restarts for the same token.
+  const cookieSecret = crypto.createHmac("sha256", "jackfield-cookie-v1").update(String(cfg.token || "")).digest("base64url");
+
+  function authenticate(req, url, method) {
     if (!cfg.token) return { ok: true };
     const cookies = parseCookies(req);
     const header = req.headers["x-jackfield-token"];
     let bearer = null;
     const auth = req.headers.authorization;
     if (typeof auth === "string" && /^Bearer\s+/i.test(auth)) bearer = auth.replace(/^Bearer\s+/i, "").trim();
-    const queryToken = url.searchParams.get("token");
-    const candidates = [header, bearer, queryToken, cookies[COOKIE_NAME]];
+    // The query-string exchange is a browser login: only GET/HEAD may carry ?token=.
+    const queryToken = method === "GET" || method === "HEAD" ? url.searchParams.get("token") : null;
     let matched = false;
-    for (const c of candidates) {
+    for (const c of [header, bearer, queryToken]) {
       if (typeof c === "string" && constantTimeEquals(c, cfg.token)) matched = true;
     }
+    const cookieValue = cookies[COOKIE_NAME];
+    if (typeof cookieValue === "string" && constantTimeEquals(cookieValue, cookieSecret)) matched = true;
     if (matched) return { ok: true, viaQuery: typeof queryToken === "string" && constantTimeEquals(queryToken, cfg.token) };
     return { ok: false, hadQueryToken: queryToken !== null };
   }
@@ -3254,7 +3283,7 @@ function createJackfield(config = {}) {
       return send(res, 403, "Host is not allowed.", { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
     }
 
-    const auth = authenticate(req, url);
+    const auth = authenticate(req, url, method);
     if (!auth.ok) {
       if (isApi) return sendJson(res, 401, { error: "A token is required." });
       return send(res, 401, tokenPage(auth.hadQueryToken ? "That token is not right." : null), { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
@@ -3265,7 +3294,7 @@ function createJackfield(config = {}) {
       const location = clean.pathname + (clean.search ? clean.search : "");
       return send(res, 303, "", {
         Location: location,
-        "Set-Cookie": `${COOKIE_NAME}=${encodeURIComponent(cfg.token)}; Path=/; Max-Age=${COOKIE_MAX_AGE}; HttpOnly; SameSite=Strict`,
+        "Set-Cookie": `${COOKIE_NAME}=${encodeURIComponent(cookieSecret)}; Path=/; Max-Age=${COOKIE_MAX_AGE}; HttpOnly; SameSite=Strict`,
         "Cache-Control": "no-store",
       });
     }
