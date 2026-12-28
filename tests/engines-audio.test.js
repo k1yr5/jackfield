@@ -1792,3 +1792,57 @@ test("speak: tiny, RIFF-WebP and unknown-subtype bodies still resolve to an audi
     }
   );
 });
+
+test("speak: text error bodies with a missing, generic or unknown Content-Type are rejected instead of saved as audio/wav", async () => {
+  let contentType = null;
+  let body = Buffer.alloc(0);
+  await withServer(
+    (req, res) => {
+      const headers = contentType === null ? {} : { "Content-Type": contentType };
+      res.writeHead(200, headers);
+      res.end(body);
+    },
+    async (origin) => {
+      const engine = { url: origin };
+      const jsonError = JSON.stringify({ error: { message: "model kokoro is not loaded" } });
+      const html = "<!DOCTYPE html><html><body>502 Bad Gateway</body></html>";
+      const cases = [
+        // No content type at all: JSON and HTML error pages must not become audio/wav.
+        [null, jsonError, "text", /model kokoro is not loaded/],
+        [null, html, "text", /502 Bad Gateway/],
+        [null, "upstream proxy failed\n", "text", /upstream proxy failed/],
+        // Generic binary type with a text body.
+        ["application/octet-stream", jsonError, "application/octet-stream", /model kokoro is not loaded/],
+        ["binary/octet-stream", html, "binary/octet-stream", /502 Bad Gateway/],
+        // Unknown audio subtype with a text body.
+        ["audio/x-made-up", jsonError, "audio/x-made-up", /model kokoro is not loaded/],
+        // Padding before the error page does not hide it, and the preview stays bounded.
+        [null, "   \n\t" + "z".repeat(5000), "text", null],
+      ];
+      for (const [type, text, label, previewPattern] of cases) {
+        contentType = type;
+        body = Buffer.from(text, "utf8");
+        await assert.rejects(speak({ engine, model: "tts-1", text: "hi" }), (err) => {
+          assert.ok(err instanceof Error);
+          assert.match(err.message, new RegExp("replied with " + label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + " instead of audio"));
+          const preview = err.message.split("instead of audio: ")[1] || "";
+          assert.ok(preview.length > 0 && preview.length <= 200, "bounded preview present, got " + preview.length);
+          if (previewPattern) assert.match(preview, previewPattern);
+          assert.equal(preview.includes("z".repeat(250)), false, "long text replies are truncated");
+          return true;
+        });
+      }
+
+      // Binary audio with the same generic/missing types is still accepted as before.
+      contentType = null;
+      body = SAMPLE_WAV;
+      assert.equal((await speak({ engine, model: "tts-1", text: "hi" })).mime, "audio/wav");
+      contentType = "application/octet-stream";
+      body = Buffer.from([0xff, 0xfb, 0x90, 0x64, 0x00, 0x00]);
+      assert.equal((await speak({ engine, model: "tts-1", text: "hi" })).mime, "audio/mpeg");
+      contentType = "application/octet-stream";
+      body = Buffer.from([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+      assert.equal((await speak({ engine, model: "tts-1", text: "hi" })).mime, "audio/wav");
+    }
+  );
+});

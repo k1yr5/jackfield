@@ -2664,12 +2664,31 @@ function sniffAudioMime(buf) {
   return "";
 }
 
-// Returns the canonical audio mime, or "" when the engine explicitly declared a non-audio type.
+// A 200 reply that is entirely printable text (JSON, HTML or XML error page, plain prose) is
+// never audio, even when the server forgot the Content-Type or sent application/octet-stream.
+// Real containers (RIFF, ID3, OggS, fLaC, EBML, ftyp) and raw PCM all carry non-printable
+// bytes in their first 512 bytes, so those are sniffed or accepted before this check applies.
+function looksLikeTextReply(buf) {
+  if (!buf || buf.length < 4) return false;
+  const head = buf.subarray(0, Math.min(buf.length, 512));
+  for (let i = 0; i < head.length; i++) {
+    const b = head[i];
+    if (b === 0x09 || b === 0x0a || b === 0x0d) continue;
+    if (b < 0x20 || b > 0x7e) return false;
+  }
+  return true;
+}
+
+// Returns the canonical audio mime, or "" when the reply is not audio (explicitly another
+// type, or a text body without an audio declaration).
 function resolveSpeakMime(rawContentType, audio) {
   const type = normalizeMime(rawContentType, "");
   if (type && Object.prototype.hasOwnProperty.call(AUDIO_MIME_ALIASES, type)) return AUDIO_MIME_ALIASES[type];
   if (!type || GENERIC_BINARY_MIMES.has(type) || type.startsWith("audio/")) {
-    return sniffAudioMime(audio) || "audio/wav";
+    const sniffed = sniffAudioMime(audio);
+    if (sniffed) return sniffed;
+    if (looksLikeTextReply(audio)) return "";
+    return "audio/wav";
   }
   return "";
 }
@@ -2861,10 +2880,11 @@ async function speak({ engine, model, text, voice, timeoutMs } = {}) {
   }
   const mime = resolveSpeakMime(res.contentType, audio);
   if (!mime) {
-    const got = printableType(res.contentType);
-    const readable = /^text\/|json|xml/.test(got);
+    const declared = normalizeMime(res.contentType, "");
+    const got = declared ? printableType(res.contentType) : "";
+    const readable = /^text\/|json|xml/.test(got) || looksLikeTextReply(audio);
     const preview = readable ? snippet(audio.subarray(0, 2048).toString("utf8"), 120) : "";
-    throw new Error(`speak: the engine replied with ${got} instead of audio${preview ? ": " + preview : ""}`);
+    throw new Error(`speak: the engine replied with ${got || "text"} instead of audio${preview ? ": " + preview : ""}`);
   }
   return { audio, mime, model: modelName };
 }
