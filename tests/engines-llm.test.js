@@ -1422,6 +1422,39 @@ test("openai.chat joins nested content part arrays and responses-style { value }
   );
 });
 
+test("openai.chat flattens deeply nested content parts without overflowing the stack (SR-016)", async () => {
+  // 20,000 levels used to exceed the call stack in collectParts and surface a RangeError.
+  const deepText = "x";
+  const depth = 20000;
+  const deepContent = "[".repeat(depth) + JSON.stringify(deepText) + "]".repeat(depth);
+  const deepEmpty = "[".repeat(depth) + "]".repeat(depth);
+  await withServer(
+    (req, res, record) => {
+      const prompt = record.json.messages[record.json.messages.length - 1].content;
+      if (prompt === "deep-text") {
+        return sendJson(res, 200, `{"choices":[{"message":{"content":${deepContent}}}]}`);
+      }
+      if (prompt === "deep-empty") {
+        return sendJson(res, 200, `{"choices":[{"message":{"content":${deepEmpty}}}]}`);
+      }
+      return sendJson(res, 200, { choices: [{ message: { content: "fallback" } }] });
+    },
+    async (origin) => {
+      const engine = { url: origin, config: {} };
+      assert.deepEqual(await openai.chat({ engine, model: "m", prompt: "deep-text" }), { text: "x", model: "m" });
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "deep-empty" }), /without text content/);
+    }
+  );
+
+  // The pure helper handles deeper nesting than HTTP replies carry in practice.
+  let wrapped = "deep";
+  for (let i = 0; i < 50000; i++) wrapped = [wrapped];
+  assert.equal(openai.contentToText(wrapped), "deep");
+  let empty = [];
+  for (let i = 0; i < 50000; i++) empty = [empty];
+  assert.equal(openai.contentToText(empty), null);
+});
+
 test("openai.listModels rejects non-object JSON replies and both adapters map non-JSON list replies", async () => {
   for (const body of ["[]", "null", '"nope"', "42"]) {
     await withServer(

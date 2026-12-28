@@ -116,10 +116,16 @@ function partText(part) {
   return null;
 }
 
+// Walks part lists with an explicit stack instead of recursion, so a malformed reply with
+// thousands of nested arrays ends in the normal "without text content" error rather than a
+// stack overflow. Order is preserved by pushing nested arrays back in reverse.
 function collectParts(list, pieces) {
-  for (const item of list) {
+  const stack = [];
+  for (let i = list.length - 1; i >= 0; i--) stack.push(list[i]);
+  while (stack.length > 0) {
+    const item = stack.pop();
     if (Array.isArray(item)) {
-      collectParts(item, pieces);
+      for (let i = item.length - 1; i >= 0; i--) stack.push(item[i]);
       continue;
     }
     const text = partText(item);
