@@ -461,6 +461,13 @@ Re-checked at `d7d5d47` (twentieth pass; commits `11db72d`..`d7d5d47`): **no ope
   pass for `engines-llm`, `demo`, `store` and `qa-api`. `SR-016` stays fixed; `SR-017` remains
   informational (accepted for 0.1.x).
 
+Addendum (late deltas landed during this pass, on top of `d7d5d47`): `496f414` makes the runs
+view open the newest run by replacing the hash with `#/runs/` + `encodeURIComponent(id)` from
+`state.runs[0]` (same-origin hash route only, loops back through the id-bearing route); sink scan
+zero matches, build check OK (17 modules), 83/83 tests pass for `qa-api` and `runner`. `13742bf`
+is docs wording only; `96137f7` / `ecfc927` add clock and camera illustration PNGs plus
+`CREDITS.md` lines. No open finding.
+
 ## 1. What jackfield is (and is not)
 
 jackfield is a single-user, local-first HTTP workbench on Node.js >= 22.5 with zero npm
