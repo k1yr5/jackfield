@@ -43,6 +43,11 @@
 // 18160 probed with three scratch scripts (169 checks: 78 main + 55 runs/artifact/SSE + 36 token/CLI/
 // restart); 3 first-pass misses were probe expectations (RunSummary includes `id`, filter count taken
 // before the SSE run existed, banner chunk race), zero product divergences, no skipped tests here.
+// Shift 2026-12-28 17:30Z (fresh clone @ 6b06fdc, re-checked on the rebased bundle after main moved to
+// fc7be56; build --check OK, npm test 557 / 554 pass / 0 fail / 3 skipped outside this file): real
+// bundle on 18160 probed with three scratch scripts plus a cap-body check (352 checks: 215 main + 84
+// runs/artifact/SSE + 49 token/CLI/restart + 4 cap bodies); one probe-side miss (expected >= 10 kept
+// runs, fresh data dir had 7), zero product divergences, F-01..F-16 remain fixed, suite 36/36 green.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
