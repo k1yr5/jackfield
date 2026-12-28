@@ -567,6 +567,10 @@ textarea.code, input.code, .code-input { font-family: var(--font-mono); font-siz
 .timeline-step, .run-step { min-width: 0; max-width: 100%; overflow-x: auto; }
 .timeline-output { min-width: 0; max-width: 100%; }
 pre.timeline-text { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+/* Keep step header tokens (type, engine/model, duration, status) separated when a line wraps */
+.timeline-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-bottom: 8px; }
+.timeline-title { font-weight: 750; font-size: 0.94rem; overflow-wrap: anywhere; }
+.timeline-meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; color: var(--faint); font-family: var(--font-mono); font-size: 0.72rem; }
 .timeline-step .task-list, .task-list li { overflow-wrap: anywhere; }
 /* Final output panel: the wrapping pre (and flex children around it) must not widen the run page */
 .run-detail, .output-panel, .output-text-block { min-width: 0; max-width: 100%; }
