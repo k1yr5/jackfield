@@ -1588,3 +1588,87 @@ test("ordering: adds advance past the newest stamp so same-millisecond writes st
   for (let i = 1; i < arts.length; i++) assert.ok(Date.parse(arts[i].createdAt) > Date.parse(arts[i - 1].createdAt), "artifact stamps strictly increase");
   assert.deepEqual(store.listArtifactsByRun(runs[0].id).map((x) => x.id), arts.map((x) => x.id));
 });
+
+// ---------------------------------------------------------------------------
+// lifecycle (closed state, close(), reopen(), _db)
+
+test("lifecycle: close() is idempotent, every method throws ERR_INVALID_STATE once closed, reopen() restores the same object in place", (t) => {
+  const { store, open } = tempStore(t, { nested: true });
+  const engine = store.addEngine({ kind: "ollama", name: "Local", url: "http://127.0.0.1:11434", config: { defaultModel: "llama3" } });
+  const pipeline = store.addPipeline({ name: "P", inputs: [{ key: "q", label: "Q", type: "text", required: true }], steps: [{ id: "s1", type: "output" }] });
+  const run = store.addRun({ pipelineId: pipeline.id, pipelineName: "P", status: "succeeded", inputs: { q: "hi" }, output: { kind: "text", text: "hi" } });
+  const art = store.addArtifact({ runId: run.id, stepId: "s1", kind: "file", mime: "text/plain", name: "a.txt", path: "a.txt", bytes: 2, sha256: "ab" });
+  store.setSetting("theme", "light");
+
+  const firstHandle = store._db;
+  assert.equal(typeof firstHandle.prepare, "function", "_db exposes the live synchronous handle");
+
+  assert.equal(store.close(), undefined);
+  assert.equal(store.close(), undefined, "a second close() is a silent no-op");
+
+  // Every method that touches SQLite surfaces the driver's ERR_INVALID_STATE; none return stale data.
+  const afterClose = {
+    listEngines: () => store.listEngines(),
+    getEngine: () => store.getEngine(engine.id),
+    addEngine: () => store.addEngine({ kind: "demo", name: "D" }),
+    updateEngine: () => store.updateEngine(engine.id, { name: "x" }),
+    deleteEngine: () => store.deleteEngine(engine.id),
+    listPipelines: () => store.listPipelines(),
+    getPipeline: () => store.getPipeline(pipeline.id),
+    addPipeline: () => store.addPipeline({ name: "Q" }),
+    updatePipeline: () => store.updatePipeline(pipeline.id, { name: "x" }),
+    deletePipeline: () => store.deletePipeline(pipeline.id),
+    seedIfEmpty: () => store.seedIfEmpty([]),
+    listRuns: () => store.listRuns(),
+    getRun: () => store.getRun(run.id),
+    addRun: () => store.addRun({ pipelineId: pipeline.id }),
+    updateRun: () => store.updateRun(run.id, { status: "failed" }),
+    deleteRun: () => store.deleteRun(run.id),
+    listArtifactsByRun: () => store.listArtifactsByRun(run.id),
+    getArtifact: () => store.getArtifact(art.id),
+    addArtifact: () => store.addArtifact({ runId: run.id, kind: "file", mime: "text/plain", path: "b.txt" }),
+    deleteArtifact: () => store.deleteArtifact(art.id),
+    getSetting: () => store.getSetting("theme"),
+    setSetting: () => store.setSetting("theme", "dark"),
+  };
+  for (const [name, call] of Object.entries(afterClose)) {
+    assert.throws(call, (err) => err.code === "ERR_INVALID_STATE" && /not open/i.test(err.message), name + " throws after close()");
+  }
+
+  // reopen() reuses the same store object, re-applies the pragmas and keeps every row.
+  assert.equal(store.reopen(), true);
+  assert.notEqual(store._db, firstHandle, "reopen() swaps in a fresh driver handle");
+  assert.equal(store.reopen(), false, "reopen() on an already open store is a no-op");
+  assert.equal(store._db.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
+  assert.equal(store._db.prepare("PRAGMA foreign_keys").get().foreign_keys, 1);
+  assert.equal(store._db.prepare("PRAGMA busy_timeout").get().timeout, 5000);
+  assert.equal(store._db.isTransaction, false);
+  assert.deepEqual(store.getEngine(engine.id), engine);
+  assert.deepEqual(store.getPipeline(pipeline.id), pipeline);
+  assert.deepEqual(store.getRun(run.id), run);
+  assert.deepEqual(store.getArtifact(art.id), art);
+  assert.equal(store.getSetting("theme"), "light");
+
+  // The reopened handle is fully writable, and another handle on the same file sees those writes.
+  const second = store.addEngine({ kind: "stt", name: "Whisper" });
+  assert.equal(store.setSetting("theme", "dark"), true);
+  const updated = store.updateRun(run.id, { status: "failed", error: "cancelled by user" });
+  assert.equal(updated.status, "failed");
+  assert.deepEqual(store.listEngines().map((e) => e.id), [engine.id, second.id]);
+
+  const other = open();
+  assert.equal(other.reopen(), false, "a separate handle is unaffected by the first store's close()");
+  assert.deepEqual(other.getEngine(second.id), second);
+  assert.equal(other.getSetting("theme"), "dark");
+  assert.deepEqual(other.getRun(run.id), updated);
+  assert.deepEqual(other.listArtifactsByRun(run.id).map((a) => a.id), [art.id]);
+  assert.deepEqual(store.listArtifactsByRun("run_missing"), []);
+  assert.deepEqual(store.listRuns({ pipelineId: "pip_missing" }), []);
+
+  // Closing one handle never disturbs another open handle.
+  other.close();
+  assert.equal(store.reopen(), false);
+  assert.deepEqual(store.getEngine(second.id), second);
+  assert.equal(store.getSetting("theme"), "dark");
+});
+
