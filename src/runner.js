@@ -786,11 +786,13 @@ function createRunner(options = {}) {
 
   function commit(state, final) {
     const run = state.run;
+    // Persist before releasing the run: if the final write throws, the run stays active and
+    // execute()'s catch path records the failure instead of leaving the stored row "running".
+    store.updateRun(run.id, clone(runPatch(run)));
     if (final) {
       state.finished = true;
       active.delete(run.id);
     }
-    store.updateRun(run.id, clone(runPatch(run)));
     const fresh = fetchFresh(run.id, run);
     state.run = fresh;
     safeEmit(fresh);

@@ -2687,6 +2687,50 @@ test("a transient persistence failure mid-run fails the run cleanly and leaves t
   assert.equal(done.output.text, "ok");
   assert.equal(adapter.calls.length, 2);
 });
+test("a persistence failure on the final transition records the run as failed instead of leaving it running", async () => {
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: "llama3" } })],
+    pipelines: [pipeline("pip_final", [{ id: "one", type: "llm", prompt: "hi" }, { id: "two", type: "llm", prompt: "again" }])],
+  });
+  const realUpdate = store.updateRun.bind(store);
+  let updates = 0;
+  store.updateRun = (id, patch) => {
+    updates += 1;
+    // 1 running, 2 step one running, 3 step one done, 4 step two running, 5 step two done,
+    // 6 the final succeeded transition, 7 the failed transition written after the retry.
+    if (updates === 6) throw new Error("disk is full");
+    return realUpdate(id, patch);
+  };
+  const emitted = [];
+  const adapter = makeAdapter({ chat: () => ({ text: "ok", model: "llama3" }) });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { ollama: adapter } }),
+    demo: false,
+    emit: (run) => emitted.push(run),
+  });
+
+  const started = runner.startRun({ pipelineId: "pip_final", inputs: {} });
+  const failed = await waitFor(store, started.id);
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.error, "disk is full");
+  assert.equal(failed.output, null);
+  assert.ok(failed.endedAt && typeof failed.durationMs === "number");
+  assert.deepEqual(failed.steps.map((s) => s.status), ["done", "done"]);
+  assert.equal(adapter.calls.length, 2);
+  assert.equal(emitted[emitted.length - 1].status, "failed");
+  assert.deepEqual(emitted[emitted.length - 1], failed);
+  assert.equal(runner.cancel(started.id), false, "the run was released after the failure was persisted");
+
+  // Once the store recovers, the runner keeps working and later runs complete normally.
+  const second = runner.startRun({ pipelineId: "pip_final", inputs: {} });
+  const done = await waitFor(store, second.id);
+  assert.equal(done.status, "succeeded");
+  assert.deepEqual(done.steps.map((s) => s.status), ["done", "done"]);
+  assert.equal(done.output.text, "ok");
+  assert.equal(adapter.calls.length, 4);
+});
 test("engine.config.timeoutMs is forwarded to every engine call and omitted when unset", async () => {
   const llm = makeAdapter({ chat: (args) => ({ text: "ok", model: args.model }) });
   const stt = makeAdapter({ transcribe: (args) => ({ text: "heard", model: args.model }) });
