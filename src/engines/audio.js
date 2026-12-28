@@ -128,11 +128,21 @@ const AUDIO_MIME_ALIASES = Object.freeze({
   "audio/wav": "audio/wav",
   "audio/x-wav": "audio/wav",
   "audio/wave": "audio/wav",
+  "audio/x-wave": "audio/wav",
+  "audio/x-pn-wav": "audio/wav",
   "audio/vnd.wave": "audio/wav",
   "audio/mpeg": "audio/mpeg",
   "audio/mp3": "audio/mpeg",
+  "audio/x-mp3": "audio/mpeg",
+  "audio/x-mpeg": "audio/mpeg",
+  "audio/mpeg3": "audio/mpeg",
+  "audio/x-mpeg-3": "audio/mpeg",
+  "audio/mpg": "audio/mpeg",
   "audio/ogg": "audio/ogg",
+  "audio/x-ogg": "audio/ogg",
   "application/ogg": "audio/ogg",
+  "audio/opus": "audio/opus",
+  "audio/x-opus": "audio/opus",
   "audio/webm": "audio/webm",
   "audio/flac": "audio/flac",
   "audio/x-flac": "audio/flac",
@@ -140,7 +150,8 @@ const AUDIO_MIME_ALIASES = Object.freeze({
   "audio/m4a": "audio/mp4",
   "audio/x-m4a": "audio/mp4",
   "audio/aac": "audio/aac",
-  "audio/opus": "audio/opus",
+  "audio/x-aac": "audio/aac",
+  "audio/aacp": "audio/aac",
   "audio/pcm": "audio/pcm",
   "audio/l16": "audio/pcm",
 });
@@ -161,6 +172,12 @@ function sniffAudioMime(buf) {
   // MPEG audio frame sync: 11 set bits, version bits not "reserved" (01), layer bits not "reserved" (00).
   if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0 && (buf[1] & 0x18) !== 0x08 && (buf[1] & 0x06) !== 0x00) {
     return "audio/mpeg";
+  }
+  // AAC: ADIF header form, or an ADTS frame (12-bit sync 0xFFF, layer bits 00, sample-rate index not 0xF).
+  // MPEG frame sync above requires layer bits != 00, so the two patterns never overlap.
+  if (head4 === "ADIF") return "audio/aac";
+  if (buf.length >= 7 && buf[0] === 0xff && (buf[1] & 0xf6) === 0xf0 && (buf[2] & 0x3c) !== 0x3c) {
+    return "audio/aac";
   }
   return "";
 }

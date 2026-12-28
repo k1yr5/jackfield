@@ -683,6 +683,55 @@ test("speak: canonical audio mime allowlist (aliases fold, unknown/generic types
   );
 });
 
+test("speak: AAC replies are recognised (aliases and ADTS/ADIF sniffing) and extra MIME aliases fold to canonical types", async () => {
+  const ADTS_AAC = Buffer.from([0xff, 0xf1, 0x50, 0x80, 0x02, 0x1f, 0xfc, 0x21, 0x10, 0x04, 0x60]);
+  const ADIF_AAC = Buffer.from("ADIF\x00\x00\x00\x00header-bytes", "latin1");
+  const SHORT_AAC = Buffer.from([0xff, 0xf1, 0x50, 0x80]); // shorter than an ADTS header: not trusted
+  const RESERVED_RATE = Buffer.from([0xff, 0xf1, 0x7c, 0x80, 0x02, 0x1f, 0xfc]); // sample-rate index 0xF is forbidden
+  const cases = [
+    ["audio/x-aac", ADTS_AAC, "audio/aac"],
+    ["AUDIO/X-AAC; charset=binary", ADTS_AAC, "audio/aac"],
+    ["audio/aacp", ADTS_AAC, "audio/aac"],
+    ["audio/aac", SAMPLE_WAV, "audio/aac"], // a declared known audio type is trusted, like before
+    ["audio/mp4a-latm", ADTS_AAC, "audio/aac"], // unknown audio subtype -> sniffed
+    [null, ADTS_AAC, "audio/aac"],
+    ["application/octet-stream", ADTS_AAC, "audio/aac"],
+    [null, ADIF_AAC, "audio/aac"],
+    ["audio/x-weird", ADIF_AAC, "audio/aac"],
+    // Short or reserved-rate buffers are neither AAC nor MPEG audio (layer bits 00), so they default to wav.
+    [null, SHORT_AAC, "audio/wav"],
+    ["application/octet-stream", RESERVED_RATE, "audio/wav"],
+    // Additional real-world aliases for the other formats fold onto their canonical type.
+    ["audio/x-mpeg", Buffer.from("ID3fake", "latin1"), "audio/mpeg"],
+    ["audio/x-mp3", Buffer.from("ID3fake", "latin1"), "audio/mpeg"],
+    ["audio/mpeg3", Buffer.from([0xff, 0xfb, 0x90, 0x64, 0x00]), "audio/mpeg"],
+    ["audio/x-mpeg-3", Buffer.from("ID3fake", "latin1"), "audio/mpeg"],
+    ["audio/mpg", Buffer.from("ID3fake", "latin1"), "audio/mpeg"],
+    ["audio/x-ogg", Buffer.from("OggS\x00\x02", "latin1"), "audio/ogg"],
+    ["audio/x-opus", Buffer.from("OggS\x00\x02", "latin1"), "audio/opus"],
+    ["audio/x-wave", SAMPLE_WAV, "audio/wav"],
+    ["audio/x-pn-wav", SAMPLE_WAV, "audio/wav"],
+  ];
+
+  let current = cases[0];
+  await withServer(
+    (req, res) => {
+      if (current[0] === null) res.writeHead(200);
+      else res.writeHead(200, { "Content-Type": current[0] });
+      res.end(current[1]);
+    },
+    async (origin) => {
+      for (const c of cases) {
+        current = c;
+        const out = await speak({ engine: { url: origin }, model: "tts-1", text: "hello" });
+        assert.equal(out.mime, c[2], `content-type ${JSON.stringify(c[0])} with ${c[1].length}-byte body -> ${c[2]}`);
+        assert.deepEqual(out.audio, c[1], "audio bytes are passed through untouched");
+        assert.equal(out.model, "tts-1");
+      }
+    }
+  );
+});
+
 test("speak: explicit non-audio content types are rejected with the type and a bounded preview", async () => {
   let mode = "html";
   const cases = {
