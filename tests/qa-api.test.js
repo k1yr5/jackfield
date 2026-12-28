@@ -38,6 +38,11 @@
 // (216 checks: 102 main + 39 runs + 26 SSE/Host + 49 CLI/token/restart). One new low finding F-16:
 // hostHeaderName accepted Host "[::1]evil.example" as "[::1]"; fixed upstream in f653c10 during the shift
 // and the hardening test below now asserts the strict 403/200 Host cases on the rebuilt bundle.
+// Shift 2026-12-28 17:16Z (fresh clone @ b77a39e, re-probed on db36c92 after main moved mid-shift;
+// build --check OK, npm test 547 / 544 pass / 0 fail / 3 skipped outside this file): real bundle on
+// 18160 probed with three scratch scripts (169 checks: 78 main + 55 runs/artifact/SSE + 36 token/CLI/
+// restart); 3 first-pass misses were probe expectations (RunSummary includes `id`, filter count taken
+// before the SSE run existed, banner chunk race), zero product divergences, no skipped tests here.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
