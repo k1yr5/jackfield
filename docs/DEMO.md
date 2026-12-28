@@ -68,20 +68,26 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    that start with `-`, `*`, a number or `TODO`, plus sentences containing cues such as `will`,
    `need to`, `should`, `must`, `by Friday`, `tomorrow`, `next week` or `owner`. Questions are
    skipped and duplicates are dropped. If nothing matches it says
-   `No clear action items were found in the notes.` A question that only mentions a to-do list
-   or task list in passing ("How do I write a good to-do list?") is answered as a question
-   unless the prompt names action items directly or carries task-like lines to extract.
+   `No clear action items were found in the notes.` A question that only mentions a to-do list,
+   task list or action items in passing ("How do I write a good to-do list?", "How do I track
+   action items in a small team?", "What are the best action item tools?") is answered as a
+   question. Direct asks ("What are the action items?", "Can you list action items from these
+   notes?", "Could you extract key tasks?", "Which tasks are still open?", "Do we have any
+   action items?") and notes opening with a non-question heading plus task lines still extract.
 2. **Draft reply** — if the system prompt describes reply drafting ("You draft email replies",
    "You reply to customer emails", "Write a calm reply to the message"), or the prompt itself
    asks for a reply, email or message ("Reply to Sam: …", "Write a short, calm reply to …",
    "Please draft an email to …", "Help me write a reply to …"), it drafts a calm three-sentence
-   reply that quotes the first sentence of the message. When the prompt is only an instruction,
-   the reply refers to its topic keywords instead. A bare instruction verb is not enough: "Write
-   a haiku", "Give me ideas", "Make a packing list" or "Help me understand …" fall through to
-   the question or generic branch below.
-3. **Summary** — if the system prompt mentions summarize/summary/bullets (or the prompt asks for
-   a summary), it answers with a `Summary` heading and exactly three short bullets taken from the
-   first three sentences, padded with key terms or length notes for short inputs.
+   reply that quotes the first sentence of the message (closing it with punctuation if the
+   source lacked it). When the prompt is only an instruction, the reply refers to its topic
+   keywords instead. A bare instruction verb is not enough: "Write a haiku", "Give me ideas",
+   "Make a packing list" or "Help me understand …" fall through to the question or generic
+   branch below.
+3. **Summary** — if the system prompt mentions summarize/summary/bullets, or the prompt asks
+   for a summary ("Summarize…", "Create a summary of…", "Give me a quick summary of…",
+   "Help me summarize…", "I need a summary of…"), it answers with a `Summary` heading and
+   exactly three short bullets taken from the first three sentences, padded with key terms or
+   length notes for short inputs.
 4. **Questions** — if the prompt is a question (ends with `?` or starts with a question word or
    "explain/compare/tell me"), it restates the prompt keywords, offers three structured thoughts
    and ends with the honest note: *"This answer comes from the built-in demo engine. Add a real
@@ -93,9 +99,12 @@ Every branch closes with one short line naming the built-in demo engine, and no 
 an empty prompt) ever produces empty text. `chat` reports `demo-text-1` unless a model name is
 supplied, in which case that name is echoed back. System prompts that only shape tone or format
 are not treated as reply or summary requests: "Reply in plain language", "reply concisely",
-"respond in plain language", "format your response as a paragraph" and "answer in prose, no
-bullet points" all leave the question branch in charge. Mentioning bullets positively
-("Summarize in bullets", "Reply with three bullet points") still selects the summary branch.
+"respond in plain language", "format your response as a paragraph", "answer in prose, no
+bullet points", "Do not summarize; answer directly" and "Never use bullets or summaries" all
+leave the question or generic branch in charge. Mentioning bullets positively
+("Summarize in bullets", "Reply with three bullet points") still selects the summary branch, and
+a declined summary does not cancel a later positive bullet request ("Do not summarize. Reply
+with three bullet points.").
 
 ### `transcribe({ model, file, language }) → { text, model, durationSec }`
 

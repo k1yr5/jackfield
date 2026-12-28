@@ -158,7 +158,50 @@ const DEMO_NOTE_GENERAL =
 
 const WANTS_ACTIONS =
   /\b(action items?|action points?|task list|to-?do list|(?:extract|list|pull out|find|identify|collect|give me|create|make|turn)\b[^.\n]{0,48}\b(?:tasks?|todos?|to-dos?|action items?|next steps?))\b/i;
-const ACTIONS_NAMED = /\b(?:action items?|action points?)\b/i;
+const ACTION_QUESTION_LEAD =
+  "(?:(?:please|kindly|now|just|so|and|ok(?:ay)?)\\s+)*" +
+  "(?:(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?|(?:i(?:'d| would) like(?: you to)?|i need(?: you to)?|help me|help us)\\s+)?";
+const ACTION_QUESTION_VERB =
+  "(?:extract|list|pull(?:\\s+out)?|pick(?:\\s+out)?|find|identify|collect|give(?:\\s+me)?|show(?:\\s+me)?|create|make|write|draft|prepare|turn\\b[^.\\n?]{0,30}\\binto)";
+const ACTION_QUESTION_OBJECT =
+  "(?:action items?|action points?|tasks?|to-?dos?|to-?do lists?|task lists?|next steps?)";
+const ACTION_QUESTION_MODIFIER =
+  "(?:all|any|the|our|my|your|their|his|her|its|these|those|some|a|an|\\d+|key|main|clear|actionable|important|relevant|open|remaining|top|next|concrete|specific)";
+// Direct questions that ask for a list ("Can you list the action items?", "What are the
+// action items?"). Advice questions such as "How do I track action items?" are not requests
+// to extract anything from notes and stay in the question branch.
+const ACTION_QUESTION_ASK = new RegExp(
+  "^" +
+    ACTION_QUESTION_LEAD +
+    ACTION_QUESTION_VERB +
+    "\\s+(?:" +
+    ACTION_QUESTION_MODIFIER +
+    "\\s+){0,2}" +
+    ACTION_QUESTION_OBJECT +
+    "\\b",
+  "i"
+);
+const ACTION_WHAT_ARE = new RegExp(
+  "^(?:what|which)\\s+(?:are|were)\\s+" +
+    "(?:(?:the|our|my|your|their|his|her|its|all|any|these|those)\\s+){0,2}" +
+    "(?:action items?|action points?|tasks?|to-?dos?|next steps?)" +
+    "(?:\\s+(?:from|for|of|in|on|after|regarding)\\b[^?\\n]{0,40})?\\s*\\??$",
+  "i"
+);
+const ACTION_STATE = new RegExp(
+  "^(?:what|which)\\s+(?:action items?|action points?|tasks?|to-?dos?|next steps?)\\s+(?:are|were)\\s+" +
+    "(?:still\\s+)?(?:open|left|remaining|outstanding|pending|due|assigned|unfinished|unresolved|missing|needed|clear|there|in|from|for|on)\\b[^?\\n]*\\??$",
+  "i"
+);
+const ACTION_WHAT_DO =
+  /^(?:what|which)\s+(?:action items?|action points?|tasks?|to-?dos?|next steps?)\s+(?:do|did|should|remain|need|have|still)\b[^?\n]*\??$/i;
+const ACTION_ANY = new RegExp(
+  "^(?:(?:are|were)\\s+there|do\\s+(?:we|i)\\b(?:\\s+have\\b)?|did\\s+(?:we|i)\\b(?:\\s+have\\b)?|any)\\s+" +
+    "(?:(?:any|some|the|our|my|your|more|new|open|remaining)\\s+){0,2}" +
+    "(?:action items?|action points?|tasks?|to-?dos?|next steps?)" +
+    "(?:\\s+(?:from|for|after)\\b[^?\\n]{0,30})?\\s*\\??$",
+  "i"
+);
 const REPLY_RECIPIENT =
   "(?:[\\w'’-]+\\s+){0,2}(?:e-?mails?|messages?|letters?|repl(?:y|ies)|customers?|clients?|senders?|inquir(?:y|ies)|requests?|complaints?|reviews?|comments?|threads?|invitations?)";
 // A system prompt describes reply drafting when it talks about replies as an artifact
@@ -199,21 +242,49 @@ const REPLY_INSTRUCTION = new RegExp(
   "i"
 );
 const WANTS_SUMMARY_SYSTEM =
-  /\b(summari[sz]e|summari[sz]ing|summary|summaries|key points|takeaways?|tl;?dr|condense|digest)\b/i;
+  /\b(summari[sz]e|summari[sz]ing|summary|summaries|key points|takeaways?|tl;?dr|condense|condensing|digest)\b/i;
+const SUMMARY_TERMS =
+  "(?:summari[sz]e|summari[sz]ing|summary|summaries|key points|takeaways?|tl;?dr|condens(?:e|ing)|digest)";
+const DECLINES_SUMMARY_SYSTEM = new RegExp(
+  "\\b(?:no|not|never|without|avoid|skip|omit|drop|don'?t|do not|doesn'?t|does not|instead of|rather than|free of|steer clear of|refrain from)\\b" +
+    "(?:(?!\\bbut\\b)[^.\\n]){0,40}\\b" +
+    SUMMARY_TERMS +
+    "\\b|\\b" +
+    SUMMARY_TERMS +
+    "\\b[^.\\n]{0,24}\\b(?:not|never|avoided|discouraged|optional|unnecessary)\\b",
+  "i"
+);
 const MENTIONS_BULLETS_SYSTEM = /\bbullets?\b|\bbullet points?\b/i;
 const DECLINES_BULLETS_SYSTEM =
-  /\b(?:no|not|never|without|avoid|skip|omit|drop|don'?t|do not|doesn'?t|does not|instead of|rather than|free of|steer clear of)\b[^.\n]{0,28}\bbullets?\b|\bbullets?\b[^.\n]{0,24}\b(?:not|never|avoided|discouraged|optional)\b/i;
+  /\b(?:no|not|never|without|avoid|skip|omit|drop|don'?t|do not|doesn'?t|does not|instead of|rather than|free of|steer clear of|refrain from)\b(?:(?!\bbut\b)[^.\n]){0,28}\bbullets?\b|\bbullets?\b[^.\n]{0,24}\b(?:not|never|avoided|discouraged|optional)\b/i;
 
 // "Summarize into bullets" asks for a summary; "Answer in prose, no bullet points" does not.
+// A declined summary ("Do not summarize") is skipped on its own, so a later bullet request
+// ("Do not summarize. Reply with three bullet points.") still selects the summary branch.
 function systemWantsSummary(system) {
   const s = cleanText(system);
-  if (WANTS_SUMMARY_SYSTEM.test(s)) return true;
+  if (WANTS_SUMMARY_SYSTEM.test(s) && !DECLINES_SUMMARY_SYSTEM.test(s)) return true;
   return MENTIONS_BULLETS_SYSTEM.test(s) && !DECLINES_BULLETS_SYSTEM.test(s);
 }
 const SUMMARY_INSTRUCTION =
   /\b(summari[sz]e|summari[sz]ing|summary|tl;?dr|bullets?|key points|takeaways?|condense|digest|main points|brief me)\b/i;
-const PROMPT_SUMMARY_REQUEST =
-  /^(?:please\s+|kindly\s+)?(?:can you\s+|could you\s+|would you\s+)?(?:summari[sz]e|condense|digest|tl;?dr|(?:give|write|make|pull|produce)\b[^.\n]{0,30}\b(?:summary|bullets?|key points|takeaways?)|list\b[^.\n]{0,24}\b(?:key points|takeaways?|main points))\b/i;
+const SUMMARY_REQUEST_LEAD =
+  "(?:(?:please|kindly)\\s+)?(?:(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?|(?:i\\s+need\\s+you\\s+to|i\\s+want\\s+you\\s+to|i(?:'d| would)\\s+like\\s+you\\s+to|help\\s+me|help\\s+us)\\s+)?";
+const SUMMARY_REQUEST_OBJECT = "(?:summary|bullets?|bullet points?|key points|takeaways?|tl;?dr|digest)";
+const PROMPT_SUMMARY_REQUEST = new RegExp(
+  "^" +
+    SUMMARY_REQUEST_LEAD +
+    "(?:" +
+    "summari[sz]e|condense|digest|tl;?dr" +
+    "|(?:i\\s+(?:need|want)|i(?:'d| would)\\s+like)\\s+(?:a\\s+|an\\s+|the\\s+)?" +
+    SUMMARY_REQUEST_OBJECT +
+    "\\b" +
+    "|(?:give|write|make|pull|produce|create|draft|prepare|build|put\\s+together|get)\\b[^.\\n]{0,36}\\b" +
+    SUMMARY_REQUEST_OBJECT +
+    "|list\\b[^.\\n]{0,24}\\b(?:key points|takeaways?|main points)" +
+    ")\\b",
+  "i"
+);
 
 const ACTION_CUE =
   /\b(will|need(?:s)? to|should|must|have to|has to|had to|by (?:mon|tues|wednes|thurs|fri|satur|sun)day|by (?:tomorrow|tonight|next week|the end of (?:the )?(?:day|week|month))|end of (?:the )?(?:day|week|month)|tomorrow|next week|owner|follow[- ]?up)\b/i;
@@ -328,6 +399,7 @@ function replyDraft(prompt) {
   let gist = (sentences[0] || "").replace(/^[\s"'“”]+|[\s"'“”]+$/g, "").trim();
   if (REPLY_INSTRUCTION.test(gist) && sentences.length <= 1) gist = "";
   if (gist.length > 170) gist = trimToWord(gist, 170);
+  if (gist && !/[.!?…]["'”’)]*$/.test(gist)) gist += ".";
   const topic = keywords(prompt, 12)
     .filter((w) => !INSTRUCTION_WORDS.has(w) && !/ing$/.test(w))
     .slice(0, 3);
@@ -436,10 +508,19 @@ function looksLikeQuestion(prompt) {
 // mentions a "to-do list" or "task list" in passing ("How do I write a good to-do list?") is
 // asking for advice, not asking for tasks to be extracted from notes.
 function promptWantsActions(prompt) {
-  if (!WANTS_ACTIONS.test(prompt)) return false;
+  const firstLine = cleanText(prompt).split(/\n/).map((line) => line.trim()).find(Boolean) || "";
+  const directAsk =
+    ACTION_QUESTION_ASK.test(firstLine) ||
+    ACTION_WHAT_ARE.test(firstLine) ||
+    ACTION_STATE.test(firstLine) ||
+    ACTION_WHAT_DO.test(firstLine) ||
+    ACTION_ANY.test(firstLine);
+  if (!directAsk && !WANTS_ACTIONS.test(prompt)) return false;
   if (!looksLikeQuestion(prompt)) return true;
-  if (ACTIONS_NAMED.test(prompt)) return true;
-  return extractActionItems(prompt).length > 0;
+  if (directAsk) return true;
+  // Notes that merely contain a question later ("... Who owns the rollout?") are still notes
+  // when the opening line is not a question and task lines are present.
+  return !looksLikeQuestion(firstLine) && extractActionItems(prompt).length > 0;
 }
 
 function buildChatReply(system, prompt) {

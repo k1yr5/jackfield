@@ -821,3 +821,147 @@ test("generate never injects prompt or negative text, even hostile markup", asyn
     for (const c of s.match(/#[0-9A-Fa-f]{6}\b/g) || []) assert.ok(PALETTE_SET.has(c.toUpperCase()));
   }
 });
+
+// ---------------------------------------------------------------------------
+// chat: follow-up routing cases (advice questions, declined summaries, request phrasing)
+// ---------------------------------------------------------------------------
+
+test("chat keeps advice questions about action items in the question branch", async () => {
+  const advice = [
+    "How do I track action items in a small team?",
+    "What are some good ways to manage action items?",
+    "How do I extract action items from emails?",
+    "What are the best action item tools?",
+    "What makes a good task list?",
+    "Which tasks are best for a task list?",
+    "Can you list some good task list methods?",
+    "Are there any good task list apps?",
+    "How do I write a good to-do list?\n- Send the invoice by Friday\n- Call the vendor tomorrow",
+  ];
+  for (const prompt of advice) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Your question (?:touches on|is broad)/, prompt);
+    assert.ok(!res.text.startsWith("Action items"), prompt);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+    assert.ok(!res.text.includes("[demo]"));
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for ${prompt}`);
+  }
+
+  const direct = [
+    ["What are the action items?", "No clear action items were found in the notes."],
+    ["What are the action items?\n- Ana will send the deck by Friday", "1. Ana will send the deck by Friday"],
+    ["Can you list action items from the meeting?\n- Ana will send the deck by Friday", "1. Ana will send the deck by Friday"],
+    ["Could you extract key tasks from these notes?\nThe report must go out by Friday.", "1. The report must go out by Friday."],
+    ["Any action items from Friday?\n- Priya should call the vendor", "1. Priya should call the vendor"],
+    ["Which tasks are still open?\n- Ana will send the deck by Friday", "1. Ana will send the deck by Friday"],
+    ["Which tasks are assigned to Maya?\n- Bo needs to book the room", "1. Bo needs to book the room"],
+    ["What action items do we have?\n- Bo needs to book the room", "1. Bo needs to book the room"],
+    ["What tasks are left?\n- Priya should call the vendor", "1. Priya should call the vendor"],
+    ["What action items are there?\n- Sam must review the draft", "1. Sam must review the draft"],
+    ["Do we have any action items?\n- Sam must review the draft", "1. Sam must review the draft"],
+    ["Did we have any action items?\n- Sam must review the draft", "1. Sam must review the draft"],
+    ["Are there any action items?\n- Bo needs to book the room", "1. Bo needs to book the room"],
+  ];
+  for (const [prompt, expected] of direct) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Action items\n/, prompt);
+    assert.ok(res.text.includes(expected), `${prompt} -> ${expected}`);
+    if (expected.startsWith("No clear")) {
+      assert.ok(!/^\d+\. /m.test(res.text), "no numbered items when nothing matched");
+    }
+    assert.match(res.text, /built-in demo engine/i, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for ${prompt}`);
+  }
+
+  // A system prompt that asks for extraction still wins over an advice-shaped prompt.
+  const systemLed = await demo.chat({
+    system: "You extract action items from meeting notes.",
+    prompt: "How do I track action items in a small team?",
+  });
+  assert.match(systemLed.text, /^Action items\n/);
+  assert.ok(systemLed.text.includes("No clear action items were found in the notes."));
+});
+
+test("chat honours system prompts that decline summaries and bullet lists", async () => {
+  const prompt = "The launch is Friday. Testing starts Monday. Extra detail.";
+  const declined = [
+    "Do not summarize; answer directly.",
+    "Never summarize. Reply in plain prose.",
+    "Answer without a summary or bullet points.",
+    "Avoid summaries and use plain paragraphs.",
+    "Never use bullets or summaries.",
+    "Respond in plain language without a summary.",
+  ];
+  for (const system of declined) {
+    const res = await demo.chat({ system, prompt });
+    assert.match(res.text, /^Here is a short, structured take/, system);
+    assert.ok(!res.text.startsWith("Summary\n"), system);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, system);
+    assert.equal((await demo.chat({ system, prompt })).text, res.text, `deterministic for ${system}`);
+  }
+
+  // Declining summarization does not cancel a later positive bullet request, and declining
+  // bullets does not cancel a positive summary request.
+  const mixed = await demo.chat({
+    system: "Do not summarize. Reply with three bullet points.",
+    prompt: "How do I back up the data directory?",
+  });
+  assert.match(mixed.text, /^Summary\n/);
+  assert.equal(mixed.text.split("\n").filter((l) => l.startsWith("- ")).length, 3);
+  assert.ok(mixed.text.includes("- How do I back up the data directory?"));
+
+  const prose = await demo.chat({
+    system: "Never use bullet points, but summarize the key points in prose.",
+    prompt,
+  });
+  assert.match(prose.text, /^Summary\n/);
+  assert.equal(prose.text.split("\n").filter((l) => l.startsWith("- ")).length, 3);
+  assert.ok(prose.text.includes("- The launch is Friday."));
+});
+
+test("chat recognises natural prompt requests for a summary", async () => {
+  const notes = "The launch is Friday. Testing starts Monday. Tea is at four.";
+  const requests = [
+    [`Create a summary of these notes: ${notes}`, "- The launch is Friday."],
+    [`Help me summarize these notes: ${notes}`, "- Testing starts Monday."],
+    [`I need a summary of the launch: ${notes}`, "- Tea is at four."],
+    [`I'd like you to summarize this: ${notes}`, "- The launch is Friday."],
+    [`Give me a quick summary of the launch: ${notes}`, "- Testing starts Monday."],
+    [`Could you please write a short summary of the plan? ${notes}`, "- Tea is at four."],
+  ];
+  const instructionLeads = [
+    "Create a summary",
+    "Help me summarize",
+    "I need a summary",
+    "I'd like you to summarize",
+    "Give me a quick summary",
+    "Could you please write",
+  ];
+  for (let i = 0; i < requests.length; i++) {
+    const [prompt, expected] = requests[i];
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Summary\n/, prompt);
+    assert.equal(res.text.split("\n").filter((l) => l.startsWith("- ")).length, 3, prompt);
+    assert.ok(res.text.includes(expected), `${prompt} -> ${expected}`);
+    assert.ok(!res.text.includes(instructionLeads[i]), `lead instruction is stripped for ${prompt}`);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for ${prompt}`);
+  }
+});
+
+test("chat closes the quoted reply gist when the source lacks end punctuation", async () => {
+  const res = await demo.chat({ prompt: "Reply to Sam: Thanks for the update" });
+  assert.match(res.text, /^Draft reply\n/);
+  assert.ok(res.text.includes('"Thanks for the update."'));
+  const body = res.text.split("\n\n")[1];
+  assert.ok(body.includes("That makes sense"));
+  assert.ok(body.includes("I will look into the details"));
+  assert.ok(body.trim().endsWith("front."));
+  assert.equal(res.text.split("built-in demo engine").length - 1, 1);
+  assert.equal((await demo.chat({ prompt: "Reply to Sam: Thanks for the update" })).text, res.text);
+
+  const other = await demo.chat({ prompt: "Reply to Priya: The invoice is attached" });
+  assert.match(other.text, /^Draft reply\n/);
+  assert.ok(other.text.includes('"The invoice is attached."'));
+  assert.ok(!other.text.includes('"The invoice is attached" That'));
+});
