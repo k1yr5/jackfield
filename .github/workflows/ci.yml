@@ -139,6 +139,12 @@ jobs:
           need(installer, /--retry 3 --retry-delay 1/, 'install.sh: curl retries transient failures');
           need(installer, /--speed-limit 1024 --speed-time 30/, 'install.sh: curl aborts stalled transfers');
           need(installer, /--tries=3 --timeout=30/, 'install.sh: GNU wget retries transient failures');
+          // Hash the download through stdin: hashing a path that contains a backslash or newline
+          // makes sha256sum/shasum prefix the digest with "\" and escape the name, which would
+          // break the digest comparison for a destination with such characters.
+          need(installer, /sha256sum <"\$tmp"/, 'install.sh: sha256sum reads the download on stdin');
+          need(installer, /shasum -a 256 <"\$tmp"/, 'install.sh: shasum reads the download on stdin');
+          need(installer, /openssl dgst -sha256 <"\$tmp"/, 'install.sh: openssl reads the download on stdin');
 
           // The HEALTHCHECK probe is an inline node -e script stored as a JSON exec array, which no
           // shell step above actually runs. Make sure the array parses and the script is valid
@@ -444,6 +450,14 @@ jobs:
           PATH="$stub_path" SHA256="$(printf '%s' "$digest" | tr 'a-f' 'A-F')" DEST="$tmp/upper" \
             sh scripts/install.sh >/dev/null
           cmp "$tmp/out/jackfield" "$tmp/upper"
+
+          # A destination whose name contains a backslash (a valid Linux filename): hashing by path
+          # would make sha256sum escape the name and prefix the digest with "\", so the installer
+          # hashes stdin instead and the pinned digest still verifies.
+          PATH="$stub_path" SHA256="$digest" DEST="$tmp/back\\slash/jackfield" \
+            sh scripts/install.sh >"$tmp/sha-backslash.log"
+          grep -qF 'SHA-256 verified' "$tmp/sha-backslash.log"
+          cmp "$tmp/out/jackfield" "$tmp/back\\slash/jackfield"
 
           zero_digest="$(printf '%064d' 0)"
           cp "$tmp/out/jackfield" "$tmp/keep"

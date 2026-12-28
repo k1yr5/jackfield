@@ -258,11 +258,13 @@ head -n 1 "$tmp" | grep -q '^#!.*node' || fail "the downloaded file does not loo
 # for a harmless-looking "--version" probe; a mismatch leaves any existing install untouched.
 if [ -n "${sha_expected:-}" ]; then
 	if command -v sha256sum >/dev/null 2>&1; then
-		sha_actual="$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')" || fail "could not compute the SHA-256 digest."
+		# Hash standard input, not the path: GNU sha256sum prefixes its output with "\" and escapes
+		# the name when the path contains a backslash or newline, which would corrupt field 1.
+		sha_actual="$(sha256sum <"$tmp" 2>/dev/null | awk '{print $1}')" || fail "could not compute the SHA-256 digest."
 	elif command -v shasum >/dev/null 2>&1; then
-		sha_actual="$(shasum -a 256 "$tmp" 2>/dev/null | awk '{print $1}')" || fail "could not compute the SHA-256 digest."
+		sha_actual="$(shasum -a 256 <"$tmp" 2>/dev/null | awk '{print $1}')" || fail "could not compute the SHA-256 digest."
 	elif command -v openssl >/dev/null 2>&1; then
-		sha_actual="$(openssl dgst -sha256 "$tmp" 2>/dev/null | awk '{print $NF}')" || fail "could not compute the SHA-256 digest."
+		sha_actual="$(openssl dgst -sha256 <"$tmp" 2>/dev/null | awk '{print $NF}')" || fail "could not compute the SHA-256 digest."
 	else
 		fail "SHA256 was set, but none of sha256sum, shasum or openssl is available to verify the download."
 	fi
