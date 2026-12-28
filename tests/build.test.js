@@ -127,6 +127,88 @@ describe("build script", () => {
     assert.equal(res.status, 0, `build --check failed:\nstdout: ${res.stdout}\nstderr: ${res.stderr}`);
     assert.match(res.stdout + res.stderr, /OK|up to date/i);
   });
+
+  test("unknown build argument exits 2 without touching either artifact", { skip: skip }, () => {
+    const outputs = [path.join(ROOT, "jackfield.js"), path.join(ROOT, "src", "ui", "bundle.js")];
+    const before = outputs.map((f) => ({ hash: crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex"), mtimeMs: fs.statSync(f).mtimeMs }));
+    const res = spawnSync(NODE, [path.join(ROOT, "scripts", "build.mjs"), "--bogus-flag"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 20000,
+    });
+    assert.equal(res.status, 2, `unknown argument should exit 2, got ${res.status}:\nstdout: ${res.stdout}\nstderr: ${res.stderr}`);
+    assert.match(res.stderr, /--bogus-flag/, "the error should name the rejected argument");
+    outputs.forEach((f, i) => {
+      const now = fs.statSync(f);
+      assert.equal(now.mtimeMs, before[i].mtimeMs, `${path.relative(ROOT, f)} must not be rewritten for a rejected invocation`);
+      assert.equal(crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex"), before[i].hash);
+    });
+  });
+
+  test("--check combined with --emit-only exits 2 and leaves artifacts untouched", { skip: skip }, () => {
+    const bundle = path.join(ROOT, "src", "ui", "bundle.js");
+    const bundleBefore = fs.readFileSync(bundle);
+    const mtimeBefore = fs.statSync(bundle).mtimeMs;
+    const res = spawnSync(NODE, [path.join(ROOT, "scripts", "build.mjs"), "--check", "--emit-only"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 20000,
+    });
+    assert.equal(res.status, 2, `conflicting flags should exit 2, got ${res.status}:\nstdout: ${res.stdout}\nstderr: ${res.stderr}`);
+    assert.match(res.stderr, /cannot be combined/i);
+    assert.equal(fs.statSync(bundle).mtimeMs, mtimeBefore, "--emit-only must not run when --check is also present");
+    assert.ok(fs.readFileSync(bundle).equals(bundleBefore), "bundle.js bytes must be unchanged");
+  });
+
+  test("--check detects stale and missing artifacts, and a clean rebuild in a copy restores parity", { skip: skip }, () => {
+    // Work on a throwaway copy of the sources so the real checkout is never modified.
+    const copy = makeTempDir("jackfield-buildcopy-");
+    try {
+      fs.cpSync(path.join(ROOT, "src"), path.join(copy, "src"), { recursive: true });
+      fs.cpSync(path.join(ROOT, "scripts", "build.mjs"), path.join(copy, "scripts", "build.mjs"));
+      fs.copyFileSync(path.join(ROOT, "package.json"), path.join(copy, "package.json"));
+      fs.copyFileSync(path.join(ROOT, "jackfield.js"), path.join(copy, "jackfield.js"));
+      const build = path.join(copy, "scripts", "build.mjs");
+      const run = () => spawnSync(NODE, [build, "--check"], { cwd: copy, encoding: "utf8", timeout: 20000 });
+
+      const clean = run();
+      assert.equal(clean.status, 0, `copied tree should check clean first:\n${clean.stdout}\n${clean.stderr}`);
+
+      // Stale single-file artifact.
+      fs.appendFileSync(path.join(copy, "jackfield.js"), "\n// stale\n");
+      const staleArtifact = run();
+      assert.equal(staleArtifact.status, 1, `stale jackfield.js should fail --check:\n${staleArtifact.stdout}\n${staleArtifact.stderr}`);
+      assert.match(staleArtifact.stderr + staleArtifact.stdout, /jackfield\.js/);
+
+      // Rebuild in the copy; the fixed point must check clean again.
+      const rebuilt = spawnSync(NODE, [build], { cwd: copy, encoding: "utf8", timeout: 20000 });
+      assert.equal(rebuilt.status, 0, `rebuild failed:\n${rebuilt.stdout}\n${rebuilt.stderr}`);
+      const afterRebuild = run();
+      assert.equal(afterRebuild.status, 0, `freshly built copy should check clean:\n${afterRebuild.stdout}\n${afterRebuild.stderr}`);
+      assert.ok(
+        fs.readFileSync(path.join(copy, "jackfield.js")).equals(fs.readFileSync(path.join(ROOT, "jackfield.js"))),
+        "a rebuild from unchanged sources should reproduce the committed jackfield.js byte for byte"
+      );
+      assert.ok(
+        fs.readFileSync(path.join(copy, "src", "ui", "bundle.js")).equals(fs.readFileSync(path.join(ROOT, "src", "ui", "bundle.js"))),
+        "a rebuild from unchanged sources should reproduce the committed bundle.js byte for byte"
+      );
+
+      // Stale UI bundle.
+      fs.appendFileSync(path.join(copy, "src", "ui", "bundle.js"), "\n// stale\n");
+      const staleBundle = run();
+      assert.equal(staleBundle.status, 1, `stale bundle.js should fail --check:\n${staleBundle.stdout}\n${staleBundle.stderr}`);
+      assert.match(staleBundle.stderr + staleBundle.stdout, /bundle\.js/);
+
+      // Emptied required UI source.
+      fs.writeFileSync(path.join(copy, "src", "ui", "app.css"), "");
+      const emptyCss = run();
+      assert.equal(emptyCss.status, 1, `an empty UI source should fail --check:\n${emptyCss.stdout}\n${emptyCss.stderr}`);
+      assert.match(emptyCss.stderr + emptyCss.stdout, /app\.css/);
+    } finally {
+      safeRm(copy);
+    }
+  });
 });
 
 describe("single-file bundle jackfield.js", { skip }, () => {
