@@ -127,9 +127,11 @@ jobs:
           need(installer, /raw\.githubusercontent\.com\/k1yr5\/jackfield/, 'install.sh: download source');
           need(installer, /node_major.*22/m, 'install.sh: Node 22 gate');
           need(installer, /node_needs_sqlite_flag/, 'install.sh: Node 22.5-22.12 sqlite flag branch');
+          need(installer, /node_major.*-eq 23/, 'install.sh: Node 23.0-23.3 sqlite flag branch');
           need(installer, /quote_target/, 'install.sh: next-step path quoting helper');
           need(installer, /github\.com\/k1yr5\/jackfield\/blob\/main\/packaging\/jackfield\.service/, 'install.sh: service unit URL hint');
           need(unitRaw, /--experimental-sqlite/, 'unit: Node 22.5-22.12 sqlite flag note');
+          need(unitRaw, /23\.0-23\.3/, 'unit: Node 23.0-23.3 sqlite flag note');
           need(installer, /chmod 0755 "\$tmp"/, 'install.sh: installed file mode 0755');
           need(installer, /mktemp "\$\{target\}\.tmp\.XXXXXX"/, 'install.sh: unpredictable temp file via mktemp');
           need(installer, /--retry 3 --retry-delay 1/, 'install.sh: curl retries transient failures');
@@ -211,10 +213,11 @@ jobs:
           grep -Eq -- '-o [^ ]+\.tmp\.[A-Za-z0-9]{6,}( |$)' "$tmp/curl.log"
 
           # The default stub reports v22.5.0. node:sqlite only loads with --experimental-sqlite
-          # through Node 22.12, so the printed next steps must include it and mention Node 22.13.
+          # through Node 22.12 (and 23.3 on the 23.x line), so the printed next steps must include
+          # it and say which versions need none.
           printf '%s\n' "$out" | grep -qF "node --experimental-sqlite $tmp/out/jackfield --demo"
           printf '%s\n' "$out" | grep -qF "node --experimental-sqlite $tmp/out/jackfield --help"
-          printf '%s\n' "$out" | grep -qF 'Node 22.13 or newer needs no flag'
+          printf '%s\n' "$out" | grep -qF 'Node 22.13+, 23.4+ and 24+ need no flag'
 
           # A directory DEST and VERSION: placed at <dir>/jackfield.js and VERSION is reported.
           PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 VERSION=v0.1.0 DEST="$tmp/dir/" sh scripts/install.sh >"$tmp/version.log"
@@ -245,6 +248,18 @@ jobs:
           grep -qF "  $tmp/f123/jackfield --demo" "$tmp/f123.log"
           if grep -qF -- '--experimental-sqlite' "$tmp/f123.log"; then
             echo "::error::installer suggested --experimental-sqlite on Node 22.13.0"
+            exit 1
+          fi
+
+          # The 23.x line unflagged node:sqlite separately in 23.4.0: 23.3.0 still needs the flag
+          # and gets it in the next steps, while 23.4.0 needs none and is told so.
+          PATH="$stub_path" FAKE_NODE_VERSION=v23.3.0 DEST="$tmp/f233/jackfield" sh scripts/install.sh >"$tmp/f233.log"
+          grep -qF "node --experimental-sqlite $tmp/f233/jackfield --demo" "$tmp/f233.log"
+          grep -qF "node --experimental-sqlite $tmp/f233/jackfield --help" "$tmp/f233.log"
+          PATH="$stub_path" FAKE_NODE_VERSION=v23.4.0 DEST="$tmp/f234/jackfield" sh scripts/install.sh >"$tmp/f234.log"
+          grep -qF "  $tmp/f234/jackfield --demo" "$tmp/f234.log"
+          if grep -qF -- '--experimental-sqlite' "$tmp/f234.log"; then
+            echo "::error::installer suggested --experimental-sqlite on Node 23.4.0"
             exit 1
           fi
 

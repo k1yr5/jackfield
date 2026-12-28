@@ -26,9 +26,9 @@
 # directory, change --data in ExecStart and ReadWritePaths together.
 # If JACKFIELD_HOST is set to a non-loopback address with no token, the CLI creates one at startup
 # and prints the full login URL (with ?token=...) once in `journalctl -u jackfield`.
-# Node version: Node 22.13 or newer (Node 24 LTS recommended) runs ExecStart as written below.
-# Node 22.5-22.12 load node:sqlite only with a flag, so on those versions insert
-# --experimental-sqlite between /usr/bin/node and /opt/jackfield/jackfield.js in ExecStart.
+# Node version: Node 22.13+, 23.4+ or 24+ (Node 24 LTS recommended) runs ExecStart as written
+# below. Node 22.5-22.12 and 23.0-23.3 load node:sqlite only with a flag, so on those versions
+# insert --experimental-sqlite between /usr/bin/node and /opt/jackfield/jackfield.js in ExecStart.
 
 [Unit]
 Description=jackfield — plug your local models together

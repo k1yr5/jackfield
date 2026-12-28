@@ -29,10 +29,11 @@
 # Requires Node.js 22.5 or newer on PATH and curl or wget. Only jackfield.js is downloaded; there
 # is no npm install and no build step. Transient network failures are retried a few times before
 # giving up (curl: --retry 3; GNU wget: --tries=3); a failed download never replaces an existing
-# install. On Node 22.5-22.12, node:sqlite still needs the
+# install. On Node 22.5-22.12 and 23.0-23.3, node:sqlite still needs the
 # --experimental-sqlite flag, so the next-steps output below includes it for those versions
-# (Node 22.13 or newer needs no flag). In those hints the installed path is shell-quoted when it
-# contains whitespace or characters a shell would expand, so the commands can be copied as-is.
+# (Node 22.13+, 23.4+ and 24+ need no flag). In those hints the installed path is shell-quoted
+# when it contains whitespace or characters a shell would expand, so the commands can be copied
+# as-is.
 
 set -eu
 
@@ -145,10 +146,11 @@ if [ "$node_major" -lt 22 ] || { [ "$node_major" -eq 22 ] && [ "$node_minor" -lt
 	fail "Node.js 22.5 or newer is required, found v$node_version."
 fi
 
-# node:sqlite was added in Node 22.5, but until Node 22.13 it only loads with a flag. Remember
-# that so the next steps we print actually work on the Node version we just found.
+# node:sqlite was added in Node 22.5, but until Node 22.13 (and separately until Node 23.4 on the
+# 23.x line) it only loads with a flag. Remember that so the next steps we print actually work
+# on the Node version we just found.
 node_needs_sqlite_flag=0
-if [ "$node_major" -eq 22 ] && [ "$node_minor" -lt 13 ]; then
+if { [ "$node_major" -eq 22 ] && [ "$node_minor" -lt 13 ]; } || { [ "$node_major" -eq 23 ] && [ "$node_minor" -lt 4 ]; }; then
 	node_needs_sqlite_flag=1
 fi
 
@@ -251,7 +253,7 @@ shown_target="$(quote_target "$target")"
 say "Next steps:"
 if [ "$node_needs_sqlite_flag" -eq 1 ]; then
 	say "  Node v$node_version loads node:sqlite only with --experimental-sqlite."
-	say "  Node 22.13 or newer needs no flag; the commands below include it for this Node version."
+	say "  Node 22.13+, 23.4+ and 24+ need no flag; the commands below include it for this Node version."
 	say "  node --experimental-sqlite $shown_target --demo        try the built-in simulated engines"
 	say "  node --experimental-sqlite $shown_target              start on http://127.0.0.1:4340 (use --port, --host, --data or --token as needed)"
 	say "  node --experimental-sqlite $shown_target --help       all options"
