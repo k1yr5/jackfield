@@ -743,7 +743,7 @@ test("transcribe/speak/listModels tolerate pasted endpoint URLs, query strings, 
       // A URL consisting only of an endpoint suffix leaves no base to talk to.
       await assert.rejects(transcribe({ engine: { url: "/audio/transcriptions" }, model: "whisper-1", file }), /URL/i);
       await assert.rejects(speak({ engine: { url: "/audio/speech" }, model: "tts-1", text: "hi" }), /URL/i);
-      assert.deepEqual(await listModels({ url: "/models" }, "tts"), { models: [{ id: "tts-1" }] });
+      await assert.rejects(listModels({ url: "/models" }, "tts"), /URL/i);
     }
   );
 });
@@ -1035,9 +1035,32 @@ test("listModels: honours the short timeout and rejects when the engine does not
     }
   );
 
-  // Missing URL / bad engine objects resolve to the fallback instead of throwing.
-  assert.deepEqual(await listModels(null, "tts"), { models: [{ id: "tts-1" }] });
-  assert.deepEqual(await listModels({ url: "" }, "stt"), { models: [{ id: "whisper-1" }] });
+  // A missing URL is a configuration error, not "the server has no /v1/models": it rejects
+  // so an engine that can never answer is not reported online with fallback models.
+  await assert.rejects(listModels(null, "tts"), /no URL configured/i);
+  await assert.rejects(listModels({ url: "" }, "stt"), /no URL configured/i);
+});
+
+test("URL validation: missing, wrong-scheme and malformed engine URLs fail fast before any request", async () => {
+  const file = { buffer: Buffer.from("RIFF....WAVE"), filename: "clip.wav", mime: "audio/wav" };
+  const cases = [
+    [{ url: "" }, /no URL configured/i],
+    [{}, /no URL configured/i],
+    [{ url: "   " }, /no URL configured/i],
+    [{ url: "localhost:8880" }, /must start with http:\/\/ or https:\/\//i],
+    [{ url: "127.0.0.1:8880/v1" }, /must start with http:\/\/ or https:\/\//i],
+    [{ url: "ftp://127.0.0.1:8880" }, /must start with http:\/\/ or https:\/\//i],
+    [{ url: "file:///etc/passwd" }, /must start with http:\/\/ or https:\/\//i],
+    [{ url: "http://" }, /must start with http:\/\/ or https:\/\/|not a valid address/i],
+    [{ url: "http://exa mple.com:8880" }, /not a valid address/i],
+    [{ url: "http://[::1" }, /not a valid address/i],
+  ];
+  for (const [engine, pattern] of cases) {
+    await assert.rejects(transcribe({ engine, model: "whisper-1", file }), pattern, "transcribe " + JSON.stringify(engine));
+    await assert.rejects(speak({ engine, model: "tts-1", text: "hello" }), pattern, "speak " + JSON.stringify(engine));
+    await assert.rejects(listModels(engine, "stt"), pattern, "listModels " + JSON.stringify(engine));
+  }
+
 });
 
 test("listModels: engine.config.timeoutMs applies when options are omitted, an explicit timeoutMs wins", async () => {

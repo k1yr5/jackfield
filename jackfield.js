@@ -2248,11 +2248,22 @@ function apiBase(engine) {
     .trim()
     .replace(/[?#][\s\S]*$/, "")
     .replace(/\/+$/, "");
-  if (!base) throw new Error("Engine URL is not configured.");
+  if (!base) throw new Error("The audio engine has no URL configured.");
   base = base.replace(/\/(?:audio\/(?:transcriptions|speech)|models)$/i, "").replace(/\/+$/, "");
-  if (!base) throw new Error("Engine URL is not configured.");
-  if (/\/v1$/i.test(base)) return base.replace(/\/v1$/i, "/v1");
-  return base + "/v1";
+  if (!base) throw new Error("The audio engine has no URL configured.");
+  if (/\/v1$/i.test(base)) base = base.replace(/\/v1$/i, "/v1");
+  else base = base + "/v1";
+  // Fail fast on typos ("localhost:8880", "127.0.0.1:8880", "ftp://...") with a clear message
+  // instead of letting fetch fail with a generic "could not reach" later.
+  if (!/^https?:\/\//i.test(base)) {
+    throw new Error("The audio engine URL must start with http:// or https://.");
+  }
+  try {
+    if (!new URL(base).hostname) throw new Error("no host");
+  } catch {
+    throw new Error("The audio engine URL is not a valid address.");
+  }
+  return base;
 }
 
 function defaultFilename(mime) {
@@ -2554,6 +2565,9 @@ function extractModels(parsed) {
  *   shape or an empty list fall back to engine.config.model or the capability default.
  * - Connection failures and timeouts reject: an engine that does not answer is offline, so
  *   registry status checks and local discovery must not report it as available.
+ * - An unusable engine.url (missing, wrong scheme, malformed) rejects before any request:
+ *   silently reporting fallback models would make registry status checks and local discovery
+ *   show an engine that can never answer as online.
  * - Timeout: options.timeoutMs wins, then engine.config.timeoutMs, then LIST_TIMEOUT_MS.
  */
 async function listModels(engine, capability, options = {}) {
@@ -2562,9 +2576,9 @@ async function listModels(engine, capability, options = {}) {
   const override = typeof cfg.model === "string" && cfg.model.trim() ? cfg.model.trim() : "";
   const fallbackId = override || (cap === "tts" ? "tts-1" : "whisper-1");
   const timeoutMs = timeoutFor(options && options.timeoutMs, LIST_TIMEOUT_MS, engine);
+  const url = joinUrl(apiBase(engine), "/models");
 
   try {
-    const url = joinUrl(apiBase(engine), "/models");
     const res = await fetchJson(url, {
       method: "GET",
       headers: { Accept: "application/json" },
