@@ -186,7 +186,7 @@ Details and non-goals: [docs/SECURITY.md](docs/SECURITY.md) and
 - [docs/WHY.md](docs/WHY.md) — the glue-code problem and where jackfield fits
 - [docs/USAGE.md](docs/USAGE.md) — CLI flags, environment variables, data directory, pipelines, API
 - [docs/ENGINES.md](docs/ENGINES.md) — the exact HTTP calls behind every engine kind
-- [docs/FAQ.md](docs/FAQ.md) — honest answers to the usual questions
+- [docs/FAQ.md](docs/FAQ.md) — honest answers to the usual questions, including troubleshooting
 - [docs/DEMO.md](docs/DEMO.md) — what the simulated demo engines do under the hood
 - [docs/CREDITS.md](docs/CREDITS.md) — artwork and illustration credits
 - [docs/SECURITY.md](docs/SECURITY.md) · [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) — security posture

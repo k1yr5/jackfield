@@ -589,7 +589,7 @@ When new runs start, older finished runs beyond roughly 300 are trimmed together
 
 ## HTTP API
 
-All API responses are JSON unless noted. Send JSON request bodies with `Content-Type: application/json` (otherwise `415`). Request bodies are limited to 512 KB (`413`). Errors have the shape `{"error":"…"}` with a matching status code. Unknown `/api/*` routes return `404` JSON; a known route called with the wrong method returns `405` with an `Allow` header.
+All API responses are JSON unless noted. Routes that read a JSON body require `Content-Type: application/json` (otherwise `415`); requests that take no body, such as cancel, duplicate, refresh and delete, do not need that header. Request bodies are limited to 512 KB (`413`). Errors have the shape `{"error":"…"}` with a matching status code. Unknown `/api/*` routes return `404` JSON; a known route called with the wrong method returns `405` with an `Allow` header.
 
 When a token is configured, send it as `X-Jackfield-Token: <secret>` or `Authorization: Bearer <secret>` on every request. Missing or wrong tokens return `401`. The browser cookie is a separate opaque session value and is set only through the `?token=` login exchange on `GET`/`HEAD`.
 
@@ -599,7 +599,7 @@ When a token is configured, send it as `X-Jackfield-Token: <secret>` or `Authori
 | --- | --- | --- |
 | `GET` | `/api/healthz` | Liveness check: `{ok:true, name:"jackfield", version}`. |
 | `GET` | `/api/state` | `{meta:{name, version, mode, demo}, engines, pipelines, runs}` where `runs` is the 20 most recent run summaries. `mode` is `demo` or `live`. |
-| `GET` | `/api/engines` | `{engines}` with live status for each engine. |
+| `GET` | `/api/engines` | `{engines}` with the current status of each engine (refreshed in the background every 30 seconds; use refresh for an immediate check). |
 | `POST` | `/api/engines` | Register an engine. `201` `{engine, status}`. |
 | `GET` | `/api/engines/:id` | One engine with freshly checked status. |
 | `PATCH` | `/api/engines/:id` | Update name, URL, config and/or `enabled`. `200` `{engine, status}`. |

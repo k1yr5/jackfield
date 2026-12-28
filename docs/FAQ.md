@@ -142,6 +142,69 @@ Version 0.1.0 is the first release. It does what this documentation describes an
 expect rough edges and treat it as a small local tool rather than hardened infrastructure. Read
 [SECURITY.md](SECURITY.md) before exposing it beyond loopback.
 
+### Node stops with an error about `node:sqlite` — what now?
+
+You are on Node 22.5 through 22.12, where the module exists but is still behind a flag. Start
+jackfield as `node --experimental-sqlite jackfield.js` (or set
+`NODE_OPTIONS=--experimental-sqlite`), or move to Node 22.13 or newer, where no flag is needed.
+
+### Port 4340 is already in use
+
+jackfield exits with code 1 and says which address is taken. Start it on another port with
+`--port 4341` (or `JACKFIELD_PORT=4341`), or `--port 0` to let the operating system pick a free
+one; the banner prints the address it actually bound.
+
+### An engine shows offline although it is running
+
+Check three things on the **Engines** page: the URL points at the host and port the engine really
+listens on, the engine is bound to an address jackfield can reach (some servers listen only on
+IPv4 `127.0.0.1`, others only on `localhost`), and the URL has no `user:pass@` part. Select
+**Refresh** to re-check; the step error also says whether the address was unreachable, timed out
+or answered with an HTTP error. For an engine in another container or on another machine, use an
+address that is reachable from jackfield's side, such as `http://host.docker.internal:11434`.
+
+### Why is port 8188 offered by Discover when ComfyUI is not running?
+
+The ComfyUI status check is best-effort and never marks the engine offline; it only lists
+checkpoints when it can. If nothing is listening, the engine still looks online with an empty
+model list, and the first image step reports the connection problem. Check that ComfyUI is
+running before keeping a discovered `8188` entry.
+
+### My ComfyUI image step fails
+
+Nearly always it is the workflow template. Export the graph from ComfyUI with **Save (API
+Format)** (the normal Save format is not accepted by `/prompt`), keep at least one `SaveImage` or
+similar output node, put `{{PROMPT}}` inside JSON string quotes, and write the numeric tokens
+`{{WIDTH}}`, `{{HEIGHT}}`, `{{SEED}}` and `{{STEPS}}` without quotes. A job that takes longer
+than 60 seconds times out in v0.1 because the ComfyUI adapter does not read `config.timeoutMs`.
+The exact token rules are in [ENGINES.md](ENGINES.md#comfyui--comfyui).
+
+### A transcription or speech step fails even though the engine shows online
+
+For `stt` and `tts`, an HTTP server that lacks a usable `/v1/models` route still counts as online
+with a placeholder model name. If a step then fails, check that the step's model (or the engine's
+`config.defaultModel`) matches what the server expects, and that the voice or language is one the
+server knows. whisper.cpp always uses the model it was started with; very old whisper.cpp builds
+that only expose `/inference` are not supported. For TTS, a server that returns an HTML or JSON
+error page instead of audio makes the step fail with the server's message.
+
+### The API returns 401, 415 or 413
+
+- `401`: a token is set (or the bind address is not loopback). Send
+  `X-Jackfield-Token: <secret>` or `Authorization: Bearer <secret>`; for the page, open
+  `/?token=<secret>` once to get the cookie.
+- `415`: a JSON route needs `Content-Type: application/json`. For `POST /api/uploads`, send the
+  file's own type instead — any `audio/*`, or `image/png`, `image/jpeg`, `image/webp`,
+  `image/svg+xml`, `image/gif`.
+- `413`: a JSON body is over 512 KB, or an upload is over 20 MB. Both limits are fixed in v0.1.
+
+### The live run view stopped updating
+
+The page uses `GET /api/stream`, which allows at most 24 connected clients; a 25th gets `503` with
+`Retry-After: 5`. Close extra tabs or scripts that hold a stream open. Scripts should reconnect
+after a drop and read `GET /api/runs` to catch up, since events missed while disconnected are not
+replayed.
+
 ### What license is jackfield under?
 
 MIT. Use it, change it, ship it, sell what you build with it. See [LICENSE](../LICENSE).
