@@ -2780,3 +2780,55 @@ test("image steps run without a resolved model when the image engine lists none;
   assert.match(text.error, /^No model is available for engine "ollama engine"/);
   assert.equal(llm.calls.length, 0, "llm steps still refuse to run without a model");
 });
+test("cancel from inside emit on the last step's done transition marks the run cancelled", async () => {
+  const store = createFakeStore({
+    pipelines: [
+      pipeline("pip_last_done", [
+        { id: "write", type: "template", title: "Write", template: "hello {{inputs.name}}" },
+        { id: "out", type: "output", title: "Out", value: "{{steps.write.text}}" },
+      ]),
+    ],
+  });
+  const emitted = [];
+  const cancelResults = [];
+  let runner;
+  runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry(),
+    demo: false,
+    now: () => Date.parse("2026-02-03T04:05:06.000Z"),
+    emit: (run) => {
+      emitted.push(run);
+      if (run.status === "running" && run.steps.length === 2 && run.steps.every((s) => s.status === "done")) {
+        cancelResults.push(runner.cancel(run.id));
+      }
+    },
+  });
+  const started = runner.startRun({ pipelineId: "pip_last_done", inputs: { name: "Ada" } });
+  const run = await waitFor(store, started.id);
+
+  assert.deepEqual(cancelResults, [true], "the cancel lands while the run is still running");
+  assert.equal(run.status, "cancelled");
+  assert.equal(run.error, null);
+  assert.equal(run.output, null, "a cancelled run has no output even when every step finished");
+  assert.deepEqual(run.steps.map((s) => s.status), ["done", "done"]);
+  assert.deepEqual(run.steps[1].output, { kind: "text", text: "hello Ada" });
+  assert.equal(run.endedAt, "2026-02-03T04:05:06.000Z");
+  assert.equal(run.durationMs, 0);
+  assert.deepEqual(
+    emitted.map((e) => `${e.status}:${e.steps.map((s) => s.status).join(",")}`),
+    [
+      "queued:pending,pending",
+      "running:pending,pending",
+      "running:running,pending",
+      "running:done,pending",
+      "running:done,running",
+      "running:done,done",
+      "cancelled:done,done",
+    ]
+  );
+  assert.deepEqual(emitted[emitted.length - 1], run);
+  assert.deepEqual(store.getRun(started.id), run);
+  assert.equal(runner.cancel(started.id), false, "a cancelled run cannot be cancelled again");
+});
