@@ -24,6 +24,12 @@
 // no high/med divergence. Low finding F-15 (demo discover reply omitted `added`) is fixed in
 // src/server.js and its regression test below is live again.
 // Note: in demo mode discover adds `demo: true` + `notice` (documented in docs/USAGE.md, intentional).
+// Shift 2026-12-28 18:39Z (fresh bundle on main @ 05dc82c, build --check OK, npm test 500 / 497 pass /
+// 0 fail / 3 skipped outside this file): real bundle on 18160 probed with four scratch scripts
+// (492 checks: 242 main + 145 runs/SSE + 90 token/CLI/restart + 15 remote-bind/heartbeat/body-limit);
+// zero divergences. A stale jackfield demo on 18160 (jf-qa-18160-ae9b7fb6) was stopped first.
+// Non-divergence: with a token set, a foreign Host + valid credentials answers 200 (the SPEC Host
+// guard is scoped to token-less loopback mode); without credentials it is 401.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
