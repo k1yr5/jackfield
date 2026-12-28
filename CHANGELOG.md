@@ -59,7 +59,8 @@ The first release: one file that connects the local engines you already run.
   when started by hand from the Actions tab. The repository also carries a Dockerfile with a health
   check that works with or without a supplied token, a Compose file, a hardened systemd unit
   that creates its data directory on first start, and an install script with optional SHA-256
-  verification of the download. Continuous integration covers the build check, the tests, the
+  verification of the download, `--help` usage text and rejection of unknown options before
+  anything is downloaded. Continuous integration covers the build check, the tests, the
   installer, a single-file smoke run and a container build.
 - **Documentation.** README, `docs/WHY.md`, `docs/USAGE.md`, `docs/ENGINES.md`, `docs/FAQ.md`,
   `docs/SPEC.md`, contributing guide, code of conduct and issue forms.

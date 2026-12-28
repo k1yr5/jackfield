@@ -17,6 +17,18 @@ available without one in Node 22.13. If you are on Node 22.5 through 22.12, star
 before jackfield starts with a message about `node:sqlite`. Node 22.13 or newer, including
 24 LTS, runs `node jackfield.js` with no flags. Node 24 or newer is the smoothest choice.
 
+### How do I install it on a Linux machine?
+
+Run `sh scripts/install.sh` from a checkout, or fetch the script first
+(`curl -fsSLo install.sh https://raw.githubusercontent.com/k1yr5/jackfield/main/scripts/install.sh`).
+It downloads `jackfield.js` for `main` (or `VERSION=v0.1.0`) from the repository, puts it at
+`/usr/local/bin/jackfield` when that directory is writable and at `./jackfield.js` otherwise
+(`DEST=<path>` overrides), and can check the file against `SHA256=<64 hex characters>` before
+installing. `sh scripts/install.sh --help` prints everything it accepts. It needs Node.js 22.5 or
+newer and `curl` or `wget`, runs no npm, and afterwards `jackfield --demo` or `jackfield --help`
+works from anywhere `jackfield` is on your PATH. `docs/USAGE.md` also covers Docker, Compose and
+the systemd unit.
+
 ### Does jackfield send my data anywhere?
 
 Only to the engine URLs you add under **Engines**. It does not call home, check for updates, load
