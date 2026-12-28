@@ -605,6 +605,23 @@ describe("jackfield server (demo mode)", { skip }, () => {
     }
   });
 
+  test("GET /api/engines/:id refreshes and returns a single engine; unknown id is 404", async () => {
+    const list = await get(srv.base, "/api/engines");
+    const demo = list.json.engines.find((e) => e.kind === "demo");
+    assert.ok(demo, "seeded demo engine missing");
+    const one = await get(srv.base, `/api/engines/${demo.id}`);
+    assert.equal(one.status, 200, one.text.slice(0, 160));
+    assert.equal(one.json.engine.id, demo.id);
+    assert.equal(one.json.engine.kind, "demo");
+    assert.equal(one.json.engine.status.online, true);
+    assert.ok(one.json.engine.status.models.length >= 4);
+    assert.equal(typeof one.json.engine.status.checkedAt, "string");
+
+    const missing = await get(srv.base, "/api/engines/eng_0000000000");
+    assert.equal(missing.status, 404);
+    assert.equal(typeof missing.json.error, "string");
+  });
+
   test("POST /api/engines/discover returns {found, probed}", async () => {
     const res = await post(srv.base, "/api/engines/discover", { add: false });
     assert.equal(res.status, 200, res.text);
@@ -619,6 +636,12 @@ describe("jackfield server (demo mode)", { skip }, () => {
     }
     // Demo mode never contacts real engines.
     assert.deepEqual(res.json.found, [], "no real engine should be discovered in the test environment");
+
+    // The JSON body is optional for discovery.
+    const bodyless = await request(srv.base, "POST", "/api/engines/discover");
+    assert.equal(bodyless.status, 200, `body-less discover should work: ${bodyless.text.slice(0, 160)}`);
+    assert.ok(Array.isArray(bodyless.json.found));
+    assert.ok(bodyless.json.probed !== undefined);
   });
 
   // ---------- uploads & artifacts ----------
@@ -649,6 +672,11 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.match(inline.headers.get("cache-control") || "", /max-age=3600/);
     assert.match(inline.headers.get("content-disposition") || "", /^inline;\s*filename="voice-memo\.wav"/);
     assert.ok(inline.buf.equals(wav), "artifact bytes should round-trip unchanged");
+    // Stored files are user-supplied bytes: they must be served under a locked-down CSP.
+    const artCsp = inline.headers.get("content-security-policy") || "";
+    assert.match(artCsp, /default-src\s+'none'/, `artifact CSP should deny everything by default, got: ${artCsp}`);
+    assert.match(artCsp, /sandbox/, `artifact CSP should sandbox the response, got: ${artCsp}`);
+    assert.equal(inline.headers.get("x-content-type-options"), "nosniff");
 
     const attachment = await get(srv.base, `/api/artifacts/${art.id}?download=1`);
     assert.equal(attachment.status, 200);
@@ -672,6 +700,13 @@ describe("jackfield server (demo mode)", { skip }, () => {
       headers: { "content-type": "application/json" },
     });
     assert.equal(jsonMime.status, 415);
+
+    const emptyUpload = await request(srv.base, "POST", "/api/uploads?name=empty.wav", {
+      body: Buffer.alloc(0),
+      headers: { "content-type": "audio/wav" },
+    });
+    assert.equal(emptyUpload.status, 400, `an empty upload should be 400, got ${emptyUpload.status}`);
+    assert.equal(typeof emptyUpload.json.error, "string");
 
     const missing = await get(srv.base, "/api/artifacts/art_0000000000");
     assert.equal(missing.status, 404);
@@ -976,6 +1011,48 @@ describe("jackfield server (demo mode)", { skip }, () => {
     }
   });
 
+  test("GET /api/stream caps live clients at 24 → 503 with Retry-After: 5, then recovers", { timeout: 30000 }, async () => {
+    const MAX = 24;
+    const opened = [];
+    let probe = null;
+    try {
+      for (let i = 0; i < MAX; i++) {
+        const conn = await openSse(srv.base);
+        opened.push(conn);
+        assert.equal(conn.res.status, 200, `connection ${i + 1} of ${MAX} should be accepted, got ${conn.res.status}`);
+      }
+      const hello = await opened[0].waitForEvent((e) => e.event === "hello", { timeout: 3000, label: "hello event" });
+      assert.equal(hello.data.mode, "demo");
+
+      const over = await get(srv.base, "/api/stream");
+      assert.equal(over.status, 503, `the 25th live connection should get 503, got ${over.status}`);
+      assert.match(over.headers.get("content-type") || "", /application\/json/);
+      assert.equal(typeof over.json.error, "string");
+      assert.equal(over.headers.get("retry-after"), "5", "503 should carry Retry-After: 5");
+
+      // Ordinary API requests still work while the live stream is full.
+      assert.equal((await get(srv.base, "/api/healthz")).status, 200);
+    } finally {
+      await Promise.all(opened.map((c) => c.close().catch(() => {})));
+    }
+    // Once clients disconnect, slots free up again.
+    await sleep(150);
+    const started = Date.now();
+    let recovered = false;
+    while (Date.now() - started < 5000 && !recovered) {
+      const conn = await openSse(srv.base);
+      if (conn.res.status === 200) {
+        probe = conn;
+        recovered = true;
+      } else {
+        await conn.close().catch(() => {});
+        await sleep(60);
+      }
+    }
+    if (probe) await probe.close().catch(() => {});
+    assert.ok(recovered, "a new live connection should be accepted after earlier clients closed");
+  });
+
   // ---------- static, security headers, routing errors ----------
 
   test("GET / and /assets/* serve content with the right content types", async () => {
@@ -1180,6 +1257,19 @@ describe("jackfield server (token mode)", { skip }, () => {
 
     const tampered = await get(srv.base, "/api/state", { headers: { cookie: `${cookiePair}x` } });
     assert.equal(tampered.status, 401);
+  });
+
+  test("Host header guard is token-less only: with a token, auth decides regardless of Host", async () => {
+    const denied = await rawRequest(srv.port, { method: "GET", path: "/api/healthz", headers: { Host: "evil.example" } });
+    assert.equal(denied.status, 401, `without a token a foreign Host should still be 401, got ${denied.status}`);
+    const allowed = await rawRequest(srv.port, {
+      method: "GET",
+      path: "/api/healthz",
+      headers: { Host: "evil.example", "x-jackfield-token": TOKEN },
+    });
+    assert.equal(allowed.status, 200, `with a valid token the Host guard must not apply, got ${allowed.status}: ${allowed.text.slice(0, 160)}`);
+    const parsed = JSON.parse(allowed.text);
+    assert.equal(parsed.ok, true);
   });
 
   test("query-string token is only accepted on GET/HEAD and refusals never echo it", async () => {
