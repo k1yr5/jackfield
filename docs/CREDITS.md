@@ -63,8 +63,9 @@ were created for this project and are distributed under the same license.
 | `docs/assets/illustrations/bell.png` | 1200 x 900 | Signal-orange hand bell resting on a flat ink rim band with a thin inner ink keyline, a lighter-orange shoulder stripe and an ink loop handle, beside one closed teal rolled cable coil |
 | `docs/assets/illustrations/magnifying-glass.png` | 1200 x 900 | Teal-rimmed magnifying glass with a blank cream lens ringed in ink and a chunky mustard handle with a lighter stripe and ink collar, beside one closed signal-orange rolled cable coil |
 | `docs/assets/illustrations/gramophone.png` | 1200 x 900 | Mustard tabletop gramophone with a blank front cabinet, a teal turntable carrying an ink record with a blank cream label, and a flared horn with a cream rim band on an ink collar, beside one closed signal-orange rolled cable coil |
+| `docs/assets/illustrations/accordion.png` | 1200 x 900 | Signal-orange upright piano accordion with a cream pleated bellows, a blank cream keyboard strip, ink bass buttons and strap nubs, beside one closed muted-blue rolled cable coil |
 
-58 assets in total: `hero.png`, `social-preview.png` and 56 illustrations under `docs/assets/illustrations/`.
+59 assets in total: `hero.png`, `social-preview.png` and 57 illustrations under `docs/assets/illustrations/`.
 Sizes above are the pixel dimensions of the PNG files on disk; the newer entries use a lowercase `x` between the numbers.
 
 Art direction palette: putty `#EFEAE1`, ink `#1C1B18`, signal orange `#E4572E`, teal `#1E7F78`,
