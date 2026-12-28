@@ -8,8 +8,8 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `3abf574`, twenty-third review pass; deltas re-checked at
-`f653c10` in this pass and `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (commit `5bb0253`, twenty-fourth review pass; deltas re-checked at
+`bf26753` in this pass and `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -585,6 +585,65 @@ change requested. Late deltas landed while this pass was pushing (reviewed at `3
 `0f07bd1` docs/ENGINES.md, FAQ.md, USAGE.md; `346556f` `tests/qa-api.test.js` only;
 `359d290` mug/rotary-phone/lantern PNG illustrations + docs/CREDITS.md — no `src/` changes, no
 security impact.
+Twenty-fourth pass, on top of `5bb0253` (deltas `62d2552..5bb0253`): **no open finding**, and
+`SR-018` is fixed by `c7b3137`. `b041153` in `src/demo.js` strips a relative clause
+(`who|that|which`) from the reply recipient with one greedy end-anchored scan on a single
+address string, and adds `TRAILING_REPLY_INSTRUCTION`, an anchored regex built from the existing
+`REPLY_LEAD` / `REPLY_MANNER` pieces with closed literal alternatives and bounded repeats (at
+most three words before `tone|voice|style|way|manner|language`), tested on 100,000–200,000
+character adversarial lines at 6–23 ms; replies remain plain text and the demo path has no
+network, file or DOM surface. `bf26753` is static CSS (`min-width: 0` on grid children,
+`minmax(0, 1fr)` single-column tracks). `b82d4a4` adds `-h/--help` (usage printed from a quoted
+heredoc, no expansion, exits 0 before any Node check, network call or DEST write) and rejects an
+unknown first argument through `fail` (fixed `%s` format); the CI stub asserts neither case
+fetches or creates the destination. `b77a39e` is tests only (pipeline per-field caps and non-list
+shapes, no expectation relaxed). `node scripts/build.mjs --check` passes (17 modules).
+Late deltas pulled from `origin/main` in this pass (reviewed at `5bb0253`): `c7b3137` replaces
+Ollama's repeated suffix-strip regex with `stripEndpointSuffix()` (`src/engines/ollama.js:35-72`):
+the path is split on `/`, lowercased once, and at most six literal suffix tuples (`api`,
+`api/tags`, `api/chat`, `v1`, `v1/chat/completions`, `v1/models`) are matched from the end;
+the whole path can never be consumed (`suffix.length >= end` guard), trailing empty segments
+are dropped, `scheme://authority` is concatenated back verbatim and `^https?://` is re-checked.
+Cost is linear in path length, which closes `SR-018` (fixed, verified). `b36ba90`
+(`src/engines/audio.js:208-226`, `:428-433`) makes `resolveSpeakMime()` reject a declared
+allow-listed container audio type when the bytes do not sniff as that type and the body is
+entirely printable text; it returns `""`, so `speak()` throws with the sanitized declared type
+and a `snippet(..., 120)` preview instead of saving an error page as audio. Raw `audio/pcm` stays
+trusted as declared and sniff-matching or binary bodies are handled as before. `db36c92`
+(`src/store.js:209-240` and the three update functions) wraps `updateEngine`, `updatePipeline`
+and `updateRun` in `writeTransaction()`: `BEGIN IMMEDIATE`, rollback on error, commit with
+rollback on commit failure, joining an existing transaction when `db.isTransaction` is true;
+all SQL is unchanged and parameterised. `227cbe1` (docs) and `5bb0253` (screenshots) carry no
+security surface.
+Three informational observations are recorded, none open or reachable within scope (each
+needs the token — which is admin — or a local process in token-less mode, where the documented
+trust boundary already excludes other local users): **`SR-019`**, in `src/demo.js` a prompt of
+`reply` + N spaces + `to` (or `respond`/`write` + spaces + `all`/`back`) costs about 0.18 s at
+12.5k characters and 0.38–0.40 s at the 20k input cap, identical before `b041153`, demo mode
+only; **`SR-020`**, `writeTransaction()` relies on `db.isTransaction`, which older Node 22
+releases in the declared `>=22.5` range may not expose, so only a programmatic caller that
+already began a transaction through `_db` would see a SQLite error there (server, runner and
+CLI never do); **`SR-021`**, template rendering is single-pass but unbounded in output: an
+8,000-character template of 1,000 `{{prev}}` references against a 100,000-character previous
+text renders 100,000,000 characters (`src/runner.js:929-930, 973, 1000` pass rendered LLM/TTS/
+image prompts without a post-render cap; template and output steps truncate only after
+rendering). Optional follow-ups for owners: collapse whitespace runs or length-gate in demo
+chat; use the segment walk or a feature check for `isTransaction`; wrap rendered prompts in
+`capText(render(...), MAX_TEXT)`.
+Re-verified at `5bb0253` (unchanged files): sink scan of `src/` has zero matches for
+`innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write`/`eval(`/`new Function`/`srcdoc`/
+web storage; the only `child_process` use is `src/cli.js:9, 173` (`spawn` for `--open`, no
+shell); `db.exec` only runs fixed PRAGMA/schema/transaction strings. Token gate
+`src/server.js:901-946` (hashed `timingSafeEqual`, GET/HEAD-only `?token=`, same-path 303
+stripping `token`, opaque `HttpOnly; SameSite=Strict` cookie), Host guard and strict parser
+`src/server.js:167-182, 878-895, 932-935` (token-less mode only, documented), artifact
+allow-list + `ARTIFACT_CSP` (`default-src 'none'; style-src 'unsafe-inline'; sandbox`) +
+`nosniff` + `Cross-Origin-Resource-Policy: same-origin` + inline only for allow-listed
+image/audio types (`src/server.js:37, 58, 828-848`), upload caps on declared length and
+streamed body, `JSON_LIMIT` 512 KB, `MAX_SSE_CLIENTS = 24`, `maxConnections = 256`, engine
+fetches in `src/engines/http.js:52` still use `redirect: "error"` with capped reads (16 MB JSON,
+64 MB buffer) and the discovery probe list remains fixed `127.0.0.1` URLs. `docs/SECURITY.md`
+and root `SECURITY.md` re-read: still accurate; no change needed.
 
 ## 1. What jackfield is (and is not)
 
