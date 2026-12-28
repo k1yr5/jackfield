@@ -5414,6 +5414,20 @@ function clampInt(value, range, fallback) {
   return Math.min(range[1], Math.max(range[0], n));
 }
 
+// engine.config.timeoutMs is the per-engine request budget (registry validate: 250..600000 ms).
+// Chat and audio adapters read it themselves, but the image adapters only honour an explicit
+// timeoutMs option, so the runner forwards the configured value on every engine call. Junk or
+// missing values are ignored (the adapter default applies); usable values are clamped to 1 ms
+// and the 32-bit timer ceiling.
+const MAX_TIMEOUT_MS = 2147483647;
+function configuredTimeout(engine) {
+  const config = engine && engine.config && typeof engine.config === "object" ? engine.config : null;
+  if (!config || config.timeoutMs === undefined || config.timeoutMs === null) return undefined;
+  const raw = typeof config.timeoutMs === "number" ? config.timeoutMs : typeof config.timeoutMs === "string" && config.timeoutMs.trim() !== "" ? Number(config.timeoutMs) : NaN;
+  if (!Number.isFinite(raw) || raw <= 0) return undefined;
+  return Math.min(MAX_TIMEOUT_MS, Math.max(1, Math.floor(raw)));
+}
+
 function modelCandidates(value) {
   let list = value;
   if (list && !Array.isArray(list) && typeof list === "object") {
@@ -6153,6 +6167,8 @@ function createRunner(options = {}) {
       throw new Error(`Engine "${engine.name || engineLabel(engine)}" cannot run ${capability} steps.`);
     }
     const label = engineLabel(engine);
+    const configured = configuredTimeout(engine);
+    const timeoutOpt = configured === undefined ? {} : { timeoutMs: configured };
     let step = state.run.steps[index];
     step.engine = label;
 
@@ -6175,6 +6191,7 @@ function createRunner(options = {}) {
         prompt: capText(render(def.prompt, ctx), MAX_TEXT),
         temperature: def.temperature ?? 0.7,
         maxTokens: def.maxTokens ?? 1024,
+        ...timeoutOpt,
       });
       if (state.cancelled) return { cancelled: true };
       if (!result || typeof result !== "object") throw new Error("The engine returned an invalid response.");
@@ -6205,6 +6222,7 @@ function createRunner(options = {}) {
         model,
         file: { buffer: file.buffer, filename, mime },
         language: def.language,
+        ...timeoutOpt,
       });
       if (state.cancelled) return { cancelled: true };
       if (!result || typeof result !== "object") throw new Error("The engine returned an invalid response.");
@@ -6217,7 +6235,7 @@ function createRunner(options = {}) {
     if (capability === "tts") {
       const text = capText(render(def.text || "{{prev}}", ctx), MAX_TEXT);
       if (!text || !text.trim()) throw new Error("Nothing to read aloud.");
-      const result = await adapter.speak({ engine, model, text, voice: def.voice });
+      const result = await adapter.speak({ engine, model, text, voice: def.voice, ...timeoutOpt });
       if (state.cancelled) return { cancelled: true };
       if (!result || typeof result !== "object" || !result.audio) throw new Error("The engine returned no audio.");
       const mime = mediaMime("audio", result.mime, "audio/wav");
@@ -6252,7 +6270,7 @@ function createRunner(options = {}) {
     const rawSeed = toInt(def.seed, -1);
     const seed = rawSeed === -1 ? Math.floor(Math.random() * 2147483648) : Math.min(SEED_MAX, Math.max(0, rawSeed));
     const workflowJson = def.workflowJson || (engine.config && engine.config.workflowJson) || "";
-    const result = await adapter.generate({ engine, model, prompt, negative, width, height, steps: stepsCount, seed, workflowJson });
+    const result = await adapter.generate({ engine, model, prompt, negative, width, height, steps: stepsCount, seed, workflowJson, ...timeoutOpt });
     if (state.cancelled) return { cancelled: true };
     if (!result || typeof result !== "object" || !result.image) throw new Error("The engine returned no image.");
     const mime = mediaMime("image", result.mime, "image/png");

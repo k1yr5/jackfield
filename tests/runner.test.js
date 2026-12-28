@@ -2660,3 +2660,78 @@ test("a transient persistence failure mid-run fails the run cleanly and leaves t
   assert.equal(done.output.text, "ok");
   assert.equal(adapter.calls.length, 2);
 });
+test("engine.config.timeoutMs is forwarded to every engine call and omitted when unset", async () => {
+  const llm = makeAdapter({ chat: (args) => ({ text: "ok", model: args.model }) });
+  const stt = makeAdapter({ transcribe: (args) => ({ text: "heard", model: args.model }) });
+  const tts = makeAdapter({ speak: (args) => ({ audio: Buffer.from("RIFF"), mime: "audio/wav", model: args.model }) });
+  const image = makeAdapter({ generate: (args) => ({ image: Buffer.from("<svg/>"), mime: "image/svg+xml", width: args.width, height: args.height, seed: args.seed }) });
+  const store = createFakeStore({
+    engines: [
+      engine("eng_llm", "ollama", { config: { defaultModel: "llama3", timeoutMs: 45000 } }),
+      engine("eng_stt", "stt", { config: { defaultModel: "whisper-1", timeoutMs: "90000" } }),
+      engine("eng_tts", "tts", { config: { defaultModel: "tts-1" } }),
+      engine("eng_img", "a1111", { config: { defaultModel: "sd", timeoutMs: 180000.9 } }),
+    ],
+    pipelines: [
+      pipeline("pip_llm", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi" }]),
+      pipeline("pip_stt", [{ id: "hear", type: "stt", title: "Hear", audio: "art_voice" }]),
+      pipeline("pip_tts", [{ id: "voice", type: "tts", title: "Voice", text: "hello" }]),
+      pipeline("pip_img", [{ id: "poster", type: "image", title: "Draw", prompt: "a bench" }]),
+    ],
+  });
+  const artifacts = createFakeArtifacts({ art_voice: { buffer: Buffer.from("RIFF"), mime: "audio/wav", name: "memo.wav" } });
+  const runner = createRunner({
+    store,
+    artifacts,
+    registry: createFakeRegistry({ adapters: { ollama: llm, stt, tts, a1111: image } }),
+    demo: false,
+    emit: () => {},
+  });
+
+  for (const id of ["pip_llm", "pip_stt", "pip_tts", "pip_img"]) {
+    const run = await waitFor(store, runner.startRun({ pipelineId: id, inputs: {} }).id);
+    assert.equal(run.status, "succeeded", `${id}: ${run.error || ""}`);
+  }
+  assert.equal(llm.calls[0].timeoutMs, 45000);
+  assert.equal(stt.calls[0].timeoutMs, 90000, "a numeric string from the engine config is coerced");
+  assert.equal(image.calls[0].timeoutMs, 180000, "fractional values are floored for the image adapter");
+  assert.ok(!("timeoutMs" in tts.calls[0]), "an engine without config.timeoutMs leaves the adapter default in place");
+});
+
+test("engine.config.timeoutMs junk is ignored and huge values clamp to the 32-bit timer ceiling", async () => {
+  const image = makeAdapter({ generate: (args) => ({ image: Buffer.from("<svg/>"), mime: "image/svg+xml", width: args.width, height: args.height, seed: args.seed }) });
+  const badStore = createFakeStore({
+    engines: [engine("eng_bad", "a1111", { config: { defaultModel: "sd", timeoutMs: -5 } })],
+    pipelines: [pipeline("pip_img", [{ id: "poster", type: "image", title: "Draw", prompt: "a bench" }])],
+  });
+  const registry = createFakeRegistry({ adapters: { a1111: image } });
+  const runner = createRunner({ store: badStore, artifacts: createFakeArtifacts(), registry, demo: false, emit: () => {} });
+  const first = await waitFor(badStore, runner.startRun({ pipelineId: "pip_img", inputs: {} }).id);
+  assert.equal(first.status, "succeeded", first.error || "");
+  assert.ok(!("timeoutMs" in image.calls[0]), "negative values fall back to the adapter default");
+
+  const strStore = createFakeStore({
+    engines: [engine("eng_str", "a1111", { config: { defaultModel: "sd", timeoutMs: "soon" } })],
+    pipelines: [pipeline("pip_img", [{ id: "poster", type: "image", title: "Draw", prompt: "a bench" }])],
+  });
+  const strRunner = createRunner({ store: strStore, artifacts: createFakeArtifacts(), registry, demo: false, emit: () => {} });
+  const second = await waitFor(strStore, strRunner.startRun({ pipelineId: "pip_img", inputs: {} }).id);
+  assert.equal(second.status, "succeeded", second.error || "");
+  assert.ok(!("timeoutMs" in image.calls[1]), "non-numeric values fall back to the adapter default");
+
+  const huge = makeAdapter({ generate: (args) => ({ image: Buffer.from("<svg/>"), mime: "image/svg+xml", width: args.width, height: args.height, seed: args.seed }) });
+  const hugeStore = createFakeStore({
+    engines: [engine("eng_huge", "a1111", { config: { defaultModel: "sd", timeoutMs: 1e12 } })],
+    pipelines: [pipeline("pip_img", [{ id: "poster", type: "image", title: "Draw", prompt: "a bench" }])],
+  });
+  const hugeRunner = createRunner({
+    store: hugeStore,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { a1111: huge } }),
+    demo: false,
+    emit: () => {},
+  });
+  const third = await waitFor(hugeStore, hugeRunner.startRun({ pipelineId: "pip_img", inputs: {} }).id);
+  assert.equal(third.status, "succeeded", third.error || "");
+  assert.equal(huge.calls[0].timeoutMs, 2147483647);
+});
