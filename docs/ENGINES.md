@@ -110,8 +110,19 @@ jackfield reads `choices[0].message.content` and stores it as the step's text.
   started with.
 - **LM Studio:** start its local server (Developer tab) and register `http://127.0.0.1:1234`;
   the model ids in `/v1/models` are the ones to use in steps.
-- **vLLM and others on port 8000:** register `http://127.0.0.1:8000`. Every kind uses the exact
-  URL you give it, so a server hosted under a path prefix or on another host works too.
+- **vLLM and others on port 8000:** register `http://127.0.0.1:8000`. A server hosted under a path
+  prefix or on another host works too: a `http://host:8080/llama` URL is called as
+  `http://host:8080/llama/v1/models` and `http://host:8080/llama/v1/chat/completions`.
+- **Pasted endpoint URLs are fine.** Servers often print the full endpoint in their UI or logs
+  (`http://localhost:1234/v1/chat/completions`). For this kind jackfield trims the URL, drops a
+  trailing `/chat/completions` or `/models`, removes trailing slashes and any `?query` or
+  `#fragment`, normalizes a trailing `/v1` to lowercase and appends `/v1` only when it is
+  missing. The same base is used for both the model list and chat, so root URLs, `/v1` URLs and
+  complete endpoint URLs all work. This tolerance applies to `openai` only; every other kind
+  uses the URL you gave it as-is (minus trailing slashes).
+- **Echoed names are trimmed.** Model ids read from `/v1/models` and the `model` field echoed
+  back in a chat reply have surrounding whitespace removed; an empty echo falls back to the
+  model name the step asked for.
 - A server started with an API key requirement will reject jackfield's keyless requests; see the
   shared rules above.
 

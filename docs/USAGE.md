@@ -160,7 +160,7 @@ An engine is one HTTP endpoint you have already started. jackfield stores its ki
 | Kind | Capability | Default URL | Config notes |
 | --- | --- | --- | --- |
 | `ollama` | `llm` | `http://127.0.0.1:11434` | `config.defaultModel` optional. |
-| `openai` | `llm` | `http://127.0.0.1:8080` | `config.defaultModel` optional. Works with llama.cpp server, LM Studio, vLLM and other `/v1/chat/completions` servers. |
+| `openai` | `llm` | `http://127.0.0.1:8080` | `config.defaultModel` optional. Works with llama.cpp server, LM Studio, vLLM and other `/v1/chat/completions` servers. You can paste the URL as root, with `/v1`, or the full endpoint a server prints — see below. |
 | `stt` | `stt` | `http://127.0.0.1:8178` | `config.defaultModel` optional; `config.model` pins the model shown when the server has no model list. |
 | `tts` | `tts` | `http://127.0.0.1:8880` | `config.defaultModel` optional; `config.model` pins the model shown when the server has no model list. |
 | `comfyui` | `image` | `http://127.0.0.1:8188` | `config.workflowJson` (API-format workflow, at most 60,000 characters) is required unless each image step brings its own `workflowJson`. |
@@ -221,7 +221,7 @@ Rules for engine input:
 
 - `kind` must be one of the kinds above. It cannot be changed later; add a new engine instead.
 - `name` is 1–60 characters and defaults to the kind's label.
-- `url` must start with `http://` or `https://`, at most 300 characters. Trailing slashes are stripped. For `demo` the URL is always empty. If omitted for a real kind, the kind's default URL is used.
+- `url` must start with `http://` or `https://`, at most 300 characters. Trailing slashes are stripped. For `demo` the URL is always empty. If omitted for a real kind, the kind's default URL is used. For `openai` engines, a pasted full endpoint works too: a trailing `/chat/completions` or `/models` is ignored, a trailing `/v1` in any letter case is normalized, and any `?query` or `#fragment` is dropped before `/v1/...` is appended; path prefixes such as `http://host:8080/llama` are kept. Other kinds use the URL as-is.
 - `config` is a JSON object, at most 70 KB when serialized. Recognised keys:
   - `defaultModel` (string, at most 80 characters): used by the runner when a step's model is empty or `auto`.
   - `workflowJson` (string, at most 60,000 characters): ComfyUI workflow in API format.
