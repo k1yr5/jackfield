@@ -6,7 +6,9 @@
 const { test, describe, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
+const fs = require("node:fs");
 const http = require("node:http");
+const path = require("node:path");
 
 const {
   hasServer,
@@ -1060,6 +1062,57 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.equal(cancelDone.status, 409, cancelDone.text);
   });
 
+  test("cancelling a freshly started long pipeline settles as cancelled (or 409 once finished)", async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const steps = [];
+    for (let i = 0; i < 15; i++) {
+      steps.push({ id: `say_${i}`, type: "llm", prompt: i === 0 ? "{{inputs.question}}" : "{{prev}}" });
+    }
+    steps.push({ id: "final", type: "output", value: "{{prev}}" });
+    const created = await post(srv.base, "/api/pipelines", {
+      name: "Long chain",
+      inputs: [{ key: "question", label: "Question", type: "text", required: true }],
+      steps,
+    });
+    assert.equal(created.status, 201, created.text);
+    const pipeline = created.json.pipeline;
+    try {
+      const started = await post(srv.base, "/api/runs", { pipelineId: pipeline.id, inputs: { question: QUESTION } });
+      assert.equal(started.status, 202, started.text);
+      const cancel = await post(srv.base, `/api/runs/${started.json.run.id}/cancel`, {});
+      const run = await pollRun(srv.base, started.json.run.id, { timeout: 10000 });
+      assert.ok(["cancelled", "succeeded"].includes(run.status), `unexpected run status ${run.status}`);
+
+      if (cancel.status === 409) {
+        // The chain already finished before the cancel arrived; a cancel is only valid while queued/running.
+        assert.equal(run.status, "succeeded");
+        assert.equal(cancel.json && typeof cancel.json.error, "string");
+        assert.ok(run.steps.every((s) => s.status === "done"));
+      } else {
+        assert.equal(cancel.status, 200, cancel.text);
+        assert.equal(cancel.json.run.id, run.id);
+        assert.equal(run.status, "cancelled");
+        assert.equal(run.error, null);
+        assert.equal(typeof run.endedAt, "string");
+        assert.equal(run.output, null, "a cancelled run has no output");
+        const statuses = run.steps.map((s) => s.status);
+        for (const s of statuses) assert.ok(["done", "cancelled"].includes(s), `unexpected step status ${s}`);
+        assert.ok(statuses.includes("cancelled"), "at least one step should be marked cancelled");
+        // Once a step is cancelled, every later step is cancelled too.
+        const firstCancelled = statuses.indexOf("cancelled");
+        assert.ok(
+          statuses.slice(firstCancelled).every((s) => s === "cancelled"),
+          `steps after the first cancelled one must all be cancelled: ${statuses.join(",")}`
+        );
+        // A cancelled run cannot be cancelled again.
+        const again = await post(srv.base, `/api/runs/${run.id}/cancel`, {});
+        assert.equal(again.status, 409, "cancelling a cancelled run should be 409");
+      }
+    } finally {
+      await del(srv.base, `/api/pipelines/${pipeline.id}`);
+    }
+  });
+
   test("runs list returns summaries, newest first, filterable; delete removes run and artifacts", async (t) => {
     if (skipWithoutRunner(t, srv)) return;
     assert.ok(ctx.llmRunId && ctx.imageRunId, "runs were not started");
@@ -1105,6 +1158,29 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.ok(filtered.json.runs.length >= 1);
     assert.ok(filtered.json.runs.every((r) => r.pipelineId === ctx.llmPipeline.id));
 
+    // The artifact's bytes really live on disk under <dataDir>/artifacts before the delete.
+    const filesFor = (id) => {
+      const out = [];
+      const walk = (dir) => {
+        let entries;
+        try {
+          entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const entry of entries) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(full);
+          else if (entry.name.includes(id)) out.push(full);
+        }
+      };
+      walk(srv.dataDir);
+      return out;
+    };
+    const storedBefore = filesFor(ctx.imageArtifactId);
+    assert.equal(storedBefore.length, 1, `expected one stored file for ${ctx.imageArtifactId}, found ${storedBefore.length}`);
+    assert.ok(storedBefore[0].startsWith(path.join(srv.dataDir, "artifacts") + path.sep), "stored file should live under <dataDir>/artifacts");
+
     // Deleting a run with an image artifact removes the artifact too.
     const delImage = await del(srv.base, `/api/runs/${ctx.imageRunId}`);
     assert.equal(delImage.status, 200, delImage.text);
@@ -1112,6 +1188,8 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.equal((await get(srv.base, `/api/runs/${ctx.imageRunId}`)).status, 404);
     const artGone = await get(srv.base, `/api/artifacts/${ctx.imageArtifactId}`);
     assert.equal(artGone.status, 404, "artifact of a deleted run should be removed");
+    assert.equal(fs.existsSync(storedBefore[0]), false, "artifact bytes should be unlinked from disk with the run");
+    assert.deepEqual(filesFor(ctx.imageArtifactId), [], "no stored file should remain for a deleted run's artifact");
 
     const delLlm = await del(srv.base, `/api/runs/${ctx.llmRunId}`);
     assert.equal(delLlm.status, 200);
