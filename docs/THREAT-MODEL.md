@@ -8,8 +8,8 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `d7d5d47`, twentieth review pass; deltas re-checked at
-`11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (commit `23a97e1`, twenty-first review pass; deltas re-checked at
+`d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -467,6 +467,55 @@ view open the newest run by replacing the hash with `#/runs/` + `encodeURICompon
 zero matches, build check OK (17 modules), 83/83 tests pass for `qa-api` and `runner`. `13742bf`
 is docs wording only; `96137f7` / `ecfc927` add clock and camera illustration PNGs plus
 `CREDITS.md` lines. No open finding.
+
+Re-checked at `23a97e1` (twenty-first pass; commits `d7d5d47`..`23a97e1`): **no open finding.**
+- `src/engines/ollama.js`, `src/engines/openai.js` (`e53a3a1`, rebuilt `jackfield.js`): `apiBase()`
+  splits off `scheme://authority` and strips endpoint-looking suffixes from the path only. Ollama
+  drops trailing `/api/tags`, `/api/chat`, `/v1`, `/v1/chat/completions`, `/v1/models` in a loop;
+  the OpenAI-compatible adapter drops `/v1/chat/completions` or `/v1/models` only when they
+  directly follow `/v1`, keeps other path prefixes (`/models`, `/llama/chat/completions`) and
+  appends `/v1` when the path does not already end in it. A host literally named `v1` is no longer
+  collapsed. Scheme, host and port still come verbatim from the token-holder's configured
+  `engine.url`; the `^https?://` check is re-run on the result before any request, query/fragment
+  stripping and embedded-credential rejection are unchanged. Both patterns are end-anchored with
+  closed alternatives and no nested quantifiers, so there is no catastrophic backtracking. The
+  Ollama strip loop runs once per trailing segment and each pass copies the whole path, so a
+  programmatic URL far beyond the validator cap costs O(n²) copying (`SR-018`, INFO); every HTTP
+  path goes through `normalizeUrl`, which caps `engine.url` at 300 characters, so at most ~37
+  passes run (measured 0.04 ms at the cap). This is still "whoever holds the token chooses the
+  engine URL" (see §4.7), not a new outbound target.
+- `src/engines/audio.js` (`f0b698c`, rebuilt `jackfield.js`): `listModels()` now rethrows the two
+  body-read failures `http.js` reports as plain `Error`s (message ending `stopped answering while
+  sending its reply.` → `ETIMEOUT`, or `closed the connection before replying.` → `ECONNRESET`)
+  instead of falling back to the default/configured model list, so a stalled or half-sent
+  `/v1/models` reply marks the engine offline rather than online with fallback models. The test is
+  an anchored linear regex over the fixed message text built in `src/engines/http.js:129-130,172-173`
+  (never engine-supplied content) and only affects registry status and discovery. Note for later
+  hardening: a dedicated error code set by `http.js` on body-read failures would be sturdier than
+  matching the wording of the message.
+- `scripts/install.sh`, `.github/workflows/ci.yml` (`7807425`): the wget fallback now passes options
+  before the URL (`wget --https-only -q -O "$tmp" "$url"` / `wget -q -O "$tmp" "$url"`), so a strict
+  option parser cannot read `-O "$tmp"` as extra URLs and write a download into the current
+  directory under an unexpected name; the CI wget stub fails loudly on any option after the URL and
+  leaves a partial file behind on a simulated failure so the installer's cleanup trap is exercised.
+  The download URL is still the fixed HTTPS `raw.githubusercontent.com` address and the temp path
+  comes from `mktemp`. The residual noted in `SR-009` (no checksum/signature verification, BusyBox
+  wget without HTTPS-only redirects) is unchanged.
+- `src/ui/app.css` (`23a97e1`), rebuilt bundles: responsive breakpoints only (720 px seam, fixed
+  mobile top bar hiding `#engine-pill` and the sidebar note on narrow screens); no data-driven
+  selector, no `url()`.
+- `src/demo.js` (`4fbec25`), rebuilt bundle: `questionKeywords()` drops a leading generic action
+  verb (fixed `Set` of literals) from advice-question keywords; `keywords()` is unchanged, output is
+  still a plain string rendered as text by the UI, demo-only.
+- Tests and images only: `tests/server.test.js` (`15d956d`) adds a declared oversize upload → 413
+  before the body is sent and a >300 stored runs retention/prune test; `docs/screenshots/*.png`
+  (`5deda4f`).
+- `node scripts/build.mjs --check`: OK (17 modules); sink scan over `src/ui/app.js` zero matches;
+  176/176 tests pass for `engines-llm`, `engines-audio`, `http-caps`, `artifacts-serve` and `demo`.
+  `SR-016` stays fixed; `SR-017` remains informational (accepted for 0.1.x); one new informational
+  item, `SR-018` (programmatic-only: an Ollama `engine.url` far beyond the 300-character validator
+  cap makes the `apiBase()` suffix-strip loop quadratic in URL length; not reachable through the
+  HTTP API, see the findings file).
 
 ## 1. What jackfield is (and is not)
 
