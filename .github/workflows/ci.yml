@@ -427,3 +427,65 @@ jobs:
           fi
 
           echo "container: 401 without token, 200 with X-Jackfield-Token, healthcheck healthy, pipeline $pipeline_id persisted in /data"
+
+      - name: Run the Compose stack
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=jackfield-ci
+          token=compose-ci-token-not-a-secret
+          cleanup() {
+            JACKFIELD_TOKEN="$token" docker compose -p "$project" down --volumes --remove-orphans >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          cleanup
+
+          # docker-compose.yml as users run it: build, named volume, token from the environment,
+          # caps dropped, no-new-privileges, HEALTHCHECK from the image.
+          export JACKFIELD_TOKEN="$token"
+          docker compose -p "$project" up --detach --build --wait --wait-timeout 120
+
+          # Published on loopback only.
+          published="$(docker compose -p "$project" port jackfield 4340)"
+          echo "compose published: $published"
+          if [ "$published" != "127.0.0.1:4340" ]; then
+            echo "::error::compose published port 4340 as '$published', expected 127.0.0.1:4340"
+            exit 1
+          fi
+
+          base=http://127.0.0.1:4340
+          code="$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/healthz" 2>/dev/null || true)"
+          if [ "$code" != "401" ]; then
+            echo "::error::compose stack answered $code to /api/healthz without a token (expected 401)"
+            docker compose -p "$project" logs || true
+            exit 1
+          fi
+          code="$(curl -sS -o compose-health.json -w '%{http_code}' -H "X-Jackfield-Token: $token" "$base/api/healthz" 2>/dev/null || true)"
+          if [ "$code" != "200" ] || ! jq -e '.ok == true and .name == "jackfield"' compose-health.json >/dev/null 2>&1; then
+            echo "::error::compose stack /api/healthz with X-Jackfield-Token returned $code"
+            cat compose-health.json 2>/dev/null || true
+            docker compose -p "$project" logs || true
+            exit 1
+          fi
+          cat compose-health.json
+          echo
+
+          # The service runs as the unprivileged node user, with no capabilities, no privilege
+          # escalation, the image healthcheck, and the named volume mounted at /data.
+          cid="$(docker compose -p "$project" ps --quiet jackfield)"
+          test -n "$cid"
+          user="$(docker inspect --format '{{.Config.User}}' "$cid")"
+          if [ "$user" != "node" ]; then
+            echo "::error::compose container runs as '$user', expected node"
+            exit 1
+          fi
+          docker inspect --format '{{json .HostConfig.CapDrop}}' "$cid" | grep -q '"ALL"'
+          docker inspect --format '{{json .HostConfig.SecurityOpt}}' "$cid" | grep -q 'no-new-privileges'
+          docker inspect --format '{{range .Mounts}}{{.Type}} {{.Destination}}{{"\n"}}{{end}}' "$cid" | grep -qx 'volume /data'
+          status="$(docker inspect --format '{{.State.Health.Status}}' "$cid")"
+          if [ "$status" != "healthy" ]; then
+            echo "::error::compose container health is '$status'"
+            docker inspect --format '{{json .State.Health}}' "$cid" || true
+            exit 1
+          fi
+          echo "compose: healthy on 127.0.0.1:4340, 401 without token, 200 with X-Jackfield-Token, user node, cap_drop ALL, no-new-privileges, volume at /data"
