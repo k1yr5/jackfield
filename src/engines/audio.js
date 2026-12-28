@@ -412,6 +412,21 @@ function resolveSpeakMime(rawContentType, audio) {
   return "";
 }
 
+// snippet() slices by UTF-16 code units, so an emoji or other astral character sitting on the
+// cut boundary leaves a lone high surrogate in front of the ellipsis. That renders as a broken
+// glyph in run history, logs and the UI, so drop the dangling half (the whole character is
+// simply omitted) while keeping the snippet within the same budget.
+function displaySnippet(text, max) {
+  const s = snippet(text, max);
+  const ellipsis = s.endsWith("…");
+  const cut = ellipsis ? s.length - 1 : s.length;
+  if (cut > 0) {
+    const last = s.charCodeAt(cut - 1);
+    if (last >= 0xd800 && last <= 0xdbff) return s.slice(0, cut - 1) + (ellipsis ? "…" : "");
+  }
+  return s;
+}
+
 function printableType(value) {
   return String(value || "")
     .split(";")[0]
@@ -620,7 +635,7 @@ async function transcribe({ engine, model, file, language, timeoutMs } = {}) {
     // record says why the upload was refused instead of a generic "no text" message.
     // snippet() adds an ellipsis when it truncates, so 199 keeps the whole reason within 200 chars.
     const reason = errorDetail(parsed.error) || errorDetail(parsed.detail);
-    if (reason) throw new Error(`transcribe: the engine reported an error: ${snippet(reason, 199)}`);
+    if (reason) throw new Error(`transcribe: the engine reported an error: ${displaySnippet(reason, 199)}`);
     throw new Error("transcribe: the engine reply did not include text");
   }
   return { text: String(text), model: modelName };
@@ -654,7 +669,7 @@ async function speak({ engine, model, text, voice, timeoutMs } = {}) {
     const declared = normalizeMime(res.contentType, "");
     const got = declared ? printableType(res.contentType) : "";
     const readable = /^text\/|json|xml/.test(got) || isPrintableTextReply(audio);
-    const preview = readable ? snippet(decodePreviewText(audio.subarray(0, 2048)), 120) : "";
+    const preview = readable ? displaySnippet(decodePreviewText(audio.subarray(0, 2048)), 120) : "";
     throw new Error(`speak: the engine replied with ${got || "text"} instead of audio${preview ? ": " + preview : ""}`);
   }
   return { audio, mime, model: modelName };

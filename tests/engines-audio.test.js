@@ -1,4 +1,4 @@
-"use strict";
+﻿"use strict";
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
@@ -2695,6 +2695,59 @@ test("speak: text starting with ID3 and malformed MPEG headers are not sniffed a
         assert.equal(out.mime, expected);
         assert.deepEqual(out.audio, bytes);
       }
+    }
+  );
+});
+
+test("error previews never cut an astral character in half (no lone surrogates)", async () => {
+  const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  const emoji = "\u{1F600}"; // 2 UTF-16 code units
+  let mode = "speak";
+  await withServer(
+    (req, res) => {
+      if (mode === "speak") {
+        res.writeHead(200, { "Content-Type": "text/plain" });
+        // An emoji straddles the 120-unit preview cut.
+        res.end("a".repeat(119) + emoji.repeat(3));
+      } else {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        // An emoji straddles the 199-unit reason cut.
+        res.end(JSON.stringify({ error: "\u8bed".repeat(198) + emoji.repeat(3) }));
+      }
+    },
+    async (origin) => {
+      await assert.rejects(speak({ engine: { url: origin }, model: "tts-1", text: "hi" }), (err) => {
+        const preview = err.message.split("instead of audio: ")[1] || "";
+        assert.equal(preview, "a".repeat(119) + "\u2026", "dangling half is dropped, ellipsis kept");
+        assert.equal(LONE.test(preview), false);
+        assert.ok(preview.length <= 120);
+        return true;
+      });
+
+      mode = "transcribe";
+      const file = { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" };
+      await assert.rejects(transcribe({ engine: { url: origin }, model: "whisper-1", file }), (err) => {
+        const reason = err.message.replace(/^transcribe: the engine reported an error: /, "");
+        assert.equal(reason, "\u8bed".repeat(198) + "\u2026", "astral character is omitted whole");
+        assert.equal(LONE.test(reason), false);
+        assert.ok(reason.length <= 200);
+        return true;
+      });
+    }
+  );
+
+  // Non-astral text at the boundary is untouched (ellipsis only), and an exact-fit reason keeps no ellipsis.
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "e".repeat(199) }));
+    },
+    async (origin) => {
+      const file = { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" };
+      await assert.rejects(
+        transcribe({ engine: { url: origin }, model: "whisper-1", file }),
+        (err) => err.message.endsWith("error: " + "e".repeat(199)) && !err.message.endsWith("\u2026")
+      );
     }
   );
 });
