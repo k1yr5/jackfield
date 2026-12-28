@@ -522,11 +522,16 @@ Input rules:
 - Audio and image values must be ids of existing upload artifacts of that kind, otherwise `400`.
 - An unknown `pipelineId` returns `404`.
 
-Output caps:
+Text limits ("capped" means cut at that point on a whole-character boundary, without an ellipsis and without an error):
 
-- Text produced by an `llm`, `stt`, `template` or `output` step is kept to at most 100,000 characters; anything longer is cut at that point (on a whole character) without an ellipsis or an error. This applies to the step's output and to the run's text output.
+- Rendered text sent to an engine is capped at 100,000 characters per field, before the request is built: `system` and `prompt` of an `llm` step, `text` (sent as `input`) of a `tts` step, `prompt` and `negative` of an `image` step, and the audio reference of an `stt` step. A template that repeats a long value many times cannot grow an engine request past that size.
+- Text produced by an `llm`, `stt`, `template` or `output` step is kept to at most 100,000 characters. This applies to the step's output and to the run's text output.
+- TTS steps keep the first 2000 characters of the spoken text in the step output for display. The engine receives the same rendered text, capped at 100,000 characters.
+
+Artifact size limits:
+
 - Saved audio and image artifacts are limited to 64 MB. A larger engine reply fails the step with `Artifact is too large (max 64 MB).`
-- TTS steps keep the first 2000 characters of the spoken text in the step output for display; the engine still receives the full rendered text.
+- Uploaded inputs are limited to 20 MB.
 
 A run moves through `queued` → `running` → `succeeded`, `failed` or `cancelled`. Each step moves through `pending` → `running` → `done`, `failed`, `cancelled` or `skipped`. Steps run in order; when one fails, the step is marked `failed`, the remaining steps are `skipped`, and the run ends as `failed` with a short error message (at most 400 characters, no stack trace). Cancelling marks the remaining steps and the run `cancelled`.
 

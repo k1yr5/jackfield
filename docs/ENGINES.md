@@ -59,7 +59,8 @@ All requests go through one small `fetch` layer with these shared rules:
   content part shaped `{ "type": "refusal", "refusal": "…" }` — fails with the engine's own
   reason: `… refused to answer: …`. A reply that does carry text is returned even when a refusal
   field is also present. A 200 payload without `choices` but with `error` or `detail` (a string,
-  or an object with a `message` string) fails with `… reported an error: …`.
+  an object with a `msg`, `message` or `detail` string, or a validation list as described under
+  *Validation lists are joined*) fails with `… reported an error: …`, trimmed to 200 characters.
 - **Timeouts.** Model-list checks time out after 4000 ms; generation calls after 60000 ms (the
   ComfyUI poll loop shares that 60 s budget). Setting `config.timeoutMs` on an engine (250 to
   600000) changes the generation timeout for `ollama`, `openai`, `stt` and `tts` engines, since
@@ -71,8 +72,21 @@ All requests go through one small `fetch` layer with these shared rules:
   http://127.0.0.1:11434. Is it running?`, `… did not answer within 60000 ms.`, or `HTTP 404: …`
   with a trimmed snippet of the engine's own error. URLs are shown without credentials or query
   strings, and request headers are never echoed. The detail is read from a JSON body's `error`,
-  `message`, `detail` or `error.message` field when it is a string (or a string `message`), and
-  otherwise from the raw body text, cut to 160 characters.
+  `message`, `msg`, `detail` or `error.message` field when it is a string (or a string
+  `message`), and otherwise from the raw body text, cut to 160 characters.
+- **Validation lists are joined.** FastAPI-style servers often answer with a list instead of one
+  message, as in `{"detail":[{"loc":["body","model"],"msg":"field required","type":"missing"}]}`.
+  For `ollama` and `openai`, an `error` or `detail` value that is a list is read entry by entry:
+  a bare string, or an object with a string `msg`, `message` or `detail`. Usable pieces are
+  joined in order with `; `, junk entries are skipped, and the joined text is bounded at 400
+  characters before the 200-character message snippet. The `stt` 200-error path below joins
+  object entries the same way and keeps the reason to 200 characters.
+- **Rendered text is capped.** Text sent to an engine is capped at 100,000 characters, the same
+  limit as text output. This applies to the rendered `system` and `prompt` of an `llm` step, the
+  `input` of a `tts` step, the `prompt` and `negative_prompt` of an `image` step, and the audio
+  reference of an `stt` step. The cap is applied before the request is built, is cut on a
+  whole-character boundary without an ellipsis, and never fails a step. A template that repeats
+  a long value many times therefore cannot grow a request body past that limit.
 - **Model lists.** Each engine's status shows the models its model-list call returned. When a
   step leaves the model empty or on `auto`, jackfield uses the engine's `config.defaultModel`,
   otherwise the first model from that list. A step can always name a model explicitly.
@@ -107,6 +121,7 @@ unreachable port marks the engine offline with the reason.
 ```
 
 - The system message is sent only when the step's `system` field renders to a non-empty string.
+  The rendered `system` and `prompt` are each capped at 100,000 characters before sending.
 - `options.temperature` comes from the step (default 0.7); `options.num_predict` comes from the
   step's `maxTokens` (default 1024).
 - jackfield reads `message.content` from the reply and stores it as the step's text.
@@ -168,6 +183,10 @@ shape some newer servers return. Text pieces are joined in order in a single pas
 are skipped, and an empty array is a valid empty answer; an array or object that holds no usable
 text at all, or a content value of any other type, is an error rather than an empty answer. The
 `ollama` kind expects a plain string in `message.content`.
+
+The system message is included only when the step's `system` renders to a non-empty string.
+Rendered `system` and user text are each capped at 100,000 characters before the request is
+built, as described under *Rendered text is capped* above.
 
 **Quirks**
 
@@ -235,9 +254,13 @@ other value, such as `english` or `auto-detect`, is passed through trimmed and u
 
 jackfield reads the top-level `text` (a string, or a number such as `0`, converted to a
 string) and stores it as the step's text. If a reply has no usable `text` but carries an error
-payload in `error` or `detail` — a plain string, or an object with a string `message` or
-`detail` — the step fails with `transcribe: the engine reported an error: …`, keeping the
-reason to 200 characters. A real transcript, including an empty string, still wins. The
+payload in `error` or `detail` — a plain string, an object with a string `msg`, `message` or
+`detail`, or a FastAPI-style validation list such as `{"detail":[{"loc":["body","file"],"msg":"field required"}]}`
+— the step fails with `transcribe: the engine reported an error: …`, keeping the reason to 200
+characters. A list is read entry by entry: only objects carrying a usable `msg`, `message` or
+`detail` string count (bare strings, numbers and empty objects are skipped), the pieces are
+joined in order with `; `, and the joined text is bounded at 400 characters before the 200-character
+limit. A real transcript, including an empty string, still wins. The
 multipart body is assembled by hand (one file
 part, text parts for the fields, a random boundary checked against the payload so it cannot
 collide with the content) so there are no dependencies. Only the file's base name is sent as
@@ -252,8 +275,9 @@ the filename, never a directory path.
   model name in a step is still required to be non-empty, so keep the default `whisper-1` or set
   `config.model` / `config.defaultModel` to match what the server expects.
 - An STT step's `audio` field must resolve to the id of an existing audio artifact — an upload
-  from the run form or a previous audio artifact. Text there is rejected before any request is
-  made.
+  from the run form or a previous audio artifact. The rendered reference is capped at 100,000
+  characters first, so a long template cannot produce an oversized id lookup. Text there is
+  rejected before any request is made.
 
 ---
 
@@ -276,7 +300,8 @@ reason, so an address where nothing is listening no longer shows as online.
 ```
 
 - `input` is the rendered step text (steps default to `{{prev}}`; an empty result fails the step
-  with "Nothing to read aloud." before any request is made).
+  with "Nothing to read aloud." before any request is made). Text longer than 100,000 characters
+  is cut at that limit before it is sent, as described under *Rendered text is capped* above.
 - `voice` defaults to `alloy` when the step's `voice` field is empty.
 - The reply body is the audio file itself (WAV, MP3, Opus, FLAC, Ogg, WebM, MP4/M4A, AAC, PCM).
   The MIME type is chosen by jackfield rather than copied blindly from the reply:
@@ -432,7 +457,8 @@ usually the sign that the server was started without `--api`.
 }
 ```
 
-- `prompt` and `negative_prompt` are the rendered step fields (empty string when unset).
+- `prompt` and `negative_prompt` are the rendered step fields (empty string when unset), each
+  capped at 100,000 characters before the request is built.
 - `width` and `height` default to 768 and 512, `steps` to 20, `seed` to -1 (a random seed picked
   once per run and recorded on the step).
 - jackfield reads `images[0]`, decodes the base64 payload and stores the bytes as a PNG artifact

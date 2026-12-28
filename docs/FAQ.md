@@ -100,12 +100,18 @@ prefills the text inputs from the old run, so you can adjust them and press **Ru
 image inputs are not carried over and need to be attached again. **Copy JSON** copies the whole
 run record to the clipboard.
 
-### Why is a long answer cut off at 100,000 characters?
+### Why is a long answer — or prompt — cut off at 100,000 characters?
 
-Text output from an `llm`, `stt`, `template` or `output` step is kept to 100,000 characters.
-Anything longer is trimmed at that limit on a whole-character boundary, without an ellipsis and
-without failing the run; the trim also applies to the run's text output. Set a sensible
-`maxTokens` on the step or ask the model for a shorter answer if you keep running into it.
+Each piece of text is capped at 100,000 characters. That covers what comes out of an `llm`,
+`stt`, `template` or `output` step (the step's output and the run's text output) and what goes
+into an engine: the rendered `system` and `prompt` of an `llm` step, the `text` spoken by a `tts`
+step, the positive and negative prompts of an `image` step. Anything longer is trimmed at that
+limit on a whole-character boundary, without an ellipsis and without failing the run. A template
+that repeats a long input or step output many times cannot expand a request past that size.
+
+If answers keep hitting the limit, set a sensible `maxTokens` on the step or ask the model for a
+shorter answer. If an image or speech request is being cut, shorten the prompt or template
+feeding it.
 
 Audio and image outputs have a separate size limit: an artifact larger than 64 MB fails its
 step with `Artifact is too large (max 64 MB).` Uploaded inputs are smaller, at 20 MB. See
@@ -260,8 +266,10 @@ The exact token rules are in [ENGINES.md](ENGINES.md#comfyui--comfyui).
 For `stt` and `tts`, an HTTP server that lacks a usable `/v1/models` route still counts as online
 with a placeholder model name. If a step then fails, check that the step's model (or the engine's
 `config.defaultModel`) matches what the server expects, and that the voice or language is one the
-server knows. For STT, when a server answers HTTP 200 with an error object (`error` or `detail`)
-instead of a transcript, the step reports that reason instead of a generic missing-text error.
+server knows. For STT, when a server answers HTTP 200 with an error object (`error` or `detail`,
+including FastAPI's list of validation messages) instead of a transcript, the step reports that
+reason instead of a generic missing-text error; a list is joined in order with `; `, and the
+reason is kept to 200 characters.
 A step `language` of `auto` is simply omitted (auto-detection), and locale tags
 such as `en-US` or `zh_CN` are reduced to `en` or `zh` before sending, because faster-whisper
 rejects locale tags and whisper.cpp does not recognise them. whisper.cpp always uses the model it
