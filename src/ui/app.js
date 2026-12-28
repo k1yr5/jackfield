@@ -1236,14 +1236,15 @@
     var incoming = pendingPrefill && pendingPrefill.pipelineId === id ? clone(pendingPrefill.values || {}) : null;
     pendingPrefill = null;
     if (editor.key === wantKey && editor.pipeline) {
+      if (editor.lastRun && editor.tracked && editor.tracked[editor.lastRun.id] && runCache[editor.lastRun.id]) editor.lastRun = runCache[editor.lastRun.id];
       if (incoming) {
         Object.keys(incoming).forEach(function (k) {
           editor.prefill[k] = incoming[k];
         });
         pruneEditorValues();
         renderRunInputs();
-        renderRunStatus();
       }
+      renderRunStatus();
       renderEditorHeader();
       updateEditorButtons();
       consumeFocusRun(wantKey);
@@ -2585,6 +2586,10 @@
     cacheRun(run);
     upsertRunSummary(summarizeRun(run));
     var route = currentRoute || { name: "desk" };
+    if (editor.tracked && editor.tracked[run.id]) {
+      editor.lastRun = run;
+      if (route.name === "editor") renderRunStatus();
+    }
     if (route.name === "desk") {
       updateStats();
       renderDeskRecent();
@@ -2597,10 +2602,7 @@
         renderRunDetail(run);
       }
     } else if (route.name === "editor") {
-      if (editor.tracked && editor.tracked[run.id]) {
-        editor.lastRun = run;
-        renderRunStatus();
-      }
+      if (editor.tracked && editor.tracked[run.id]) renderRunStatus();
     } else if (route.name === "pipelines") {
       if (els.pipelineList && !els.pipelineList.querySelector('[aria-busy="true"]')) renderPipelines();
     }
