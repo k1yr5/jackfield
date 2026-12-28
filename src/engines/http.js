@@ -40,13 +40,19 @@ function errorFromBody(status, statusText, bodyText) {
   return detail ? `HTTP ${status}: ${detail}` : `HTTP ${status}${statusText ? " " + statusText : ""}`;
 }
 
+// Largest delay AbortSignal.timeout accepts as a plain 32-bit signed timer (about 24.8 days).
+// Bigger values overflow to a 1 ms timer or make AbortSignal.timeout throw a RangeError, which the
+// catch below would misreport as an unreachable engine, so clamp every caller in one place.
+const MAX_TIMEOUT_MS = 2147483647;
+
 function isTimeout(err) {
   const name = err && err.name;
   return name === "TimeoutError" || name === "AbortError" || (err && err.code === "ABORT_ERR");
 }
 
 async function rawFetch(url, { method = "GET", headers = {}, body, timeoutMs = 60000, label = "engine" } = {}) {
-  const ms = Math.max(50, Number(timeoutMs) || 60000);
+  const requested = Number(timeoutMs) || 60000;
+  const ms = Math.min(MAX_TIMEOUT_MS, Math.max(50, requested));
   let res;
   try {
     res = await fetch(url, { method, headers, body, signal: AbortSignal.timeout(ms), redirect: "error" });
@@ -180,4 +186,4 @@ async function fetchBuffer(url, { method = "GET", headers = {}, body, json, time
   };
 }
 
-module.exports = { joinUrl, safeUrl, snippet, errorFromBody, rawFetch, fetchJson, fetchBuffer };
+module.exports = { joinUrl, safeUrl, snippet, errorFromBody, rawFetch, fetchJson, fetchBuffer, MAX_TIMEOUT_MS };

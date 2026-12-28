@@ -7,7 +7,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
 
-const { fetchJson, fetchBuffer } = require("../src/engines/http.js");
+const { fetchJson, fetchBuffer, MAX_TIMEOUT_MS } = require("../src/engines/http.js");
 
 async function withServer(handler, fn) {
   const server = http.createServer((req, res) => {
@@ -198,6 +198,37 @@ test("http caps: small JSON and binary replies still come through", async () => 
       const b = await fetchBuffer(url + "/bin", { label: "engine" });
       assert.equal(b.contentType, "audio/wav");
       assert.deepEqual([...b.buffer], [0x52, 0x49, 0x46, 0x46]);
+    }
+  );
+});
+
+test("http caps: oversized timeoutMs values are clamped instead of breaking the timer", async () => {
+  // SR-017 regression: values above 2^31-1 ms used to overflow to a 1 ms timer or make
+  // AbortSignal.timeout throw a RangeError, which rawFetch misreported as an offline engine.
+  assert.equal(MAX_TIMEOUT_MS, 2147483647);
+  let requests = 0;
+  await withServer(
+    (req, res) => {
+      requests += 1;
+      setTimeout(() => {
+        if (res.writableEnded || res.destroyed) return;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end('{"ok":true}');
+      }, 140);
+    },
+    async (url) => {
+      for (const timeoutMs of [1e12, Infinity, 2147483648, "9007199254740991"]) {
+        const out = await fetchJson(url, { label: "engine", timeoutMs });
+        assert.deepEqual(out.json, { ok: true }, `timeoutMs ${String(timeoutMs)} should still reach the engine`);
+      }
+      assert.equal(requests, 4);
+      // Normal timeouts still apply after the clamp.
+      const err = await fetchJson(url, { label: "engine", timeoutMs: 60 }).then(
+        () => null,
+        (e) => e
+      );
+      assert.ok(err, "a 60 ms timeout must still reject a 140 ms reply");
+      assert.equal(err.code, "ETIMEOUT");
     }
   );
 });
