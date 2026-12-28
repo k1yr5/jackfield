@@ -8,6 +8,9 @@ were created for this project and are distributed under the same license.
 | `docs/assets/hero.png` | 1280 × 720 | README top banner: putty-cream workbench with patch panel, lamp, mugs and notebook |
 | `docs/assets/social-preview.png` | 1200 × 630 | Social preview card: clean putty-cream title zone on the left, patch-panel close-up on the right |
 | `docs/assets/illustrations/loop.png` | 1200 × 800 | Single braided orange patch cable looping across putty-cream paper |
+| `docs/assets/illustrations/patchbay.png` | 1200 × 900 | Compact cream patchbay module with four seated plugs, palette cables ending in calm coils and a small teal mug |
+| `docs/assets/illustrations/loop-sockets.png` | 1200 × 800 | Single orange braided cable seated between two round jack sockets |
+| `docs/assets/illustrations/patchwork.png` | 1200 × 800 | Four palette cables routed jack to jack in calm non-crossing arcs |
 
 Art direction palette: putty `#EFEAE1`, ink `#1C1B18`, signal orange `#E4572E`, teal `#1E7F78`,
 mustard `#D9A21B`, blue `#4C7FB8`.
