@@ -50,9 +50,29 @@ saved audio and images. Nothing is written anywhere else.
 
 ### How do I back up or move my setup?
 
-Copy the data directory. Stop jackfield first if you can; if it is running, copy `jackfield.db`,
-`jackfield.db-wal`, `jackfield.db-shm` and `artifacts/` together. Start jackfield with `--data`
-pointing at the copy and everything is there: engines, pipelines, run history and artifacts.
+Copy the data directory. Stop jackfield first, then copy the whole directory. If you cannot stop
+it, copy `jackfield.db`, `jackfield.db-wal`, `jackfield.db-shm` and `artifacts/` together in one
+pass and check the copy before relying on it: SQLite in WAL mode keeps recent writes in the
+`-wal` file, and files copied while a run is finishing can disagree with each other. Start
+jackfield with `--data` pointing at the copy and everything is there: engines, pipelines, run
+history and artifacts.
+
+### How do I update jackfield to a newer version?
+
+Replace the program, keep the data directory. The single file has no installed dependencies:
+
+```bash
+# running from a checkout
+git pull && npm run build
+# or replace jackfield.js with the new copy and restart
+```
+
+With Docker, rebuild or pull the newer image tag and recreate the container against the same
+volume; with systemd, replace `/opt/jackfield/jackfield.js` and run `systemctl restart jackfield`.
+Engines, pipelines, run history and artifacts live under `--data`, not inside the program, so
+they carry over. Back up the data directory before a version jump, and read
+[CHANGELOG.md](../CHANGELOG.md) first: 0.1.0 is the first release, so there is no older database
+to upgrade from yet, and any future schema change will be called out there.
 
 ### Can I edit a run after it finished?
 

@@ -119,7 +119,8 @@ Everything jackfield persists lives under the data directory (`--data`, or `./ja
 
 - The directory is created on first start if it does not exist.
 - Deleting a run with `DELETE /api/runs/:id` also removes its artifact files and rows.
-- **Backup:** stop jackfield, then copy the whole data directory. To move to another machine, copy the directory and start jackfield with `--data <copied dir>`.
+- **Backup:** stop jackfield, then copy the whole data directory. To move to another machine, copy the directory and start jackfield with `--data <copied dir>`. Copying while jackfield is running can catch the database mid-write: the `-wal` and `-shm` files next to `jackfield.db` are part of the database, so include them in the same pass and check the copy before trusting it.
+- **Updating:** the data directory is independent of the program file. Replace `jackfield.js` (or pull and run `npm run build`, or pull a newer image) and start again with the same `--data`; engines, pipelines, runs and artifacts are still there. Take a backup first and read [CHANGELOG.md](../CHANGELOG.md) for anything that changed.
 - Uploads are artifacts of kind `upload`; run outputs are artifacts of kind `audio` or `image` with `runId` and `stepId` set.
 
 ## Remote access and tokens
