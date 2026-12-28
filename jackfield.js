@@ -6874,11 +6874,3639 @@ module.exports = { render, references, isSingleRef };
 
 };
 
+__modules["ui/app.js"] = function (module, exports, require) {
+/* jackfield web UI — classic script (defer), zero dependencies, ES2019-safe syntax.
+   Talks to the JSON API described in docs/SPEC.md §8 and follows the DOM contract in §9. */
+(function () {
+  "use strict";
+
+  var STEP_TYPES = ["llm", "stt", "tts", "image", "template", "output"];
+  var INPUT_TYPES = ["text", "audio", "image"];
+  var MAX_INPUTS = 8;
+  var MAX_STEPS = 16;
+  var MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+  var MAX_RUNS_SHOWN = 50;
+  var SVG_NS = "http://www.w3.org/2000/svg";
+
+  var TYPE_INFO = {
+    llm: { label: "LLM", full: "Language model", colour: "#E4572E", cap: "llm" },
+    stt: { label: "STT", full: "Speech to text", colour: "#1E7F78", cap: "stt" },
+    tts: { label: "TTS", full: "Text to speech", colour: "#D9A21B", cap: "tts" },
+    image: { label: "Image", full: "Image", colour: "#4C7FB8", cap: "image" },
+    template: { label: "Template", full: "Template", colour: "#8A8377", cap: null },
+    output: { label: "Output", full: "Output", colour: "#1C1B18", cap: null }
+  };
+
+  var DEFAULT_STEP_TITLE = {
+    llm: "Language model",
+    stt: "Transcribe",
+    tts: "Read aloud",
+    image: "Paint the picture",
+    template: "Template",
+    output: "Output"
+  };
+
+  var KINDS = {
+    ollama: { label: "Ollama", option: "Ollama — language model", caps: ["llm"], defaultUrl: "http://127.0.0.1:11434" },
+    openai: { label: "OpenAI-compatible", option: "OpenAI-compatible — language model", caps: ["llm"], defaultUrl: "http://127.0.0.1:8080" },
+    stt: { label: "Speech to text", option: "Speech to text — whisper server", caps: ["stt"], defaultUrl: "http://127.0.0.1:8178" },
+    tts: { label: "Text to speech", option: "Text to speech — Kokoro / openedai-speech", caps: ["tts"], defaultUrl: "http://127.0.0.1:8880" },
+    comfyui: { label: "ComfyUI", option: "ComfyUI — image", caps: ["image"], defaultUrl: "http://127.0.0.1:8188" },
+    a1111: { label: "AUTOMATIC1111 / Forge", option: "AUTOMATIC1111 / Forge — image", caps: ["image"], defaultUrl: "http://127.0.0.1:7860" },
+    demo: { label: "Demo", option: "Demo — simulated, no server needed", caps: ["llm", "stt", "tts", "image"], defaultUrl: "" }
+  };
+
+  var DEMO_MODEL = { llm: "demo-text-1", stt: "demo-whisper-1", tts: "demo-speech-1", image: "demo-canvas-1" };
+
+  var RUN_STATUS = { queued: "Queued", running: "Running", succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled" };
+  var STEP_STATUS = { pending: "Pending", running: "Running", done: "Done", failed: "Failed", cancelled: "Cancelled", skipped: "Skipped" };
+  var STEP_GLYPH = { pending: "○", running: "●", done: "✓", failed: "✕", cancelled: "–", skipped: "–" };
+
+  var VIEW_IDS = { desk: "view-desk", pipelines: "view-pipelines", editor: "view-editor", runs: "view-runs", engines: "view-engines", api: "view-api" };
+
+  var MIME_BY_EXT = {
+    wav: "audio/wav", mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg", oga: "audio/ogg", flac: "audio/flac", webm: "audio/webm", aac: "audio/aac",
+    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", svg: "image/svg+xml"
+  };
+  var IMAGE_MIMES = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"];
+
+  // ------------------------------------------------------------------ state
+
+  var state = {
+    meta: { name: "jackfield", version: "", mode: "live", demo: false },
+    engines: [],
+    pipelines: [],
+    runs: [],
+    loaded: false,
+    loadError: null,
+    streamMode: null
+  };
+
+  var currentRoute = { name: "desk" };
+  var els = {};
+  var stream = { es: null, connected: false, everConnected: false, retry: 0, timer: null };
+  var runCache = {};
+  var runCacheOrder = [];
+  var detailState = { id: null, token: 0, cancelBusy: false };
+  var pendingPrefill = null;
+  var focusRunFor = null;
+  var loadSeq = 0;
+  var toastTimer = null;
+
+  var editor = {
+    key: null,
+    id: null,
+    draft: false,
+    pipeline: null,
+    meta: { builtin: false, updatedAt: null, createdAt: null },
+    dirty: false,
+    prefill: {},
+    uploads: {},
+    uploadBusy: {},
+    tracked: {},
+    lastRun: null,
+    pending: {},
+    loadSeq: 0
+  };
+
+  // ------------------------------------------------------------------ tiny helpers
+
+  function hasOwn(obj, key) {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+  }
+
+  function clone(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function str(value, fallback) {
+    return value === undefined || value === null ? fallback : String(value);
+  }
+
+  function num(value, fallback) {
+    if (value === undefined || value === null || value === "") return fallback;
+    var n = Number(value);
+    return isFinite(n) ? n : fallback;
+  }
+
+  function escapeHtml(value) {
+    return String(value === undefined || value === null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function escapeAttr(value) {
+    return escapeHtml(value).replace(/`/g, "&#96;").replace(/\r/g, "&#13;").replace(/\n/g, "&#10;");
+  }
+
+  function applyOpts(node, opts) {
+    Object.keys(opts).forEach(function (k) {
+      var v = opts[k];
+      if (v === undefined || v === null || v === false) return;
+      if (k === "class") node.className = v;
+      else if (k === "text") node.textContent = String(v);
+      else if (k === "value") node.value = v;
+      else if (k === "checked") node.checked = true;
+      else if (k === "disabled") node.disabled = true;
+      else if (k === "selected") node.selected = true;
+      else if (k === "dataset") {
+        Object.keys(v).forEach(function (d) {
+          if (v[d] !== undefined && v[d] !== null) node.dataset[d] = String(v[d]);
+        });
+      } else if (k === "on") {
+        Object.keys(v).forEach(function (evName) {
+          if (typeof v[evName] === "function") node.addEventListener(evName, v[evName]);
+        });
+      } else if (k === "attrs") {
+        Object.keys(v).forEach(function (a) {
+          var av = v[a];
+          if (av === undefined || av === null || av === false) return;
+          node.setAttribute(a, av === true ? "" : String(av));
+        });
+      } else {
+        node.setAttribute(k, v === true ? "" : String(v));
+      }
+    });
+  }
+
+  function appendChildren(parent, children) {
+    if (children === undefined || children === null || children === false) return parent;
+    if (Array.isArray(children)) {
+      for (var i = 0; i < children.length; i++) appendChildren(parent, children[i]);
+      return parent;
+    }
+    if (children.nodeType) {
+      parent.appendChild(children);
+      return parent;
+    }
+    parent.appendChild(document.createTextNode(String(children)));
+    return parent;
+  }
+
+  function mk(tag, opts, children) {
+    var node = document.createElement(tag);
+    if (opts) applyOpts(node, opts);
+    appendChildren(node, children);
+    return node;
+  }
+
+  function svgNode(tag, attrs) {
+    var node = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (k) {
+        node.setAttribute(k, String(attrs[k]));
+      });
+    }
+    return node;
+  }
+
+  function clear(node) {
+    if (node) node.replaceChildren();
+  }
+
+  function setPlaceholder(container, text) {
+    if (!container) return;
+    container.replaceChildren(mk("p", { class: "placeholder", text: text }));
+  }
+
+  function findPipeline(id) {
+    for (var i = 0; i < state.pipelines.length; i++) {
+      if (state.pipelines[i].id === id) return state.pipelines[i];
+    }
+    return null;
+  }
+
+  function countOnline() {
+    var n = 0;
+    state.engines.forEach(function (e) {
+      if (e && e.status && e.status.online) n += 1;
+    });
+    return n;
+  }
+
+  function capsOfKind(kind) {
+    var info = KINDS[kind];
+    return info ? info.caps : [];
+  }
+
+  function kindLabel(kind) {
+    var info = KINDS[kind];
+    return info ? info.label : kind ? String(kind) : "Engine";
+  }
+
+  function isEngineObject(val) {
+    return val !== null && typeof val === "object";
+  }
+
+  function engineUsedText(step) {
+    var parts = [];
+    if (step.engine) {
+      if (isEngineObject(step.engine)) {
+        var nm = step.engine.name || step.engine.kind || "";
+        if (nm) parts.push(hasOwn(KINDS, nm) ? kindLabel(nm) : String(nm));
+      } else {
+        parts.push(hasOwn(KINDS, step.engine) ? kindLabel(step.engine) : String(step.engine));
+      }
+    }
+    if (step.model) parts.push(String(step.model));
+    return parts.length ? parts.join(" · ") : "No engine";
+  }
+
+  // ------------------------------------------------------------------ formatting
+
+  function parseDate(iso) {
+    if (!iso) return null;
+    var d = new Date(iso);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  function timeAgo(iso) {
+    var d = parseDate(iso);
+    if (!d) return "just now";
+    var diff = Date.now() - d.getTime();
+    if (diff < 0) diff = 0;
+    var sec = Math.round(diff / 1000);
+    if (sec < 5) return "just now";
+    if (sec < 60) return sec + "s ago";
+    var min = Math.floor(sec / 60);
+    if (min < 60) return min + "m ago";
+    var hr = Math.floor(min / 60);
+    if (hr < 24) return hr + "h ago";
+    var day = Math.floor(hr / 24);
+    if (day < 7) return day + "d ago";
+    return shortDate(d);
+  }
+
+  function shortDate(d) {
+    try {
+      return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+    } catch (e) {
+      return d.toISOString().slice(0, 10);
+    }
+  }
+
+  function fmtDateTime(iso) {
+    var d = parseDate(iso);
+    if (!d) return "";
+    try {
+      return d.toLocaleString();
+    } catch (e) {
+      return d.toISOString();
+    }
+  }
+
+  function fmtDuration(ms) {
+    if (typeof ms !== "number" || !isFinite(ms) || ms < 0) return "";
+    if (ms < 1000) return Math.round(ms) + " ms";
+    var s = ms / 1000;
+    if (s < 60) return (s < 10 ? s.toFixed(2) : s.toFixed(1)) + " s";
+    var m = Math.floor(s / 60);
+    var rem = Math.round(s - m * 60);
+    if (rem === 60) {
+      m += 1;
+      rem = 0;
+    }
+    return m + "m " + (rem < 10 ? "0" : "") + rem + "s";
+  }
+
+  function fmtKB(bytes) {
+    var n = Number(bytes);
+    if (!isFinite(n) || n < 0) return "0 KB";
+    var kb = n / 1024;
+    if (kb < 10) return (Math.max(0.1, Math.round(kb * 10) / 10)).toFixed(1) + " KB";
+    return Math.round(kb) + " KB";
+  }
+
+  function fmtClock(ms) {
+    if (typeof ms !== "number" || !isFinite(ms) || ms < 0) return "";
+    if (ms < 60000) return (ms / 1000).toFixed(1) + " s";
+    return Math.floor(ms / 60000) + "m " + Math.round((ms % 60000) / 1000) + "s";
+  }
+
+  // ------------------------------------------------------------------ HTTP
+
+  function request(method, path, body, opts) {
+    opts = opts || {};
+    var init = { method: method, headers: { Accept: "application/json" }, credentials: "same-origin", cache: "no-store" };
+    if (hasOwn(opts, "rawBody")) {
+      init.body = opts.rawBody;
+      if (opts.contentType) init.headers["Content-Type"] = opts.contentType;
+    } else if (body !== undefined && body !== null) {
+      init.headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+    return fetch(path, init).then(
+      function (res) {
+        var ct = res.headers.get("content-type") || "";
+        var parse;
+        if (ct.indexOf("application/json") >= 0) {
+          parse = res.json().catch(function () {
+            return null;
+          });
+        } else {
+          parse = res.text().then(
+            function (t) {
+              return { error: t };
+            },
+            function () {
+              return null;
+            }
+          );
+        }
+        return parse.then(function (data) {
+          if (!res.ok) {
+            var msg = data && data.error ? String(data.error) : "Request failed (HTTP " + res.status + ").";
+            if (res.status === 401) msg = "Not signed in. Reload the page and enter the token again.";
+            var err = new Error(msg);
+            err.status = res.status;
+            err.data = data;
+            throw err;
+          }
+          return data;
+        });
+      },
+      function () {
+        var e = new Error("Could not reach jackfield. Check that the server is still running.");
+        e.network = true;
+        throw e;
+      }
+    );
+  }
+
+  function apiGet(path) {
+    return request("GET", path);
+  }
+
+  function apiSend(method, path, body) {
+    return request(method, path, body);
+  }
+
+  // ------------------------------------------------------------------ UI helpers
+
+  function toast(message, kind) {
+    if (!els.toast) return;
+    if (toastTimer) clearTimeout(toastTimer);
+    var cls = "toast";
+    if (kind === "error") cls += " toast-error";
+    else if (kind === "ok") cls += " toast-ok";
+    els.toast.className = cls + " is-visible";
+    els.toast.textContent = String(message);
+    toastTimer = setTimeout(function () {
+      toastTimer = null;
+      if (els.toast) {
+        els.toast.textContent = "";
+        els.toast.className = "toast";
+      }
+    }, kind === "error" ? 6500 : 4000);
+  }
+
+  function setBtnBusy(btn, busy, busyLabel) {
+    if (!btn) return;
+    if (busy) {
+      if (!btn.dataset.idleLabel) btn.dataset.idleLabel = btn.textContent;
+      btn.disabled = true;
+      btn.setAttribute("aria-busy", "true");
+      if (busyLabel) btn.textContent = busyLabel;
+    } else {
+      btn.disabled = false;
+      btn.removeAttribute("aria-busy");
+      if (btn.dataset.idleLabel) {
+        btn.textContent = btn.dataset.idleLabel;
+        delete btn.dataset.idleLabel;
+      }
+    }
+  }
+
+  function copyText(text, okMessage) {
+    var value = String(text === undefined || text === null ? "" : text);
+    function done() {
+      toast(okMessage || "Copied to clipboard.", "ok");
+    }
+    function fallback() {
+      var ok = false;
+      var ta = document.createElement("textarea");
+      ta.value = value;
+      ta.setAttribute("readonly", "true");
+      ta.className = "clipboard-helper";
+      ta.setAttribute("aria-hidden", "true");
+      ta.setAttribute("tabindex", "-1");
+      document.body.appendChild(ta);
+      try {
+        ta.select();
+        ok = document.execCommand("copy");
+      } catch (e) {
+        ok = false;
+      }
+      if (ta.parentNode) ta.parentNode.removeChild(ta);
+      if (ok) done();
+      else toast("Copy failed — select the text and copy it by hand.", "error");
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(value).then(done, fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  function statusBadge(status, kind) {
+    var map = kind === "step" ? STEP_STATUS : RUN_STATUS;
+    var s = hasOwn(map, status) ? status : kind === "step" ? "pending" : "queued";
+    return mk("span", { class: "status-badge status-" + s, attrs: { "data-status": s } }, [
+      mk("span", { class: "status-dot", attrs: { "aria-hidden": "true" } }),
+      document.createTextNode(map[s])
+    ]);
+  }
+
+  function statusText(status, kind) {
+    var map = kind === "step" ? STEP_STATUS : RUN_STATUS;
+    return hasOwn(map, status) ? map[status] : String(status || "");
+  }
+
+  function jackDot(type) {
+    return mk("span", { class: "jack jack-" + type, attrs: { "aria-hidden": "true" } });
+  }
+
+  function typeBadge(type) {
+    var info = TYPE_INFO[type] || TYPE_INFO.template;
+    return mk("span", { class: "type-badge type-" + type, attrs: { title: info.full } }, [jackDot(type), document.createTextNode(info.label)]);
+  }
+
+  function stepChip(step) {
+    var info = TYPE_INFO[step.type] || TYPE_INFO.template;
+    return mk(
+      "span",
+      { class: "step-chip type-" + step.type, attrs: { title: step.title ? step.title + " (" + info.full + ")" : info.full } },
+      [jackDot(step.type), document.createTextNode(info.label)]
+    );
+  }
+
+  function cableEl(colour) {
+    var stroke = colour || "#4C7FB8";
+    var svg = svgNode("svg", { class: "cable-svg", viewBox: "0 0 200 40", width: "200", height: "40", "aria-hidden": "true", focusable: "false" });
+    svg.appendChild(svgNode("path", { class: "cable-line", d: "M100 3 C 30 14, 170 26, 100 37", fill: "none", stroke: stroke, "stroke-width": "3", "stroke-linecap": "round" }));
+    svg.appendChild(svgNode("circle", { class: "cable-plug", cx: "100", cy: "4", r: "4.5", fill: stroke, stroke: "#1C1B18", "stroke-width": "1.5" }));
+    svg.appendChild(svgNode("circle", { class: "cable-plug", cx: "100", cy: "36", r: "4.5", fill: stroke, stroke: "#1C1B18", "stroke-width": "1.5" }));
+    return mk("div", { class: "step-connector cable-connector", attrs: { "aria-hidden": "true" } }, svg);
+  }
+
+  function agoSpan(iso, prefix) {
+    return mk("span", { dataset: { ago: iso || "" }, attrs: { title: fmtDateTime(iso) }, text: (prefix || "") + timeAgo(iso) });
+  }
+
+  // ------------------------------------------------------------------ SSE + state loading
+
+  function connectStream() {
+    if (stream.timer) {
+      clearTimeout(stream.timer);
+      stream.timer = null;
+    }
+    if (stream.es) {
+      try {
+        stream.es.close();
+      } catch (e) {
+        /* ignore */
+      }
+      stream.es = null;
+    }
+    if (typeof EventSource === "undefined") {
+      setConnected(false);
+      return;
+    }
+    var es;
+    try {
+      es = new EventSource("/api/stream");
+    } catch (e) {
+      setConnected(false);
+      scheduleReconnect();
+      return;
+    }
+    stream.es = es;
+    es.addEventListener("hello", function (ev) {
+      if (stream.es !== es) return;
+      var data = null;
+      try {
+        data = JSON.parse(ev.data);
+      } catch (e) {
+        data = null;
+      }
+      var wasEver = stream.everConnected;
+      stream.connected = true;
+      stream.everConnected = true;
+      stream.retry = 0;
+      if (stream.timer) {
+        clearTimeout(stream.timer);
+        stream.timer = null;
+      }
+      var banner = els.connBanner;
+      if (banner) banner.hidden = true;
+      if (data && data.mode) {
+        state.streamMode = data.mode === "demo" ? "demo" : "live";
+        if (!state.loaded) {
+          state.meta.mode = state.streamMode;
+          state.meta.demo = state.streamMode === "demo";
+        }
+      }
+      if (data && data.version && !state.meta.version) state.meta.version = String(data.version);
+      renderChrome();
+      if (wasEver || !state.loaded) loadState({ silent: true, quiet: true, reason: "stream" });
+    });
+    es.addEventListener("run", function (ev) {
+      if (stream.es !== es) return;
+      var run = null;
+      try {
+        run = JSON.parse(ev.data);
+      } catch (e) {
+        return;
+      }
+      if (run && run.id) onRunEvent(run);
+    });
+    es.onopen = function () {
+      if (stream.es !== es) return;
+      stream.connected = true;
+      if (els.connBanner) els.connBanner.hidden = true;
+    };
+    es.onerror = function () {
+      if (stream.es !== es) return;
+      setConnected(false);
+      scheduleReconnect();
+    };
+  }
+
+  function scheduleReconnect() {
+    if (stream.timer) return;
+    if (stream.es) {
+      try {
+        stream.es.close();
+      } catch (e) {
+        /* ignore */
+      }
+      stream.es = null;
+    }
+    var delay = Math.min(15000, 1000 * Math.pow(2, Math.min(stream.retry, 4)));
+    stream.retry += 1;
+    stream.timer = setTimeout(function () {
+      stream.timer = null;
+      connectStream();
+    }, delay);
+  }
+
+  function setConnected(ok) {
+    stream.connected = ok;
+    if (els.connBanner) els.connBanner.hidden = ok ? true : false;
+  }
+
+  function applyState(data) {
+    if (!data || typeof data !== "object") return;
+    var meta = data.meta && typeof data.meta === "object" ? data.meta : {};
+    state.meta = {
+      name: str(meta.name, "jackfield"),
+      version: str(meta.version, ""),
+      mode: meta.mode === "demo" ? "demo" : "live",
+      demo: meta.demo === true || meta.mode === "demo"
+    };
+    state.engines = Array.isArray(data.engines) ? data.engines : [];
+    state.pipelines = Array.isArray(data.pipelines) ? data.pipelines : [];
+    state.runs = Array.isArray(data.runs) ? data.runs.slice(0, MAX_RUNS_SHOWN) : [];
+    state.loaded = true;
+    state.loadError = null;
+  }
+
+  function loadState(opts) {
+    opts = opts || {};
+    var seq = ++loadSeq;
+    return apiGet("/api/state").then(
+      function (data) {
+        if (seq !== loadSeq) return data;
+        applyState(data);
+        renderChrome();
+        onStateLoaded(opts);
+        return data;
+      },
+      function (err) {
+        if (seq !== loadSeq) return null;
+        state.loadError = err && err.message ? err.message : "Could not load state.";
+        if (!state.loaded) {
+          if (!opts.silent) setConnected(false);
+          renderChrome();
+        }
+        if (!opts.quiet) toast(state.loadError, "error");
+        return null;
+      }
+    );
+  }
+
+  function onStateLoaded(opts) {
+    var route = currentRoute || { name: "desk" };
+    if (route.name === "desk") renderDesk();
+    else if (route.name === "pipelines") renderPipelines();
+    else if (route.name === "runs") renderRunsList(route.id || null);
+    else if (route.name === "engines") renderEngines();
+    else if (route.name === "api") renderApi();
+    else if (route.name === "editor") {
+      var wantKey = route.id === "new" ? "__new__" : route.id;
+      if (editor.pipeline && editor.key === wantKey && !editor.dirty && !editor.draft && editor.id) {
+        var fresh = findPipeline(editor.id);
+        if (fresh) {
+          var sameBody = JSON.stringify(normalizePipeline(fresh)) === JSON.stringify(editor.pipeline);
+          var sameMeta = editor.meta && editor.meta.updatedAt === (fresh.updatedAt || null) && Boolean(editor.meta.builtin) === Boolean(fresh.builtin);
+          if (!sameBody || !sameMeta) {
+            setEditorFromPipeline(fresh, { keepRun: true });
+            pruneEditorValues();
+            renderEditor();
+          }
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ routing + chrome
+
+  function parseRoute() {
+    var raw = String(location.hash || "");
+    if (!raw || raw === "#" || raw === "#/") return { name: "desk" };
+    if (raw.indexOf("#/") !== 0) return null;
+    var path = raw.slice(2);
+    var qi = path.indexOf("?");
+    if (qi >= 0) path = path.slice(0, qi);
+    var segs = path
+      .split("/")
+      .filter(function (s) {
+        return s.length > 0;
+      })
+      .map(function (s) {
+        try {
+          return decodeURIComponent(s);
+        } catch (e) {
+          return s;
+        }
+      });
+    var head = segs[0] || "desk";
+    if (head === "desk") return { name: "desk" };
+    if (head === "pipelines") return segs[1] ? { name: "editor", id: segs[1] } : { name: "pipelines" };
+    if (head === "runs") return segs[1] ? { name: "runs", id: segs[1] } : { name: "runs" };
+    if (head === "engines") return { name: "engines" };
+    if (head === "api") return { name: "api" };
+    return { name: "unknown" };
+  }
+
+  function renderChrome() {
+    var route = currentRoute || { name: "desk" };
+    var viewKey = hasOwn(VIEW_IDS, route.name) ? route.name : "desk";
+    var navView = route.name === "editor" ? "pipelines" : route.name === "runs" ? "runs" : viewKey;
+    Object.keys(VIEW_IDS).forEach(function (key) {
+      var section = document.getElementById(VIEW_IDS[key]);
+      if (section) section.hidden = key !== viewKey;
+    });
+    var links = document.querySelectorAll("#nav a[data-view]");
+    for (var i = 0; i < links.length; i++) {
+      if (links[i].getAttribute("data-view") === navView) links[i].setAttribute("aria-current", "page");
+      else links[i].removeAttribute("aria-current");
+    }
+    var titles = { desk: "Desk", pipelines: "Pipelines", editor: "Editor", runs: route.id ? "Run" : "Runs", engines: "Engines", api: "API" };
+    document.title = "jackfield · " + (titles[route.name] || "Desk");
+    var mode = state.loaded ? state.meta.mode : state.streamMode || state.meta.mode || "live";
+    if (els.modeChip) {
+      els.modeChip.textContent = "mode: " + (mode === "demo" ? "demo" : "live");
+      els.modeChip.setAttribute("data-mode", mode === "demo" ? "demo" : "live");
+    }
+    if (els.enginePill) els.enginePill.textContent = "engines: " + countOnline() + "/" + state.engines.length;
+  }
+
+  function handleRoute(initial) {
+    var route = parseRoute();
+    if (route === null) return;
+    if (route.name === "unknown") {
+      location.replace("#/desk");
+      return;
+    }
+    if (pendingPrefill && !(route.name === "editor" && route.id === pendingPrefill.pipelineId)) pendingPrefill = null;
+    if (focusRunFor && !(route.name === "editor" && route.id === focusRunFor)) focusRunFor = null;
+    currentRoute = route;
+    if (!initial) {
+      try {
+        window.scrollTo(0, 0);
+      } catch (e) {
+        /* ignore */
+      }
+    }
+    renderChrome();
+    if (route.name === "desk") renderDesk();
+    else if (route.name === "pipelines") renderPipelines();
+    else if (route.name === "editor") enterEditor(route.id);
+    else if (route.name === "runs") {
+      if (route.id) {
+        openRun(route.id);
+        renderRunsList(route.id);
+        refreshRuns();
+      } else {
+        closeRunDetail();
+        renderRunsList(null);
+        refreshRuns();
+      }
+    } else if (route.name === "engines") renderEngines();
+    else if (route.name === "api") renderApi();
+  }
+
+  // ------------------------------------------------------------------ DESK
+
+  function updateStats() {
+    if (!state.loaded) return;
+    if (els.statEngines) els.statEngines.textContent = countOnline() + "/" + state.engines.length;
+    if (els.statPipelines) els.statPipelines.textContent = String(state.pipelines.length);
+    if (els.statRuns) els.statRuns.textContent = String(state.runs.length);
+  }
+
+  function renderDesk() {
+    if (!state.loaded) return;
+    var online = countOnline();
+    var total = state.engines.length;
+    if (els.deskSub) {
+      if (state.meta.demo) {
+        els.deskSub.textContent = "Simulated engines are on. Every pipeline runs without a model installed.";
+      } else if (total === 0) {
+        els.deskSub.textContent = "0 of 0 engines online. Register a local engine under Engines to start running pipelines, or try the workbench with simulated engines.";
+      } else {
+        els.deskSub.textContent = online + " of " + total + " " + (total === 1 ? "engine" : "engines") + " online. Chain language, speech and image models into short pipelines, then run them from this page or from the HTTP API.";
+      }
+    }
+    updateStats();
+    renderQuickPipelines();
+    renderDeskEngines();
+    renderDeskRecent();
+  }
+
+  function renderQuickPipelines() {
+    if (!els.quickPipelines) return;
+    var starters = state.pipelines.filter(function (p) {
+      return p.builtin;
+    });
+    if (!starters.length) starters = state.pipelines.slice(0, 6);
+    starters = starters.slice(0, 6);
+    clear(els.quickPipelines);
+    if (els.quickEmpty) els.quickEmpty.hidden = starters.length > 0;
+    if (!starters.length) return;
+    starters.forEach(function (raw) {
+      var p = normalizePipeline(raw);
+      var form = mk("form", { class: "quick-form", attrs: { novalidate: "novalidate", "aria-label": "Quick run for " + (p.name || "pipeline") } });
+      var fields = mk("div", { class: "quick-fields" });
+      if (!p.inputs.length) {
+        fields.appendChild(mk("p", { class: "hint", text: "No inputs needed." }));
+      }
+      p.inputs.forEach(function (inp) {
+        var fid = "quick-" + raw.id + "-" + inp.key;
+        if (inp.type === "text") {
+          var f = mk("div", { class: "ui-field" });
+          var label = mk("label", { class: "field-caption", attrs: { for: fid }, text: (inp.label || inp.key) + (inp.required ? " *" : "") });
+          if (!inp.required) label.appendChild(mk("span", { class: "optional", text: " optional" }));
+          var long = String(inp.default || "").length > 90 || String(inp.default || "").indexOf("\n") >= 0 || String(inp.placeholder || "").length > 90;
+          var control;
+          if (long) {
+            control = mk("textarea", { id: fid, class: "quick-input", rows: "2", maxlength: "20000", placeholder: inp.placeholder || "", value: inp.default || "", dataset: { quickKey: inp.key } });
+          } else {
+            control = mk("input", { id: fid, class: "quick-input", type: "text", maxlength: "20000", autocomplete: "off", placeholder: inp.placeholder || "", value: inp.default || "", dataset: { quickKey: inp.key } });
+          }
+          if (inp.required) control.setAttribute("aria-required", "true");
+          f.appendChild(label);
+          f.appendChild(control);
+          fields.appendChild(f);
+        } else {
+          fields.appendChild(
+            mk("div", { class: "ui-field" }, [
+              mk("span", { class: "field-caption", text: (inp.label || inp.key) + (inp.required ? " *" : "") }),
+              mk("span", { class: "hint quick-note", text: inp.type === "audio" ? "Audio file — upload it in the editor." : "Image file — upload it in the editor." })
+            ])
+          );
+        }
+      });
+      form.appendChild(fields);
+      form.appendChild(
+        mk("div", { class: "quick-actions" }, [
+          mk("button", { type: "submit", class: "btn btn-primary btn-small", text: "Run", attrs: { "aria-label": "Run " + p.name, title: "Opens the editor with these inputs filled in" } }),
+          mk("a", { class: "btn btn-small", href: "#/pipelines/" + encodeURIComponent(raw.id), text: "Edit", attrs: { "aria-label": "Edit " + p.name } })
+        ])
+      );
+      form.appendChild(mk("p", { class: "hint quick-hint", text: "Run opens the editor with these inputs filled in." }));
+      form.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        var values = {};
+        var controls = form.querySelectorAll("[data-quick-key]");
+        for (var i = 0; i < controls.length; i++) values[controls[i].getAttribute("data-quick-key")] = controls[i].value;
+        pendingPrefill = { pipelineId: raw.id, values: values };
+        focusRunFor = raw.id;
+        location.hash = "#/pipelines/" + encodeURIComponent(raw.id);
+      });
+      var card = mk("article", { class: "quick-card", dataset: { pipelineId: raw.id } }, [
+        mk("div", { class: "quick-head" }, [
+          mk("h3", { class: "quick-title", text: p.name || "Untitled pipeline" }),
+          p.description ? mk("p", { class: "quick-desc", text: p.description }) : null,
+          mk("div", { class: "quick-flow" }, p.steps.map(stepChip))
+        ]),
+        form
+      ]);
+      els.quickPipelines.appendChild(card);
+    });
+  }
+
+  function renderDeskEngines() {
+    if (!els.deskEngines) return;
+    clear(els.deskEngines);
+    if (!state.engines.length) {
+      els.deskEngines.appendChild(mk("p", { class: "placeholder", text: "No engines registered yet. Open Engines to add one or scan this machine." }));
+      return;
+    }
+    state.engines.forEach(function (e) {
+      var st = e.status || {};
+      var online = Boolean(st.online);
+      var row = mk("div", { class: "desk-engine-row" });
+      row.appendChild(mk("span", { class: "led " + (online ? "online" : "offline"), attrs: { role: "img", "aria-label": online ? "Online" : "Offline", title: online ? "Online" : "Offline" } }));
+      row.appendChild(mk("span", { class: "engine-name", text: e.name || kindLabel(e.kind) }));
+      row.appendChild(mk("span", { class: "engine-kind", text: kindLabel(e.kind) }));
+      var models = mk("span", { class: "engine-models" });
+      var list = modelIdsOf(st);
+      if (list.length) {
+        list.slice(0, 4).forEach(function (id) {
+          models.appendChild(mk("span", { class: "model-chip", text: id }));
+        });
+        if (list.length > 4) models.appendChild(mk("span", { class: "hint", text: "+" + (list.length - 4) + " more" }));
+      } else {
+        models.appendChild(mk("span", { class: "hint", text: online ? "No models listed" : "No models reported" }));
+      }
+      row.appendChild(models);
+      els.deskEngines.appendChild(row);
+    });
+  }
+
+  function modelIdsOf(status) {
+    var out = [];
+    var models = status && Array.isArray(status.models) ? status.models : [];
+    models.forEach(function (m) {
+      var id = m && typeof m === "object" ? m.id || m.name : m;
+      if (id !== undefined && id !== null && String(id)) out.push(String(id));
+    });
+    return out;
+  }
+
+  function runRow(run, isActive, extraClass) {
+    var status = hasOwn(RUN_STATUS, run.status) ? run.status : "queued";
+    var cls = "run-row status-" + status + (isActive ? " is-active" : "") + (extraClass ? " " + extraClass : "");
+    var row = mk("a", { class: cls, href: "#/runs/" + encodeURIComponent(run.id), dataset: { runId: run.id }, attrs: { "data-status": status } });
+    if (isActive) row.setAttribute("aria-current", "true");
+    var top = mk("div", { class: "run-row-top" }, [statusBadge(run.status, "run"), mk("span", { class: "run-name", text: run.pipelineName || "Untitled pipeline" })]);
+    var meta = mk("div", { class: "run-row-meta" }, [agoSpan(run.createdAt)]);
+    if (typeof run.durationMs === "number" && isFinite(run.durationMs)) {
+      meta.appendChild(mk("span", { text: " · " }));
+      meta.appendChild(mk("span", { class: "run-duration", text: fmtDuration(run.durationMs) }));
+    } else if (status === "running" || status === "queued") {
+      meta.appendChild(mk("span", { text: " · " }));
+      meta.appendChild(mk("span", { class: "run-duration", text: "in progress" }));
+    }
+    var preview = run.inputPreview ? String(run.inputPreview) : "No text input";
+    if (run.outputPreview) preview += " → " + String(run.outputPreview);
+    row.appendChild(
+      mk("div", { class: "run-row-main" }, [top, mk("p", { class: "run-preview", text: preview }), meta])
+    );
+    return row;
+  }
+
+  function renderDeskRecent() {
+    if (!els.recentRuns) return;
+    var runs = state.runs.slice(0, 5);
+    clear(els.recentRuns);
+    if (els.recentEmpty) els.recentEmpty.hidden = runs.length > 0;
+    runs.forEach(function (r) {
+      els.recentRuns.appendChild(runRow(r, false, "recent-run-row"));
+    });
+  }
+
+  // ------------------------------------------------------------------ normalization helpers
+
+  function normalizeStep(raw, index) {
+    var src = raw && typeof raw === "object" ? raw : {};
+    var type = STEP_TYPES.indexOf(src.type) >= 0 ? src.type : "llm";
+    var s = {
+      id: typeof src.id === "string" && src.id ? src.id : "step" + (index + 1),
+      type: type,
+      title: str(src.title, ""),
+      engine: str(src.engine, ""),
+      model: str(src.model, "")
+    };
+    if (type === "llm") {
+      s.system = str(src.system, "");
+      s.prompt = str(src.prompt, "{{prev}}");
+      s.temperature = num(src.temperature, 0.7);
+      s.maxTokens = num(src.maxTokens, 1024);
+    } else if (type === "stt") {
+      s.audio = str(src.audio, "{{prev}}");
+      s.language = str(src.language, "");
+    } else if (type === "tts") {
+      s.text = str(src.text, "{{prev}}");
+      s.voice = str(src.voice, "");
+    } else if (type === "image") {
+      s.prompt = str(src.prompt, "{{prev}}");
+      s.negative = str(src.negative, "");
+      s.width = num(src.width, 768);
+      s.height = num(src.height, 512);
+      s.steps = num(src.steps, 20);
+      s.seed = num(src.seed, -1);
+      s.workflowJson = str(src.workflowJson, "");
+    } else if (type === "template") {
+      s.template = str(src.template, "");
+    } else if (type === "output") {
+      s.value = str(src.value, "{{prev}}");
+    }
+    return s;
+  }
+
+  function normalizePipeline(raw) {
+    var src = raw && typeof raw === "object" ? raw : {};
+    var inputs = Array.isArray(src.inputs)
+      ? src.inputs.map(function (it, i) {
+          var item = it && typeof it === "object" ? it : {};
+          var type = INPUT_TYPES.indexOf(item.type) >= 0 ? item.type : "text";
+          return {
+            key: str(item.key, "input" + (i + 1)),
+            label: str(item.label, ""),
+            type: type,
+            required: item.required === undefined ? true : Boolean(item.required),
+            placeholder: str(item.placeholder, ""),
+            default: type === "text" ? str(item.default, "") : ""
+          };
+        })
+      : [];
+    var steps = Array.isArray(src.steps) ? src.steps.map(normalizeStep) : [];
+    return { name: str(src.name, ""), description: str(src.description, ""), inputs: inputs, steps: steps };
+  }
+
+  function newStep(type) {
+    var s = { id: type, type: type, title: DEFAULT_STEP_TITLE[type] || "Step", engine: "", model: "" };
+    if (type === "llm") {
+      s.system = "You are a helpful, concise assistant.";
+      s.prompt = "{{prev}}";
+      s.temperature = 0.7;
+      s.maxTokens = 1024;
+    } else if (type === "stt") {
+      s.audio = "{{prev}}";
+      s.language = "";
+    } else if (type === "tts") {
+      s.text = "{{prev}}";
+      s.voice = "";
+    } else if (type === "image") {
+      s.prompt = "{{prev}}";
+      s.negative = "";
+      s.width = 768;
+      s.height = 512;
+      s.steps = 20;
+      s.seed = -1;
+      s.workflowJson = "";
+    } else if (type === "template") {
+      s.template = "";
+    } else if (type === "output") {
+      s.value = "{{prev}}";
+    }
+    return s;
+  }
+
+  function draftPipeline() {
+    var p = {
+      name: "",
+      description: "",
+      inputs: [{ key: "topic", label: "Topic", type: "text", required: true, placeholder: "What should this pipeline work on?", default: "" }],
+      steps: [newStep("llm"), newStep("output")]
+    };
+    return p;
+  }
+
+  // ------------------------------------------------------------------ PIPELINES list
+
+  function lastRunFor(pipelineId) {
+    for (var i = 0; i < state.runs.length; i++) {
+      if (state.runs[i].pipelineId === pipelineId) return state.runs[i];
+    }
+    return null;
+  }
+
+  function renderPipelines() {
+    if (!els.pipelineList || !state.loaded) return;
+    var list = state.pipelines;
+    clear(els.pipelineList);
+    if (els.pipelineEmpty) els.pipelineEmpty.hidden = list.length > 0;
+    list.forEach(function (raw) {
+      var p = normalizePipeline(raw);
+      var last = lastRunFor(raw.id);
+      var lastStatus = last ? hasOwn(RUN_STATUS, last.status) ? last.status : "queued" : null;
+      var metaBits = [p.steps.length + (p.steps.length === 1 ? " step" : " steps"), p.inputs.length + (p.inputs.length === 1 ? " input" : " inputs")];
+      var meta = mk("div", { class: "pipeline-meta" }, [
+        mk("span", { text: metaBits.join(" · ") }),
+        mk("span", { text: " · " }),
+        last ? mk("span", { class: "pipeline-last-run status-" + lastStatus }, [mk("span", { text: "Last run: " }), statusBadge(last.status, "run"), mk("span", { text: " " }), agoSpan(last.createdAt)]) : mk("span", { text: "Never run" })
+      ]);
+      var actions = mk("div", { class: "pipeline-actions" }, [
+        mk("button", { type: "button", class: "btn btn-small", text: "Edit", dataset: { action: "edit", pipelineId: raw.id }, attrs: { "aria-label": "Edit " + p.name } }),
+        mk("button", { type: "button", class: "btn btn-small btn-primary", text: "Run", dataset: { action: "run", pipelineId: raw.id }, attrs: { "aria-label": "Run " + p.name, title: "Open the editor at the Run panel" } }),
+        mk("button", { type: "button", class: "btn btn-small", text: "Duplicate", dataset: { action: "duplicate", pipelineId: raw.id }, attrs: { "aria-label": "Duplicate " + p.name } })
+      ]);
+      var card = mk("article", { class: "pipeline-card" + (raw.builtin ? " is-builtin" : ""), dataset: { pipelineId: raw.id } }, [
+        mk("div", { class: "pipeline-card-head" }, [
+          mk("h3", { class: "pipeline-name", text: p.name || "Untitled pipeline" }),
+          mk("span", { class: "pipeline-badge" + (raw.builtin ? " is-builtin" : ""), text: raw.builtin ? "Starter" : "Custom" })
+        ]),
+        mk("p", { class: "pipeline-desc", text: p.description || "No description yet." }),
+        mk("div", { class: "pipeline-flow" }, p.steps.map(stepChip)),
+        meta,
+        actions
+      ]);
+      els.pipelineList.appendChild(card);
+    });
+  }
+
+  function uniquePipelineName(base) {
+    var names = {};
+    state.pipelines.forEach(function (p) {
+      names[p.name] = true;
+    });
+    if (!names[base]) return base;
+    for (var n = 2; n < 200; n++) {
+      var candidate = base + " " + n;
+      if (!names[candidate]) return candidate;
+    }
+    return base + " " + Date.now();
+  }
+
+  function onPipelineListClick(ev) {
+    var btn = ev.target && ev.target.closest ? ev.target.closest("button[data-action]") : null;
+    if (!btn) return;
+    var action = btn.getAttribute("data-action");
+    var id = btn.getAttribute("data-pipeline-id");
+    if (!id) return;
+    if (action === "edit") {
+      location.hash = "#/pipelines/" + encodeURIComponent(id);
+    } else if (action === "run") {
+      pendingPrefill = null;
+      focusRunFor = id;
+      location.hash = "#/pipelines/" + encodeURIComponent(id);
+    } else if (action === "duplicate") {
+      if (btn.disabled) return;
+      setBtnBusy(btn, true, "Duplicating…");
+      apiSend("POST", "/api/pipelines/" + encodeURIComponent(id) + "/duplicate").then(
+        function (data) {
+          setBtnBusy(btn, false);
+          var copy = data && data.pipeline ? data.pipeline : null;
+          toast(copy ? 'Duplicated as "' + copy.name + '".' : "Pipeline duplicated.", "ok");
+          loadState({ silent: true, quiet: true });
+        },
+        function (err) {
+          setBtnBusy(btn, false);
+          toast(err.message, "error");
+        }
+      );
+    }
+  }
+
+  function onNewPipelineClick() {
+    var btn = els.btnNewPipeline;
+    if (!btn || btn.disabled) return;
+    var payload = {
+      name: uniquePipelineName("New pipeline"),
+      description: "",
+      inputs: [{ key: "topic", label: "Topic", type: "text", required: true, placeholder: "What should this pipeline work on?", default: "" }],
+      steps: [
+        {
+          id: "ask",
+          type: "llm",
+          title: "Ask the model",
+          engine: "",
+          model: "",
+          system: "You are a helpful, concise assistant. Answer in plain language.",
+          prompt: "{{inputs.topic}}",
+          temperature: 0.7,
+          maxTokens: 1024
+        },
+        { id: "out", type: "output", title: "Output", value: "{{prev}}" }
+      ]
+    };
+    setBtnBusy(btn, true, "Creating…");
+    apiSend("POST", "/api/pipelines", payload).then(
+      function (data) {
+        setBtnBusy(btn, false);
+        var p = data && data.pipeline ? data.pipeline : null;
+        if (!p) {
+          toast("The server did not return the new pipeline.", "error");
+          return;
+        }
+        toast('Created "' + p.name + '".', "ok");
+        loadState({ silent: true, quiet: true });
+        location.hash = "#/pipelines/" + encodeURIComponent(p.id);
+      },
+      function (err) {
+        setBtnBusy(btn, false);
+        toast(err.message, "error");
+      }
+    );
+  }
+
+  // ------------------------------------------------------------------ EDITOR: lifecycle
+
+  function hidePalette() {
+    if (els.stepPalette) els.stepPalette.hidden = true;
+    if (els.btnAddStep) els.btnAddStep.setAttribute("aria-expanded", "false");
+  }
+
+  function togglePalette() {
+    if (!els.stepPalette) return;
+    var show = els.stepPalette.hidden;
+    if (show && editor.pipeline && editor.pipeline.steps.length >= MAX_STEPS) {
+      toast("A pipeline can have at most " + MAX_STEPS + " steps.", "error");
+      return;
+    }
+    els.stepPalette.hidden = !show;
+    if (els.btnAddStep) els.btnAddStep.setAttribute("aria-expanded", show ? "true" : "false");
+    if (show) {
+      var first = els.stepPalette.querySelector("button[data-step-type]:not([disabled])");
+      if (first && first.focus) {
+        try {
+          first.focus();
+        } catch (e) {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  function updateAddLimits() {
+    if (!editor.pipeline) return;
+    var stepsFull = editor.pipeline.steps.length >= MAX_STEPS;
+    var inputsFull = editor.pipeline.inputs.length >= MAX_INPUTS;
+    if (els.btnAddInput) els.btnAddInput.disabled = inputsFull;
+    if (els.btnAddStep) els.btnAddStep.disabled = stepsFull;
+    if (els.stepPalette) {
+      var btns = els.stepPalette.querySelectorAll("button[data-step-type]");
+      for (var i = 0; i < btns.length; i++) btns[i].disabled = stepsFull;
+    }
+  }
+
+  function updateEditorButtons() {
+    var has = Boolean(editor.pipeline);
+    var pending = editor.pending || {};
+    if (els.btnSavePipeline) {
+      els.btnSavePipeline.disabled = !has || Boolean(pending.save);
+      els.btnSavePipeline.textContent = pending.save ? "Saving…" : "Save pipeline";
+      if (pending.save) els.btnSavePipeline.setAttribute("aria-busy", "true");
+      else els.btnSavePipeline.removeAttribute("aria-busy");
+    }
+    if (els.btnDuplicatePipeline) {
+      els.btnDuplicatePipeline.disabled = !has || editor.draft || !editor.id || Boolean(pending.duplicate) || Boolean(pending.save) || Boolean(pending.delete);
+      els.btnDuplicatePipeline.textContent = pending.duplicate ? "Duplicating…" : "Duplicate";
+    }
+    if (els.btnDeletePipeline) {
+      els.btnDeletePipeline.disabled = !has || editor.draft || !editor.id || Boolean(pending.delete) || Boolean(pending.duplicate);
+      els.btnDeletePipeline.textContent = pending.delete ? "Deleting…" : "Delete";
+    }
+    if (els.btnRun) {
+      els.btnRun.disabled = !has || editor.draft || !editor.id || Boolean(pending.run);
+      els.btnRun.textContent = pending.run ? "Starting…" : "Run pipeline";
+    }
+  }
+
+  function showEditorLoading() {
+    if (els.editorTitle) els.editorTitle.textContent = "Loading pipeline…";
+    if (els.editorMeta) els.editorMeta.textContent = "Pipeline editor";
+    if (els.editorName) els.editorName.value = "";
+    if (els.editorDesc) els.editorDesc.value = "";
+    setPlaceholder(els.editorInputs, "Loading inputs…");
+    setPlaceholder(els.pipelineSteps, "Loading steps…");
+    setPlaceholder(els.runInputs, "Loading run panel…");
+    setPlaceholder(els.runStatus, "Nothing has run from here yet.");
+    if (els.btnSavePipeline) els.btnSavePipeline.disabled = true;
+    if (els.btnDuplicatePipeline) els.btnDuplicatePipeline.disabled = true;
+    if (els.btnDeletePipeline) els.btnDeletePipeline.disabled = true;
+    if (els.btnRun) els.btnRun.disabled = true;
+    if (els.btnAddInput) els.btnAddInput.disabled = true;
+    if (els.btnAddStep) els.btnAddStep.disabled = true;
+  }
+
+  function setEditorFromPipeline(p, opts) {
+    opts = opts || {};
+    editor.id = p.id || null;
+    editor.key = p.id || null;
+    editor.draft = false;
+    editor.pipeline = normalizePipeline(p);
+    editor.meta = { builtin: Boolean(p.builtin), updatedAt: p.updatedAt || null, createdAt: p.createdAt || null };
+    editor.dirty = false;
+    editor.uploadBusy = {};
+    if (!opts.keepRun) {
+      editor.lastRun = null;
+      editor.tracked = {};
+    }
+  }
+
+  function enterEditor(id) {
+    var isNew = id === "new";
+    var wantKey = isNew ? "__new__" : id;
+    if (editor.key === wantKey && editor.pipeline) {
+      renderEditorHeader();
+      updateEditorButtons();
+      consumeFocusRun(wantKey);
+      return;
+    }
+    var seq = ++editor.loadSeq;
+    editor.key = null;
+    editor.id = null;
+    editor.draft = isNew;
+    editor.pipeline = null;
+    editor.meta = { builtin: false, updatedAt: null, createdAt: null };
+    editor.dirty = false;
+    editor.prefill = {};
+    editor.uploads = {};
+    editor.uploadBusy = {};
+    editor.tracked = {};
+    editor.lastRun = null;
+    editor.pending = {};
+    if (pendingPrefill && pendingPrefill.pipelineId === id) editor.prefill = clone(pendingPrefill.values || {});
+    pendingPrefill = null;
+    hidePalette();
+    if (isNew) {
+      editor.key = "__new__";
+      editor.pipeline = draftPipeline();
+      renderEditor();
+      if (els.editorName) {
+        try {
+          els.editorName.focus();
+        } catch (e) {
+          /* ignore */
+        }
+      }
+      return;
+    }
+    showEditorLoading();
+    apiGet("/api/pipelines/" + encodeURIComponent(id)).then(
+      function (data) {
+        if (seq !== editor.loadSeq || !currentRoute || currentRoute.name !== "editor" || currentRoute.id !== id) return;
+        if (!data || !data.pipeline) {
+          toast("The server did not return that pipeline.", "error");
+          location.replace("#/pipelines");
+          return;
+        }
+        setEditorFromPipeline(data.pipeline, {});
+        pruneEditorValues();
+        renderChrome();
+        renderEditor();
+        consumeFocusRun(id);
+      },
+      function (err) {
+        if (seq !== editor.loadSeq) return;
+        toast(err.message, "error");
+        if (currentRoute && currentRoute.name === "editor" && currentRoute.id === id) location.replace("#/pipelines");
+      }
+    );
+  }
+
+  function consumeFocusRun(key) {
+    if (!focusRunFor || focusRunFor !== key) return;
+    focusRunFor = null;
+    var target = null;
+    var controls = els.runInputs ? els.runInputs.querySelectorAll("[data-run-key],[data-upload-key]") : [];
+    if (controls.length) target = controls[0];
+    else target = els.btnRun;
+    if (target && target.focus) {
+      try {
+        target.focus();
+        if (target.select) target.select();
+      } catch (e) {
+        /* ignore */
+      }
+    }
+  }
+
+  function renderEditorHeader() {
+    if (!editor.pipeline) return;
+    var p = editor.pipeline;
+    var title = String(p.name || "").trim() || (editor.draft ? "New pipeline" : "Untitled pipeline");
+    if (els.editorTitle) els.editorTitle.textContent = title;
+    if (els.editorMeta) {
+      var bits = [];
+      if (editor.draft) {
+        bits.push("Draft — not saved yet");
+      } else {
+        bits.push(editor.meta && editor.meta.builtin ? "Starter pipeline" : "Custom pipeline");
+        bits.push(p.steps.length + (p.steps.length === 1 ? " step" : " steps"));
+        bits.push(p.inputs.length + (p.inputs.length === 1 ? " input" : " inputs"));
+        bits.push("saved " + timeAgo(editor.meta && editor.meta.updatedAt));
+      }
+      if (editor.dirty) bits.push("unsaved changes");
+      els.editorMeta.textContent = bits.join(" · ");
+    }
+  }
+
+  function markDirty() {
+    if (!editor.pipeline) return;
+    editor.dirty = true;
+    renderEditorHeader();
+    updateEditorButtons();
+    renderRunStatus();
+  }
+
+  function renderEditor() {
+    if (!editor.pipeline) return;
+    var p = editor.pipeline;
+    if (els.editorName) els.editorName.value = p.name || "";
+    if (els.editorDesc) els.editorDesc.value = p.description || "";
+    renderEditorHeader();
+    renderInputs();
+    renderSteps();
+    renderRunInputs();
+    renderRunStatus();
+    updateEditorButtons();
+    updateAddLimits();
+  }
+
+  function pruneEditorValues() {
+    var p = editor.pipeline;
+    if (!p) return;
+    var textKeys = {};
+    var fileKeys = {};
+    (p.inputs || []).forEach(function (inp) {
+      if (inp.type === "text") textKeys[inp.key] = true;
+      else fileKeys[inp.key] = true;
+    });
+    Object.keys(editor.prefill).forEach(function (k) {
+      if (!textKeys[k]) delete editor.prefill[k];
+    });
+    Object.keys(editor.uploads).forEach(function (k) {
+      if (!fileKeys[k]) delete editor.uploads[k];
+    });
+  }
+
+  // ------------------------------------------------------------------ EDITOR: inputs list
+
+  function uiField(caption, control, opts) {
+    opts = opts || {};
+    var wrap = mk("label", { class: "ui-field" + (opts.wide ? " field-wide" : "") });
+    var cap = mk("span", { class: "field-caption", text: caption });
+    if (opts.optional) cap.appendChild(mk("span", { class: "optional", text: " optional" }));
+    wrap.appendChild(cap);
+    wrap.appendChild(control);
+    if (opts.hint) wrap.appendChild(mk("p", { class: "hint", text: opts.hint }));
+    return wrap;
+  }
+
+  function sanitizeKey(raw) {
+    var v = String(raw || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, "_");
+    if (!v) return "";
+    if (!/^[a-z]/.test(v)) {
+      var stripped = v.replace(/^[^a-z]+/, "");
+      v = (v.charAt(0) === "_" ? "f" : "f_") + stripped;
+    }
+    return v.slice(0, 25);
+  }
+
+  function uniqueInputKey() {
+    var keys = {};
+    (editor.pipeline.inputs || []).forEach(function (it) {
+      keys[it.key] = true;
+    });
+    for (var n = 1; n < 1000; n++) {
+      var key = "input" + n;
+      if (!keys[key]) return key;
+    }
+    return "input" + Date.now();
+  }
+
+  function renderInputs() {
+    if (!els.editorInputs || !editor.pipeline) return;
+    var inputs = editor.pipeline.inputs || [];
+    clear(els.editorInputs);
+    if (!inputs.length) {
+      els.editorInputs.appendChild(mk("p", { class: "placeholder", text: "No inputs yet. Add one for a topic, a question or a voice memo." }));
+      updateAddLimits();
+      return;
+    }
+    inputs.forEach(function (inp, i) {
+      var textType = inp.type === "text";
+      var row = mk("div", { class: "input-row", dataset: { inputIndex: i } });
+      var head = mk("div", { class: "input-row-head" }, [
+        mk("span", { class: "row-num", text: "Input " + (i + 1) }),
+        mk("div", { class: "input-row-actions" }, [
+          mk("button", { type: "button", class: "btn btn-small btn-remove", dataset: { action: "remove-input" }, text: "Remove", attrs: { "aria-label": "Remove input " + (i + 1) } })
+        ])
+      ]);
+      var keyField = uiField("Key", mk("input", { type: "text", class: "field-key", value: inp.key || "", maxlength: "25", spellcheck: "false", autocomplete: "off", autocapitalize: "off", dataset: { field: "key" }, placeholder: "topic" }));
+      var labelField = uiField("Label", mk("input", { type: "text", class: "field-label", value: inp.label || "", maxlength: "40", autocomplete: "off", dataset: { field: "label" }, placeholder: "Shown above the field" }));
+      var typeSel = mk("select", { class: "field-type", dataset: { field: "type" } });
+      INPUT_TYPES.forEach(function (t) {
+        typeSel.appendChild(mk("option", { value: t, text: t === "text" ? "Text" : t === "audio" ? "Audio" : "Image" }));
+      });
+      typeSel.value = inp.type;
+      var typeField = uiField("Type", typeSel);
+      var reqField = mk("label", { class: "ui-field ui-check" }, [
+        mk("input", { type: "checkbox", class: "field-required", checked: Boolean(inp.required), dataset: { field: "required" } }),
+        mk("span", { class: "field-caption", text: "Required" })
+      ]);
+      var phField = uiField(
+        "Placeholder",
+        mk("input", { type: "text", class: "field-placeholder", value: inp.placeholder || "", maxlength: "120", autocomplete: "off", dataset: { field: "placeholder" }, placeholder: "Hint shown inside the field", disabled: !textType })
+      );
+      var defField = uiField(
+        "Default value",
+        mk("textarea", { class: "field-default", rows: "2", maxlength: "4000", dataset: { field: "default" }, placeholder: "Optional — filled in before the first run", value: inp.default || "", disabled: !textType }),
+        { wide: true }
+      );
+      row.appendChild(head);
+      row.appendChild(mk("div", { class: "input-row-grid" }, [keyField, labelField, typeField, reqField, phField, defField]));
+      row.appendChild(mk("p", { class: "hint", text: "Read by steps as {{inputs." + (inp.key || "key") + "}} · keys use a–z, 0–9 and _ · placeholder and default apply to text inputs." }));
+      els.editorInputs.appendChild(row);
+    });
+    updateAddLimits();
+  }
+
+  function addInputRow() {
+    if (!editor.pipeline) return;
+    var inputs = editor.pipeline.inputs;
+    if (inputs.length >= MAX_INPUTS) {
+      toast("A pipeline can have at most " + MAX_INPUTS + " inputs.", "error");
+      return;
+    }
+    inputs.push({ key: uniqueInputKey(), label: "Input " + (inputs.length + 1), type: "text", required: true, placeholder: "", default: "" });
+    markDirty();
+    renderInputs();
+    renderRunInputs();
+    var field = els.editorInputs.querySelector('.input-row[data-input-index="' + (inputs.length - 1) + '"] .field-key');
+    if (field) {
+      try {
+        field.focus();
+        field.select();
+      } catch (e) {
+        /* ignore */
+      }
+    }
+  }
+
+  function clearInvalid(target) {
+    if (target && target.classList) {
+      target.classList.remove("is-invalid");
+      target.removeAttribute("aria-invalid");
+    }
+  }
+
+  function onInputRowInput(ev) {
+    var t = ev.target;
+    if (!editor.pipeline || !t) return;
+    clearInvalid(t);
+    var field = t.getAttribute("data-field");
+    if (!field) return;
+    var row = t.closest ? t.closest(".input-row") : null;
+    if (!row) return;
+    var idx = Number(row.getAttribute("data-input-index"));
+    var inp = editor.pipeline.inputs[idx];
+    if (!inp) return;
+    if (field === "key") {
+      var clean = sanitizeKey(t.value);
+      if (t.value !== clean) t.value = clean;
+      inp.key = clean;
+    } else if (field === "label") inp.label = t.value;
+    else if (field === "placeholder") inp.placeholder = t.value;
+    else if (field === "default") inp.default = t.value;
+    markDirty();
+  }
+
+  function onInputRowChange(ev) {
+    var t = ev.target;
+    if (!editor.pipeline || !t) return;
+    var field = t.getAttribute("data-field");
+    if (!field) return;
+    var row = t.closest ? t.closest(".input-row") : null;
+    if (!row) return;
+    var idx = Number(row.getAttribute("data-input-index"));
+    var inp = editor.pipeline.inputs[idx];
+    if (!inp) return;
+    if (field === "type") {
+      inp.type = INPUT_TYPES.indexOf(t.value) >= 0 ? t.value : "text";
+      if (inp.type !== "text") inp.default = "";
+      pruneEditorValues();
+      markDirty();
+      renderInputs();
+      renderRunInputs();
+      renderRunStatus();
+    } else if (field === "required") {
+      inp.required = Boolean(t.checked);
+      markDirty();
+      renderRunInputs();
+    } else if (field === "key") {
+      inp.key = sanitizeKey(t.value);
+      t.value = inp.key;
+      pruneEditorValues();
+      markDirty();
+      renderRunInputs();
+    } else if (field === "label" || field === "placeholder" || field === "default") {
+      onInputRowInput(ev);
+      renderRunInputs();
+    }
+  }
+
+  function onInputRowClick(ev) {
+    var btn = ev.target && ev.target.closest ? ev.target.closest('button[data-action="remove-input"]') : null;
+    if (!btn || !editor.pipeline) return;
+    var row = btn.closest(".input-row");
+    if (!row) return;
+    var idx = Number(row.getAttribute("data-input-index"));
+    if (!isFinite(idx) || idx < 0 || idx >= editor.pipeline.inputs.length) return;
+    editor.pipeline.inputs.splice(idx, 1);
+    pruneEditorValues();
+    markDirty();
+    renderInputs();
+    renderRunInputs();
+    renderRunStatus();
+  }
+
+  // ------------------------------------------------------------------ EDITOR: steps
+
+  function numInputValue(v) {
+    return v === "" || v === undefined || v === null ? "" : String(v);
+  }
+
+  function engineOptionsFor(step) {
+    var cap = TYPE_INFO[step.type] ? TYPE_INFO[step.type].cap : null;
+    var opts = [];
+    if (state.meta.demo) {
+      if (step.engine && step.engine !== "demo") opts.push({ value: "", label: "Auto" });
+      opts.push({ value: "demo", label: "Demo (simulated)" });
+      if (step.engine && step.engine !== "demo") opts.push({ value: step.engine, label: kindLabel(step.engine) + " (" + step.engine + ")" });
+      return opts;
+    }
+    opts.push({ value: "", label: "Auto — first enabled engine" });
+    Object.keys(KINDS).forEach(function (k) {
+      if (capsOfKind(k).indexOf(cap) >= 0) opts.push({ value: k, label: k === "demo" ? "Demo (simulated)" : kindLabel(k) + " (" + k + ")" });
+    });
+    if (step.engine && hasOwn(KINDS, step.engine) && capsOfKind(step.engine).indexOf(cap) >= 0) {
+      var exists = false;
+      opts.forEach(function (o) {
+        if (o.value === step.engine) exists = true;
+      });
+      if (!exists) opts.push({ value: step.engine, label: kindLabel(step.engine) + " (" + step.engine + ")" });
+    }
+    return opts;
+  }
+
+  function modelSuggestionsFor(step) {
+    var cap = TYPE_INFO[step.type] ? TYPE_INFO[step.type].cap : null;
+    var out = [];
+    if (!cap) return out;
+    var seen = {};
+    function add(id) {
+      if (!id) return;
+      var v = String(id);
+      if (v && !seen[v]) {
+        seen[v] = true;
+        out.push(v);
+      }
+    }
+    if (state.meta.demo) add(DEMO_MODEL[cap]);
+    state.engines.forEach(function (e) {
+      if (!e || e.enabled === false) return;
+      var caps = capsOfKind(e.kind);
+      if (step.engine) {
+        if (e.kind !== step.engine) return;
+      } else if (caps.indexOf(cap) < 0) return;
+      if (e.kind === "demo") {
+        add(DEMO_MODEL[cap]);
+        return;
+      }
+      if (e.config && e.config.defaultModel) add(e.config.defaultModel);
+      modelIdsOf(e.status).forEach(add);
+    });
+    return out;
+  }
+
+  function engineNoteFor(step) {
+    var info = TYPE_INFO[step.type];
+    if (!info || !info.cap || state.meta.demo) return "";
+    var cap = info.cap;
+    var online = state.engines.filter(function (e) {
+      return e && e.enabled !== false && e.status && e.status.online && capsOfKind(e.kind).indexOf(cap) >= 0 && (!step.engine || e.kind === step.engine);
+    });
+    if (online.length) return "";
+    if (step.engine) return "No online " + kindLabel(step.engine) + " engine is registered — this step will fail until one is added under Engines.";
+    return "No online engine can handle " + cap + " steps yet. Add one under Engines, or start jackfield with --demo.";
+  }
+
+  function buildStepFields(step, i, card) {
+    var grid = mk("div", { class: "step-grid" });
+    var type = step.type;
+    var info = TYPE_INFO[type] || TYPE_INFO.template;
+
+    if (info.cap) {
+      var opts = engineOptionsFor(step);
+      var selected = state.meta.demo ? (step.engine && step.engine !== "demo" ? step.engine : "demo") : step.engine || "";
+      var sel = mk("select", { class: "field-engine", dataset: { step: i, field: "engine" } });
+      opts.forEach(function (o) {
+        sel.appendChild(mk("option", { value: o.value, text: o.label }));
+      });
+      var exists = false;
+      for (var k = 0; k < sel.options.length; k++) {
+        if (sel.options[k].value === selected) exists = true;
+      }
+      if (!exists) sel.appendChild(mk("option", { value: selected, text: selected ? kindLabel(selected) : "Auto" }));
+      sel.value = selected;
+      grid.appendChild(uiField("Engine", sel, { hint: state.meta.demo ? "Demo is simulated; no model is needed." : "Auto picks the first enabled engine with the right capability." }));
+
+      var suggestions = modelSuggestionsFor(step);
+      var listId = "model-list-" + i;
+      var modelInput = mk("input", {
+        type: "text",
+        class: "field-model",
+        value: step.model || "",
+        maxlength: "80",
+        autocomplete: "off",
+        spellcheck: "false",
+        placeholder: suggestions.length ? "Auto — " + suggestions[0] : "Auto — engine default",
+        list: listId,
+        dataset: { step: i, field: "model" }
+      });
+      var dl = mk("datalist", { id: listId });
+      suggestions.forEach(function (m) {
+        dl.appendChild(mk("option", { value: m }));
+      });
+      grid.appendChild(uiField("Model", modelInput, { hint: "Leave empty for the engine default, or type a model id." }));
+      card.appendChild(dl);
+    }
+
+    if (type === "llm") {
+      grid.appendChild(
+        uiField("System prompt", mk("textarea", { class: "field-system", rows: "2", maxlength: "8000", placeholder: "Optional. Sets the tone or rules for the model.", dataset: { step: i, field: "system" }, value: step.system || "" }), { wide: true })
+      );
+      grid.appendChild(
+        uiField("Prompt", mk("textarea", { class: "field-prompt", rows: "2", maxlength: "8000", placeholder: "{{inputs.question}} or {{prev}}", dataset: { step: i, field: "prompt" }, value: step.prompt || "" }), {
+          wide: true,
+          hint: "Templates: {{inputs.key}}, {{prev}}, {{steps.id}}."
+        })
+      );
+      grid.appendChild(
+        uiField("Temperature", mk("input", { type: "number", class: "field-temperature", min: "0", max: "2", step: "0.1", value: numInputValue(step.temperature), dataset: { step: i, field: "temperature", num: "float" } }))
+      );
+      grid.appendChild(
+        uiField("Max tokens", mk("input", { type: "number", class: "field-max-tokens", min: "16", max: "32768", step: "1", value: numInputValue(step.maxTokens), dataset: { step: i, field: "maxTokens", num: "int" } }))
+      );
+    } else if (type === "stt") {
+      grid.appendChild(
+        uiField("Audio template", mk("input", { type: "text", class: "field-audio mono", value: step.audio || "", maxlength: "400", spellcheck: "false", autocomplete: "off", placeholder: "{{inputs.memo}} or {{prev}}", dataset: { step: i, field: "audio" } }), {
+          hint: "An uploaded {{inputs.key}} or the previous step's artifact."
+        })
+      );
+      grid.appendChild(
+        uiField("Language", mk("input", { type: "text", class: "field-language", value: step.language || "", maxlength: "16", autocomplete: "off", placeholder: "auto", dataset: { step: i, field: "language" } }), { hint: "Optional code such as en or de." })
+      );
+    } else if (type === "tts") {
+      grid.appendChild(
+        uiField("Text template", mk("textarea", { class: "field-text", rows: "2", maxlength: "8000", placeholder: "{{prev}}", dataset: { step: i, field: "text" }, value: step.text || "" }), {
+          wide: true,
+          hint: "The words to read aloud: {{prev}}, {{steps.id}} or {{inputs.key}}."
+        })
+      );
+      grid.appendChild(
+        uiField("Voice", mk("input", { type: "text", class: "field-voice", value: step.voice || "", maxlength: "80", autocomplete: "off", placeholder: "Engine default (often alloy)", dataset: { step: i, field: "voice" } }))
+      );
+    } else if (type === "image") {
+      grid.appendChild(
+        uiField("Prompt", mk("textarea", { class: "field-prompt", rows: "2", maxlength: "8000", placeholder: "{{inputs.idea}} or {{prev}}", dataset: { step: i, field: "prompt" }, value: step.prompt || "" }), { wide: true })
+      );
+      grid.appendChild(
+        uiField("Negative prompt", mk("textarea", { class: "field-negative", rows: "2", maxlength: "4000", placeholder: "What to leave out (optional)", dataset: { step: i, field: "negative" }, value: step.negative || "" }), { wide: true })
+      );
+      grid.appendChild(
+        uiField("Width", mk("input", { type: "number", class: "field-width", min: "64", max: "4096", step: "1", value: numInputValue(step.width), dataset: { step: i, field: "width", num: "int" } }))
+      );
+      grid.appendChild(
+        uiField("Height", mk("input", { type: "number", class: "field-height", min: "64", max: "4096", step: "1", value: numInputValue(step.height), dataset: { step: i, field: "height", num: "int" } }))
+      );
+      grid.appendChild(
+        uiField("Steps", mk("input", { type: "number", class: "field-steps", min: "1", max: "150", step: "1", value: numInputValue(step.steps), dataset: { step: i, field: "steps", num: "int" } }))
+      );
+      grid.appendChild(
+        uiField("Seed", mk("input", { type: "number", class: "field-seed", min: "-1", max: "2147483647", step: "1", value: numInputValue(step.seed), dataset: { step: i, field: "seed", num: "int" } }), { hint: "-1 picks a fresh seed each run." })
+      );
+      var showWorkflow = step.engine === "comfyui" || Boolean(step.workflowJson && String(step.workflowJson).trim());
+      if (showWorkflow) {
+        var details = mk("details", { class: "step-workflow field-wide" });
+        if (step.workflowJson && String(step.workflowJson).trim()) details.setAttribute("open", "");
+        details.appendChild(mk("summary", { text: "ComfyUI workflow JSON (optional)" }));
+        details.appendChild(
+          mk("textarea", {
+            class: "field-workflow-json mono",
+            rows: "5",
+            maxlength: "60000",
+            spellcheck: "false",
+            autocomplete: "off",
+            placeholder: "Paste an API-format ComfyUI workflow. Tokens: {{PROMPT}}, {{NEGATIVE}}, {{WIDTH}}, {{HEIGHT}}, {{SEED}}, {{STEPS}}.",
+            dataset: { step: i, field: "workflowJson" },
+            value: step.workflowJson || ""
+          })
+        );
+        details.appendChild(mk("p", { class: "hint", text: "Used when this step runs on ComfyUI. Leave empty to use the workflow saved in the engine's settings." }));
+        grid.appendChild(details);
+      }
+    } else if (type === "template") {
+      grid.appendChild(
+        uiField("Template", mk("textarea", { class: "field-template mono", rows: "4", maxlength: "8000", spellcheck: "false", placeholder: "Summary:\n{{prev}}", dataset: { step: i, field: "template" }, value: step.template || "" }), {
+          wide: true,
+          hint: "Plain text plus {{inputs.key}}, {{prev}} or {{steps.id}}. No engine is called."
+        })
+      );
+    } else if (type === "output") {
+      grid.appendChild(
+        uiField("Value template", mk("textarea", { class: "field-value mono", rows: "2", maxlength: "8000", spellcheck: "false", placeholder: "{{prev}}", dataset: { step: i, field: "value" }, value: step.value || "{{prev}}" }), {
+          wide: true,
+          hint: "What the run returns: {{prev}}, {{inputs.key}}, {{steps.id}}, or a step's audio or image."
+        })
+      );
+    }
+    return grid;
+  }
+
+  function buildStepCard(step, i, total) {
+    var info = TYPE_INFO[step.type] || TYPE_INFO.template;
+    var card = mk("section", { class: "step-card type-" + step.type, dataset: { stepIndex: i, type: step.type }, attrs: { "data-type": step.type, "aria-label": "Step " + (i + 1) + ": " + (step.title || info.full) } });
+    var head = mk("div", { class: "step-card-head" }, [
+      mk("span", { class: "step-num", text: "Step " + (i + 1) }),
+      mk("input", { type: "text", class: "step-title", value: step.title || "", maxlength: "60", autocomplete: "off", placeholder: DEFAULT_STEP_TITLE[step.type] || "Step title", dataset: { step: i, field: "title" }, attrs: { "aria-label": "Step " + (i + 1) + " title" } }),
+      typeBadge(step.type),
+      mk("span", { class: "step-id mono", text: step.id, attrs: { title: "Step id — reference its result as {{steps." + step.id + "}}" } }),
+      mk("div", { class: "step-actions" }, [
+        mk("button", { type: "button", class: "btn btn-small btn-icon step-up", text: "↑", dataset: { action: "up", step: i }, disabled: i === 0, attrs: { "aria-label": "Move step " + (i + 1) + " up", title: "Move up" } }),
+        mk("button", { type: "button", class: "btn btn-small btn-icon step-down", text: "↓", dataset: { action: "down", step: i }, disabled: i === total - 1, attrs: { "aria-label": "Move step " + (i + 1) + " down", title: "Move down" } }),
+        mk("button", { type: "button", class: "btn btn-small btn-icon btn-remove step-remove", text: "✕", dataset: { action: "remove", step: i }, attrs: { "aria-label": "Remove step " + (i + 1), title: "Remove step" } })
+      ])
+    ]);
+    card.appendChild(head);
+    card.appendChild(buildStepFields(step, i, card));
+    var note = engineNoteFor(step);
+    if (note) card.appendChild(mk("p", { class: "step-note hint", text: note }));
+    return card;
+  }
+
+  function renderSteps() {
+    if (!els.pipelineSteps || !editor.pipeline) return;
+    var steps = editor.pipeline.steps;
+    clear(els.pipelineSteps);
+    if (!steps.length) {
+      els.pipelineSteps.appendChild(mk("p", { class: "placeholder", text: "No steps yet. Use the palette above or press “Add step” to start the chain." }));
+      updateAddLimits();
+      return;
+    }
+    steps.forEach(function (step, i) {
+      if (i > 0) {
+        var prev = steps[i - 1];
+        var prevInfo = TYPE_INFO[prev.type] || TYPE_INFO.template;
+        els.pipelineSteps.appendChild(cableEl(prevInfo.colour));
+      }
+      els.pipelineSteps.appendChild(buildStepCard(step, i, steps.length));
+    });
+    updateAddLimits();
+  }
+
+  function focusStepControl(idx, field) {
+    if (!els.pipelineSteps) return;
+    var selector = '.step-card[data-step-index="' + idx + '"] ';
+    selector += field === "title" || !field ? ".step-title" : '[data-field="' + field + '"]';
+    var node = els.pipelineSteps.querySelector(selector);
+    if (node && node.focus) {
+      try {
+        node.focus();
+        if (node.select && field === "title") node.select();
+      } catch (e) {
+        /* ignore */
+      }
+    }
+  }
+
+  function focusStepAction(idx, action) {
+    if (!els.pipelineSteps) return;
+    var card = els.pipelineSteps.querySelector('.step-card[data-step-index="' + idx + '"]');
+    if (!card) return;
+    var btn = card.querySelector('button[data-action="' + action + '"]');
+    if (!btn || btn.disabled) btn = card.querySelector("button[data-action]:not([disabled])") || card.querySelector(".step-title");
+    if (btn && btn.focus) {
+      try {
+        btn.focus();
+      } catch (e) {
+        /* ignore */
+      }
+    }
+  }
+
+  function addStep(type) {
+    if (!editor.pipeline) return;
+    var steps = editor.pipeline.steps;
+    if (STEP_TYPES.indexOf(type) < 0) return;
+    if (steps.length >= MAX_STEPS) {
+      toast("A pipeline can have at most " + MAX_STEPS + " steps.", "error");
+      return;
+    }
+    var existing = {};
+    steps.forEach(function (s) {
+      existing[s.id] = true;
+    });
+    var id = type;
+    var n = 2;
+    while (existing[id]) {
+      id = type + n;
+      n += 1;
+    }
+    var step = newStep(type);
+    step.id = id;
+    steps.push(step);
+    var idx = steps.length - 1;
+    markDirty();
+    renderSteps();
+    renderRunStatus();
+    focusStepControl(idx, "title");
+    var card = els.pipelineSteps.querySelector('.step-card[data-step-index="' + idx + '"]');
+    if (card && card.scrollIntoView) {
+      try {
+        card.scrollIntoView({ block: "nearest" });
+      } catch (e) {
+        /* ignore */
+      }
+    }
+  }
+
+  function onPaletteClick(ev) {
+    var btn = ev.target && ev.target.closest ? ev.target.closest("button[data-step-type]") : null;
+    if (!btn || btn.disabled) return;
+    var type = btn.getAttribute("data-step-type");
+    hidePalette();
+    addStep(type);
+  }
+
+  function onStepInput(ev) {
+    var t = ev.target;
+    if (!editor.pipeline || !t) return;
+    clearInvalid(t);
+    var field = t.getAttribute("data-field");
+    if (!field) return;
+    var card = t.closest ? t.closest(".step-card") : null;
+    if (!card) return;
+    var idx = Number(card.getAttribute("data-step-index"));
+    var step = editor.pipeline.steps[idx];
+    if (!step) return;
+    if (t.hasAttribute("data-num")) {
+      var raw = String(t.value).trim();
+      if (raw === "") step[field] = "";
+      else {
+        var n = Number(raw);
+        step[field] = isFinite(n) ? n : "";
+      }
+    } else {
+      step[field] = t.value;
+    }
+    markDirty();
+  }
+
+  function onStepChange(ev) {
+    var t = ev.target;
+    if (!editor.pipeline || !t) return;
+    var field = t.getAttribute("data-field");
+    if (!field) return;
+    var card = t.closest ? t.closest(".step-card") : null;
+    if (!card) return;
+    var idx = Number(card.getAttribute("data-step-index"));
+    var step = editor.pipeline.steps[idx];
+    if (!step) return;
+    if (field === "engine") {
+      var v = t.value;
+      if (state.meta.demo) step.engine = v === "demo" ? "" : v;
+      else step.engine = v;
+      markDirty();
+      renderSteps();
+      renderRunStatus();
+    } else {
+      onStepInput(ev);
+    }
+  }
+
+  function onStepClick(ev) {
+    var btn = ev.target && ev.target.closest ? ev.target.closest("button[data-action]") : null;
+    if (!btn || !editor.pipeline) return;
+    var card = btn.closest(".step-card");
+    if (!card) return;
+    var idx = Number(card.getAttribute("data-step-index"));
+    var steps = editor.pipeline.steps;
+    if (!isFinite(idx) || idx < 0 || idx >= steps.length) return;
+    var action = btn.getAttribute("data-action");
+    if (action === "up" && idx > 0) {
+      var a = steps[idx - 1];
+      steps[idx - 1] = steps[idx];
+      steps[idx] = a;
+      markDirty();
+      renderSteps();
+      renderRunStatus();
+      focusStepAction(idx - 1, "up");
+    } else if (action === "down" && idx < steps.length - 1) {
+      var b = steps[idx + 1];
+      steps[idx + 1] = steps[idx];
+      steps[idx] = b;
+      markDirty();
+      renderSteps();
+      renderRunStatus();
+      focusStepAction(idx + 1, "down");
+    } else if (action === "remove") {
+      steps.splice(idx, 1);
+      markDirty();
+      renderSteps();
+      renderRunStatus();
+      var next = Math.min(idx, steps.length - 1);
+      if (next >= 0) focusStepAction(next, "up");
+    }
+  }
+
+  // ------------------------------------------------------------------ EDITOR: run panel
+
+  function guessMime(name) {
+    var s = String(name || "").toLowerCase();
+    var dot = s.lastIndexOf(".");
+    if (dot < 0) return "";
+    var ext = s.slice(dot + 1);
+    return hasOwn(MIME_BY_EXT, ext) ? MIME_BY_EXT[ext] : "";
+  }
+
+  function isAllowedMime(type, kind) {
+    var t = String(type || "").toLowerCase().split(";")[0].trim();
+    if (!t) return true;
+    if (kind === "audio") return /^audio\//.test(t);
+    return IMAGE_MIMES.indexOf(t) >= 0;
+  }
+
+  function findRunControl(key) {
+    if (!els.runInputs) return null;
+    var nodes = els.runInputs.querySelectorAll("[data-run-key],[data-upload-key]");
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].getAttribute("data-run-key") === key || nodes[i].getAttribute("data-upload-key") === key) return nodes[i];
+    }
+    return null;
+  }
+
+  function renderRunInputs() {
+    if (!els.runInputs) return;
+    var p = editor.pipeline;
+    if (!p) {
+      setPlaceholder(els.runInputs, "Loading run panel…");
+      return;
+    }
+    if (editor.draft || !editor.id) {
+      setPlaceholder(els.runInputs, "Save the pipeline first. Its inputs appear here when it is ready to run.");
+      return;
+    }
+    var inputs = p.inputs || [];
+    clear(els.runInputs);
+    if (!inputs.length) {
+      els.runInputs.appendChild(mk("p", { class: "placeholder", text: "This pipeline has no inputs. Press “Run pipeline” to start it." }));
+      return;
+    }
+    inputs.forEach(function (inp, i) {
+      var fid = "run-input-" + i;
+      var field = mk("div", { class: "run-field ui-field", dataset: { runField: inp.key } });
+      var fileId = "run-upload-" + i;
+      var label = mk("label", { class: "field-caption", attrs: { for: inp.type === "text" ? fid : fileId } });
+      label.appendChild(document.createTextNode((inp.label || inp.key) + " "));
+      if (inp.required) label.appendChild(mk("span", { class: "req", text: "*", attrs: { title: "Required", "aria-hidden": "true" } }));
+      else label.appendChild(mk("span", { class: "optional", text: "optional" }));
+      field.appendChild(label);
+      if (inp.type === "text") {
+        var value = hasOwn(editor.prefill, inp.key) ? editor.prefill[inp.key] : inp.default || "";
+        var long =
+          String(inp.default || "").indexOf("\n") >= 0 ||
+          String(value).indexOf("\n") >= 0 ||
+          String(inp.default || "").length > 90 ||
+          String(inp.placeholder || "").length > 90;
+        var control;
+        if (long) {
+          control = mk("textarea", { id: fid, class: "run-input", rows: "3", maxlength: "20000", placeholder: inp.placeholder || "", value: value, dataset: { runKey: inp.key } });
+        } else {
+          control = mk("input", { id: fid, type: "text", class: "run-input", maxlength: "20000", autocomplete: "off", placeholder: inp.placeholder || "", value: value, dataset: { runKey: inp.key } });
+        }
+        if (inp.required) control.setAttribute("aria-required", "true");
+        field.appendChild(control);
+      } else {
+        var up = editor.uploads[inp.key];
+        var busy = Boolean(editor.uploadBusy[inp.key]);
+        var file = mk("input", {
+          id: fileId,
+          type: "file",
+          class: "upload-input",
+          accept: inp.type === "audio" ? "audio/*" : IMAGE_MIMES.join(","),
+          dataset: { uploadKey: inp.key },
+          disabled: busy
+        });
+        if (inp.required) file.setAttribute("aria-required", "true");
+        var box = mk("div", { class: "upload-box" });
+        box.appendChild(file);
+        box.appendChild(mk("p", { class: "upload-status", text: up ? up.name + " · " + fmtKB(up.bytes) + " uploaded" : busy ? "Uploading…" : "No file yet.", dataset: { uploadStatus: inp.key } }));
+        if (up) {
+          var artUrl = "/api/artifacts/" + encodeURIComponent(up.id);
+          if (inp.type === "audio") {
+            box.appendChild(mk("audio", { class: "audio-preview", attrs: { controls: true, preload: "metadata", src: artUrl } }));
+          } else {
+            box.appendChild(mk("img", { class: "image-preview", attrs: { src: artUrl, alt: "Uploaded image " + up.name } }));
+          }
+          box.appendChild(mk("p", { class: "hint", text: "Pick another file to replace it." }));
+        }
+        box.appendChild(mk("p", { class: "hint", text: (inp.type === "audio" ? "Audio file" : "Image: PNG, JPEG, WebP, GIF or SVG") + " · up to 20 MB." }));
+        field.appendChild(box);
+      }
+      els.runInputs.appendChild(field);
+    });
+    if (editor.dirty) els.runInputs.appendChild(mk("p", { class: "hint run-dirty-note", text: "Unsaved changes — save the pipeline before running." }));
+  }
+
+  function updateUploadStatus(key, text) {
+    if (!els.runInputs) return;
+    var nodes = els.runInputs.querySelectorAll("[data-upload-status]");
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].getAttribute("data-upload-status") === key) nodes[i].textContent = text;
+    }
+  }
+
+  function onRunInputsInput(ev) {
+    var t = ev.target;
+    if (!t) return;
+    clearInvalid(t);
+    var key = t.getAttribute("data-run-key");
+    if (key === null) return;
+    editor.prefill[key] = t.value;
+  }
+
+  function onRunInputsChange(ev) {
+    var t = ev.target;
+    if (!t || t.type !== "file" || !t.hasAttribute("data-upload-key")) return;
+    handleFilePicked(t);
+  }
+
+  function handleFilePicked(input) {
+    if (!editor.pipeline) return;
+    var key = input.getAttribute("data-upload-key");
+    var file = input.files && input.files[0];
+    if (!file) return;
+    if (editor.uploadBusy[key]) {
+      toast("An upload is still in progress for this input.", "error");
+      return;
+    }
+    var inp = null;
+    (editor.pipeline.inputs || []).forEach(function (it) {
+      if (it.key === key) inp = it;
+    });
+    if (!inp) return;
+    if (file.size > MAX_UPLOAD_BYTES) {
+      toast("That file is larger than the 20 MB upload limit.", "error");
+      input.value = "";
+      return;
+    }
+    if (file.size === 0) {
+      toast("That file is empty.", "error");
+      input.value = "";
+      return;
+    }
+    var type = String(file.type || "").toLowerCase();
+    if (!type || type === "application/octet-stream") {
+      var guessed = guessMime(file.name);
+      if (guessed) type = guessed;
+    }
+    if (type && !isAllowedMime(type, inp.type)) {
+      toast("Unsupported file type (" + type + "). Use " + (inp.type === "audio" ? "an audio file" : "a PNG, JPEG, WebP, GIF or SVG image") + ".", "error");
+      input.value = "";
+      return;
+    }
+    var editorKey = editor.key;
+    editor.uploadBusy[key] = true;
+    input.disabled = true;
+    updateUploadStatus(key, "Uploading " + (file.name || "file") + "…");
+    request("POST", "/api/uploads?name=" + encodeURIComponent(file.name || "upload"), undefined, { rawBody: file, contentType: type || "application/octet-stream" }).then(
+      function (data) {
+        editor.uploadBusy[key] = false;
+        if (editor.key !== editorKey) {
+          toast("Uploaded " + (file.name || "file") + ".", "ok");
+          return;
+        }
+        var art = data && data.artifact ? data.artifact : null;
+        if (!art || !art.id) {
+          toast("The upload did not return an artifact.", "error");
+          renderRunInputs();
+          return;
+        }
+        editor.uploads[key] = { id: art.id, name: art.name || file.name || "upload", bytes: typeof art.bytes === "number" ? art.bytes : file.size, mime: art.mime || type };
+        toast("Uploaded " + editor.uploads[key].name + ".", "ok");
+        renderRunInputs();
+      },
+      function (err) {
+        editor.uploadBusy[key] = false;
+        toast(err.message, "error");
+        if (editor.key === editorKey) renderRunInputs();
+      }
+    );
+  }
+
+  function hasBusyUpload() {
+    var keys = Object.keys(editor.uploadBusy || {});
+    for (var i = 0; i < keys.length; i++) if (editor.uploadBusy[keys[i]]) return true;
+    return false;
+  }
+
+  function renderRunStatus(errorMessage) {
+    if (!els.runStatus) return;
+    clear(els.runStatus);
+    var run = editor.lastRun;
+    var hasRun = Boolean(run && run.id);
+    if (hasRun) {
+      var steps = Array.isArray(run.steps) ? run.steps : [];
+      var finished = 0;
+      steps.forEach(function (s) {
+        if (s && (s.status === "done" || s.status === "failed" || s.status === "cancelled" || s.status === "skipped")) finished += 1;
+      });
+      var status = hasOwn(RUN_STATUS, run.status) ? run.status : "queued";
+      var summary = mk("div", { class: "run-summary run-summary-compact status-" + status });
+      summary.appendChild(mk("div", { class: "run-summary-head" }, [statusBadge(run.status, "run"), mk("span", { class: "run-summary-title", text: "Run " + run.id })]));
+      var bits = [finished + " of " + steps.length + (steps.length === 1 ? " step" : " steps") + " finished"];
+      if (typeof run.durationMs === "number" && isFinite(run.durationMs)) bits.push(fmtDuration(run.durationMs));
+      summary.appendChild(mk("p", { class: "run-summary-meta hint", text: bits.join(" · ") }));
+      summary.appendChild(mk("div", { class: "run-actions" }, [mk("a", { class: "btn btn-small", href: "#/runs/" + encodeURIComponent(run.id), text: "Open run" })]));
+      els.runStatus.appendChild(summary);
+    }
+    var dirtyNote = editor.dirty && editor.pipeline && !editor.draft;
+    if (!hasRun && !dirtyNote) els.runStatus.appendChild(mk("p", { class: "placeholder", text: "Nothing has run from here yet." }));
+    if (dirtyNote) els.runStatus.appendChild(mk("p", { class: "hint run-dirty-note", text: "Unsaved changes — save the pipeline before running." }));
+    if (errorMessage) els.runStatus.appendChild(mk("p", { class: "form-error", text: String(errorMessage), attrs: { role: "alert" } }));
+  }
+
+  function onRunSubmit(ev) {
+    ev.preventDefault();
+    if (!editor.pipeline || !state.loaded) return;
+    if (editor.draft || !editor.id) {
+      toast("Save the pipeline first — its inputs appear here when it is ready to run.", "error");
+      return;
+    }
+    if (editor.pending.run) return;
+    if (editor.dirty) {
+      var dirtyMsg = "You have unsaved changes. Save the pipeline before running.";
+      toast(dirtyMsg, "error");
+      renderRunStatus(dirtyMsg);
+      return;
+    }
+    if (hasBusyUpload()) {
+      toast("Wait for the upload to finish before running.", "error");
+      return;
+    }
+    var inputs = {};
+    var problem = null;
+    var list = editor.pipeline.inputs || [];
+    for (var i = 0; i < list.length && !problem; i++) {
+      var inp = list[i];
+      var label = inp.label || inp.key;
+      if (inp.type === "text") {
+        var node = findRunControl(inp.key);
+        var value = node ? node.value : hasOwn(editor.prefill, inp.key) ? editor.prefill[inp.key] : inp.default || "";
+        if (inp.required && !String(value).trim()) {
+          problem = { message: '"' + label + '" is required.', node: node };
+          break;
+        }
+        inputs[inp.key] = value;
+      } else {
+        var up = editor.uploads[inp.key];
+        if (inp.required && !up) {
+          problem = { message: '"' + label + '" is required: upload a' + (inp.type === "audio" ? "n audio file" : "n image") + " first.", node: findRunControl(inp.key) };
+          break;
+        }
+        inputs[inp.key] = up ? up.id : "";
+      }
+    }
+    if (problem) {
+      toast(problem.message, "error");
+      renderRunStatus(problem.message);
+      if (problem.node && problem.node.focus) {
+        try {
+          problem.node.focus();
+        } catch (e) {
+          /* ignore */
+        }
+      }
+      return;
+    }
+    editor.pending.run = true;
+    updateEditorButtons();
+    var key = editor.key;
+    apiSend("POST", "/api/runs", { pipelineId: editor.id, inputs: inputs }).then(
+      function (data) {
+        editor.pending.run = false;
+        if (editor.key === key) updateEditorButtons();
+        var run = data && data.run ? data.run : null;
+        if (run && run.id) {
+          editor.tracked[run.id] = true;
+          if (editor.key === key) editor.lastRun = run;
+          runCache[run.id] = run;
+          runCacheOrder.push(run.id);
+          upsertRunSummary(summarizeRun(run));
+          if (editor.key === key) renderRunStatus();
+          toast("Run started.", "ok");
+          location.hash = "#/runs/" + encodeURIComponent(run.id);
+        } else {
+          toast("The server did not return a run.", "error");
+        }
+      },
+      function (err) {
+        editor.pending.run = false;
+        if (editor.key === key) {
+          updateEditorButtons();
+          renderRunStatus(err.message);
+        }
+        toast(err.message, "error");
+      }
+    );
+  }
+
+  // ------------------------------------------------------------------ EDITOR: save, duplicate, delete
+
+  function failProblem(message, problem) {
+    return { ok: false, message: message, problem: problem || null };
+  }
+
+  function stepText(s, field, def, max, label, where, j, out) {
+    var v = s[field] === undefined || s[field] === null ? def : String(s[field]);
+    if (v.length > max) return failProblem(where + ": " + label + " must be at most " + max + " characters.", { kind: "step", index: j, field: field });
+    out[field] = v;
+    return null;
+  }
+
+  function stepNumber(s, field, def, min, max, integer, label, where, j, out) {
+    var raw = s[field];
+    var n = raw === "" || raw === undefined || raw === null ? def : Number(raw);
+    if (!isFinite(n)) return failProblem(where + ": " + label + " must be a number.", { kind: "step", index: j, field: field });
+    if (integer && !Number.isInteger(n)) return failProblem(where + ": " + label + " must be a whole number.", { kind: "step", index: j, field: field });
+    if (n < min || n > max) return failProblem(where + ": " + label + " must be between " + min + " and " + max + ".", { kind: "step", index: j, field: field });
+    out[field] = n;
+    return null;
+  }
+
+  function collectPipeline() {
+    var p = editor.pipeline;
+    if (!p) return failProblem("There is no pipeline to save.", null);
+    var name = String(p.name || "").replace(/\s+/g, " ").trim();
+    if (!name) return failProblem("Give the pipeline a name before saving.", { kind: "name" });
+    if (name.length > 80) return failProblem("The pipeline name must be at most 80 characters.", { kind: "name" });
+    var description = String(p.description || "").trim();
+    if (description.length > 300) return failProblem("The description must be at most 300 characters.", { kind: "desc" });
+
+    var inputs = p.inputs || [];
+    if (inputs.length > MAX_INPUTS) return failProblem("A pipeline can have at most " + MAX_INPUTS + " inputs.", { kind: "add-input" });
+    var seenKeys = {};
+    var outInputs = [];
+    for (var i = 0; i < inputs.length; i++) {
+      var it = inputs[i] || {};
+      var key = String(it.key || "");
+      if (!/^[a-z][a-z0-9_]{0,24}$/.test(key)) return failProblem("Input " + (i + 1) + ": key must start with a letter and use only a–z, 0–9 and _ (max 25 characters).", { kind: "input", index: i, field: "key" });
+      if (seenKeys[key]) return failProblem('Input key "' + key + '" is used twice.', { kind: "input", index: i, field: "key" });
+      seenKeys[key] = true;
+      var type = INPUT_TYPES.indexOf(it.type) >= 0 ? it.type : "text";
+      var label = String(it.label || "").trim();
+      if (label.length > 40) return failProblem("Input " + (i + 1) + ": label must be at most 40 characters.", { kind: "input", index: i, field: "label" });
+      if (!label) label = key;
+      var placeholder = String(it.placeholder || "");
+      if (placeholder.length > 120) return failProblem("Input " + (i + 1) + ": placeholder must be at most 120 characters.", { kind: "input", index: i, field: "placeholder" });
+      var def = type === "text" ? String(it.default || "") : "";
+      if (def.length > 4000) return failProblem('Input "' + key + '": default value must be at most 4000 characters.', { kind: "input", index: i, field: "default" });
+      outInputs.push({ key: key, label: label, type: type, required: Boolean(it.required), placeholder: placeholder, default: def });
+    }
+
+    var steps = p.steps || [];
+    if (steps.length < 1) return failProblem("Add at least one step before saving.", { kind: "steps" });
+    if (steps.length > MAX_STEPS) return failProblem("A pipeline can have at most " + MAX_STEPS + " steps.", { kind: "steps" });
+    var seenIds = {};
+    var outSteps = [];
+    for (var j = 0; j < steps.length; j++) {
+      var s = steps[j] || {};
+      var where = "Step " + (j + 1);
+      var sid = String(s.id || "");
+      if (!/^[a-z][a-z0-9_]{0,24}$/.test(sid)) return failProblem(where + ": id must start with a letter and use only a–z, 0–9 and _.", { kind: "step", index: j, field: "" });
+      if (seenIds[sid]) return failProblem(where + ': id "' + sid + '" is used twice.', { kind: "step", index: j, field: "" });
+      seenIds[sid] = true;
+      if (STEP_TYPES.indexOf(s.type) < 0) return failProblem(where + ": choose a valid step type.", { kind: "step", index: j, field: "" });
+      var title = String(s.title || "").trim();
+      if (title.length > 60) return failProblem(where + ": title must be at most 60 characters.", { kind: "step", index: j, field: "title" });
+      if (!title) title = DEFAULT_STEP_TITLE[s.type] || "Step";
+      var info = TYPE_INFO[s.type];
+      var engine = info.cap ? String(s.engine || "") : "";
+      if (engine && !hasOwn(KINDS, engine)) engine = "";
+      if (engine && engine !== "demo" && info.cap && capsOfKind(engine).indexOf(info.cap) < 0) engine = "";
+      var model = info.cap ? String(s.model || "").trim() : "";
+      if (model.length > 80) return failProblem(where + ": model must be at most 80 characters.", { kind: "step", index: j, field: "model" });
+      var out = { id: sid, type: s.type, title: title, engine: engine, model: model };
+      var problem = null;
+      if (s.type === "llm") {
+        problem =
+          stepText(s, "system", "", 8000, "System prompt", where, j, out) ||
+          stepText(s, "prompt", "{{prev}}", 8000, "Prompt", where, j, out) ||
+          stepNumber(s, "temperature", 0.7, 0, 2, false, "Temperature", where, j, out) ||
+          stepNumber(s, "maxTokens", 1024, 16, 32768, true, "Max tokens", where, j, out);
+      } else if (s.type === "stt") {
+        problem = stepText(s, "audio", "{{prev}}", 400, "Audio template", where, j, out) || stepText(s, "language", "", 16, "Language", where, j, out);
+      } else if (s.type === "tts") {
+        problem = stepText(s, "text", "{{prev}}", 8000, "Text template", where, j, out) || stepText(s, "voice", "", 80, "Voice", where, j, out);
+      } else if (s.type === "image") {
+        problem =
+          stepText(s, "prompt", "{{prev}}", 8000, "Prompt", where, j, out) ||
+          stepText(s, "negative", "", 4000, "Negative prompt", where, j, out) ||
+          stepNumber(s, "width", 768, 64, 4096, true, "Width", where, j, out) ||
+          stepNumber(s, "height", 512, 64, 4096, true, "Height", where, j, out) ||
+          stepNumber(s, "steps", 20, 1, 150, true, "Steps", where, j, out) ||
+          stepNumber(s, "seed", -1, -1, 2147483647, true, "Seed", where, j, out) ||
+          stepText(s, "workflowJson", "", 60000, "Workflow JSON", where, j, out);
+      } else if (s.type === "template") {
+        problem = stepText(s, "template", "", 8000, "Template", where, j, out);
+      } else if (s.type === "output") {
+        problem = stepText(s, "value", "{{prev}}", 8000, "Value template", where, j, out);
+      }
+      if (problem) return problem;
+      outSteps.push(out);
+    }
+    var working = false;
+    for (var w = 0; w < outSteps.length; w++) if (outSteps[w].type !== "template") working = true;
+    if (!working) return failProblem("A pipeline needs at least one working step (LLM, speech to text, text to speech, image or output).", { kind: "steps" });
+    return { ok: true, payload: { name: name, description: description, inputs: outInputs, steps: outSteps } };
+  }
+
+  function focusProblem(problem) {
+    if (!problem) return;
+    var node = null;
+    if (problem.kind === "name") node = els.editorName;
+    else if (problem.kind === "desc") node = els.editorDesc;
+    else if (problem.kind === "input") {
+      var row = els.editorInputs.querySelector('.input-row[data-input-index="' + problem.index + '"]');
+      node = row ? row.querySelector('[data-field="' + problem.field + '"]') : null;
+    } else if (problem.kind === "step") {
+      var card = els.pipelineSteps.querySelector('.step-card[data-step-index="' + problem.index + '"]');
+      if (card) {
+        if (problem.field) node = card.querySelector('[data-field="' + problem.field + '"]');
+        if (!node) node = card.querySelector(".step-title");
+      }
+    } else if (problem.kind === "steps" || problem.kind === "add-input") {
+      node = els.btnAddStep;
+    }
+    if (node && node.focus) {
+      try {
+        node.focus();
+        if (node.select) node.select();
+        node.classList.add("is-invalid");
+        node.setAttribute("aria-invalid", "true");
+      } catch (e) {
+        /* ignore */
+      }
+    }
+  }
+
+  function onEditorMetaInput(ev) {
+    if (!editor.pipeline) return;
+    var t = ev.target;
+    if (t === els.editorName) editor.pipeline.name = t.value;
+    else if (t === els.editorDesc) editor.pipeline.description = t.value;
+    markDirty();
+  }
+
+  function onSaveClick() {
+    if (!editor.pipeline || editor.pending.save) return;
+    var res = collectPipeline();
+    if (!res.ok) {
+      toast(res.message, "error");
+      focusProblem(res.problem);
+      return;
+    }
+    var wasNew = !editor.id || editor.draft;
+    var key = editor.key;
+    var id = editor.id;
+    editor.pending.save = true;
+    updateEditorButtons();
+    var req = wasNew ? apiSend("POST", "/api/pipelines", res.payload) : apiSend("PUT", "/api/pipelines/" + encodeURIComponent(id), res.payload);
+    req.then(
+      function (data) {
+        editor.pending.save = false;
+        var saved = data && data.pipeline ? data.pipeline : null;
+        if (!saved) {
+          toast("The server did not return the saved pipeline.", "error");
+          if (editor.key === key) updateEditorButtons();
+          return;
+        }
+        if (editor.key === key || (wasNew && editor.key === "__new__")) {
+          setEditorFromPipeline(saved, { keepRun: true });
+          pruneEditorValues();
+          if (wasNew) {
+            try {
+              history.replaceState(null, "", "#/pipelines/" + encodeURIComponent(saved.id));
+            } catch (e) {
+              /* ignore */
+            }
+            currentRoute = { name: "editor", id: saved.id };
+            renderChrome();
+          }
+          renderEditor();
+        }
+        toast(wasNew ? 'Created "' + saved.name + '".' : "Pipeline saved.", "ok");
+        loadState({ silent: true, quiet: true });
+      },
+      function (err) {
+        editor.pending.save = false;
+        if (editor.key === key) {
+          updateEditorButtons();
+          renderRunStatus(err.message);
+        }
+        toast(err.message, "error");
+      }
+    );
+  }
+
+  function onDuplicateEditorClick() {
+    if (!editor.pipeline || editor.draft || !editor.id || editor.pending.duplicate) return;
+    if (editor.dirty && !window.confirm("Your unsaved changes are not part of the copy. Duplicate the saved version?")) return;
+    var id = editor.id;
+    editor.pending.duplicate = true;
+    updateEditorButtons();
+    apiSend("POST", "/api/pipelines/" + encodeURIComponent(id) + "/duplicate").then(
+      function (data) {
+        editor.pending.duplicate = false;
+        updateEditorButtons();
+        var copy = data && data.pipeline ? data.pipeline : null;
+        if (!copy) {
+          toast("The server did not return the copy.", "error");
+          return;
+        }
+        toast('Duplicated as "' + copy.name + '".', "ok");
+        loadState({ silent: true, quiet: true });
+        location.hash = "#/pipelines/" + encodeURIComponent(copy.id);
+      },
+      function (err) {
+        editor.pending.duplicate = false;
+        updateEditorButtons();
+        toast(err.message, "error");
+      }
+    );
+  }
+
+  function onDeleteEditorClick() {
+    if (!editor.pipeline || editor.draft || !editor.id || editor.pending.delete) return;
+    var id = editor.id;
+    var key = editor.key;
+    var name = editor.pipeline.name || "this pipeline";
+    if (!window.confirm('Delete "' + name + '"? This cannot be undone.')) return;
+    editor.pending.delete = true;
+    updateEditorButtons();
+    apiSend("DELETE", "/api/pipelines/" + encodeURIComponent(id)).then(
+      function () {
+        toast('Deleted "' + name + '".', "ok");
+        if (editor.key === key) {
+          editor.key = null;
+          editor.id = null;
+          editor.pipeline = null;
+          editor.draft = false;
+          editor.pending = {};
+        }
+        loadState({ silent: true, quiet: true });
+        if (currentRoute && currentRoute.name === "editor" && currentRoute.id === id) location.hash = "#/pipelines";
+      },
+      function (err) {
+        editor.pending.delete = false;
+        if (editor.key === key) updateEditorButtons();
+        toast(err.message, "error");
+      }
+    );
+  }
+
+  // ------------------------------------------------------------------ RUNS
+
+  function upsertRunSummary(summary) {
+    if (!summary || !summary.id) return;
+    var idx = -1;
+    for (var i = 0; i < state.runs.length; i++) {
+      if (state.runs[i].id === summary.id) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx >= 0) state.runs[idx] = summary;
+    else state.runs.unshift(summary);
+    if (state.runs.length > MAX_RUNS_SHOWN) state.runs.length = MAX_RUNS_SHOWN;
+  }
+
+  function summarizeRun(run) {
+    var inputs = run && run.inputs && typeof run.inputs === "object" ? run.inputs : {};
+    var keys = Object.keys(inputs);
+    var inputPreview = "";
+    for (var i = 0; i < keys.length && !inputPreview; i++) {
+      var v = inputs[keys[i]];
+      if (typeof v === "string" && v.trim() && !/^art_[a-z0-9]+$/.test(v)) inputPreview = v.replace(/\s+/g, " ").trim().slice(0, 80);
+    }
+    if (!inputPreview) {
+      for (var j = 0; j < keys.length && !inputPreview; j++) {
+        var u = inputs[keys[j]];
+        if (typeof u === "string" && /^art_[a-z0-9]+$/.test(u)) inputPreview = "uploaded file";
+      }
+    }
+    var o = run && run.output ? run.output : null;
+    var outputKind = o && o.kind ? o.kind : null;
+    var outputPreview = "";
+    if (o && o.kind === "text") outputPreview = String(o.text || "").replace(/\s+/g, " ").trim().slice(0, 80);
+    else if (o && (o.kind === "audio" || o.kind === "image")) outputPreview = String(o.name || o.kind);
+    return {
+      id: run.id,
+      pipelineId: run.pipelineId,
+      pipelineName: run.pipelineName,
+      status: run.status,
+      createdAt: run.createdAt,
+      startedAt: run.startedAt || null,
+      endedAt: run.endedAt || null,
+      durationMs: typeof run.durationMs === "number" ? run.durationMs : null,
+      inputPreview: inputPreview,
+      outputKind: outputKind,
+      outputPreview: outputPreview
+    };
+  }
+
+  function cacheRun(run) {
+    if (!run || !run.id) return;
+    if (!hasOwn(runCache, run.id)) runCacheOrder.push(run.id);
+    runCache[run.id] = run;
+    while (runCacheOrder.length > 40) {
+      var evicted = false;
+      for (var i = 0; i < runCacheOrder.length && !evicted; i++) {
+        var id = runCacheOrder[i];
+        if (id === run.id || id === detailState.id) continue;
+        runCacheOrder.splice(i, 1);
+        delete runCache[id];
+        evicted = true;
+      }
+      if (!evicted) break;
+    }
+  }
+
+  function onRunEvent(run) {
+    cacheRun(run);
+    upsertRunSummary(summarizeRun(run));
+    var route = currentRoute || { name: "desk" };
+    if (route.name === "desk") {
+      updateStats();
+      renderDeskRecent();
+    } else if (route.name === "runs") {
+      renderRunsList(route.id || null);
+      if (route.id === run.id) {
+        detailState.id = run.id;
+        if (els.runDetail) els.runDetail.hidden = false;
+        if (els.runDetailEmpty) els.runDetailEmpty.hidden = true;
+        renderRunDetail(run);
+      }
+    } else if (route.name === "editor") {
+      if (editor.tracked && editor.tracked[run.id]) {
+        editor.lastRun = run;
+        renderRunStatus();
+      }
+    } else if (route.name === "pipelines") {
+      if (els.pipelineList && !els.pipelineList.querySelector('[aria-busy="true"]')) renderPipelines();
+    }
+  }
+
+  function refreshRuns() {
+    apiGet("/api/runs?limit=50").then(
+      function (data) {
+        if (!data || !Array.isArray(data.runs)) return;
+        var map = {};
+        data.runs.forEach(function (r) {
+          if (r && r.id) map[r.id] = r;
+        });
+        var extras = state.runs.filter(function (r) {
+          return r && r.id && !hasOwn(map, r.id);
+        });
+        var merged = extras.concat(data.runs);
+        merged.sort(function (a, b) {
+          var da = parseDate(a.createdAt);
+          var db = parseDate(b.createdAt);
+          var va = da ? da.getTime() : 0;
+          var vb = db ? db.getTime() : 0;
+          if (vb !== va) return vb - va;
+          return String(b.id).localeCompare(String(a.id));
+        });
+        state.runs = merged.slice(0, MAX_RUNS_SHOWN);
+        var route = currentRoute || { name: "desk" };
+        if (route.name === "runs") renderRunsList(route.id || null);
+        else if (route.name === "desk") {
+          renderDeskRecent();
+          updateStats();
+        }
+      },
+      function () {
+        /* keep what we already have */
+      }
+    );
+  }
+
+  function renderRunsList(activeId) {
+    if (!els.runsList || !state.loaded) return;
+    clear(els.runsList);
+    var runs = state.runs;
+    if (els.runsEmpty) els.runsEmpty.hidden = runs.length > 0;
+    runs.forEach(function (r) {
+      els.runsList.appendChild(runRow(r, activeId === r.id, null));
+    });
+  }
+
+  function closeRunDetail() {
+    detailState.id = null;
+    detailState.token += 1;
+    detailState.cancelBusy = false;
+    if (els.runDetail) {
+      els.runDetail.hidden = true;
+      clear(els.runDetail);
+    }
+    if (els.runDetailEmpty) els.runDetailEmpty.hidden = false;
+  }
+
+  function showRunDetailError(title, body) {
+    if (!els.runDetail) return;
+    els.runDetail.hidden = false;
+    if (els.runDetailEmpty) els.runDetailEmpty.hidden = true;
+    els.runDetail.replaceChildren(
+      mk("div", { class: "empty" }, [mk("p", { class: "empty-title", text: title }), mk("p", { class: "empty-body", text: body }), mk("a", { class: "btn btn-small", href: "#/runs", text: "Back to runs" })])
+    );
+  }
+
+  function openRun(id) {
+    detailState.id = id;
+    detailState.token += 1;
+    detailState.cancelBusy = false;
+    var token = detailState.token;
+    if (els.runDetail) els.runDetail.hidden = false;
+    if (els.runDetailEmpty) els.runDetailEmpty.hidden = true;
+    var cached = hasOwn(runCache, id) ? runCache[id] : null;
+    if (cached) renderRunDetail(cached);
+    else setPlaceholder(els.runDetail, "Loading run…");
+    apiGet("/api/runs/" + encodeURIComponent(id)).then(
+      function (data) {
+        if (token !== detailState.token) return;
+        var run = data && data.run ? data.run : null;
+        if (!run || !run.id) {
+          showRunDetailError("Could not load this run", "The server did not return the run.");
+          return;
+        }
+        cacheRun(run);
+        upsertRunSummary(summarizeRun(run));
+        if (currentRoute && currentRoute.name === "runs" && currentRoute.id === id) {
+          renderRunsList(id);
+          if (!cached || JSON.stringify(cached) !== JSON.stringify(run)) renderRunDetail(run);
+        }
+      },
+      function (err) {
+        if (token !== detailState.token) return;
+        if (!cached) showRunDetailError(err.status === 404 ? "Run not found" : "Could not load this run", err.message);
+        else if (!err.network) toast(err.message, "error");
+      }
+    );
+  }
+
+  function artifactUrl(id) {
+    return "/api/artifacts/" + encodeURIComponent(id);
+  }
+
+  function buildTextBlock(text, className) {
+    var wrap = mk("div", { class: className || "timeline-output" });
+    var value = String(text === undefined || text === null ? "" : text);
+    wrap.appendChild(mk("pre", { class: "timeline-text", text: value || "(empty)" }));
+    wrap.appendChild(
+      mk("div", { class: "output-actions" }, [
+        mk("button", {
+          type: "button",
+          class: "btn btn-small",
+          text: "Copy",
+          attrs: { "aria-label": "Copy this text" },
+          on: {
+            click: function () {
+              copyText(value, "Text copied.");
+            }
+          }
+        })
+      ])
+    );
+    return wrap;
+  }
+
+  function buildArtifactBlock(out) {
+    var kind = out && out.kind === "audio" ? "audio" : "image";
+    var wrap = mk("div", { class: "timeline-output artifact-output" });
+    if (!out || !out.artifactId) {
+      wrap.appendChild(mk("p", { class: "hint", text: "No artifact was saved for this output." }));
+      return wrap;
+    }
+    var url = artifactUrl(out.artifactId);
+    var name = out.name || (kind === "audio" ? "audio" : "image");
+    if (kind === "audio") {
+      wrap.appendChild(mk("audio", { class: "output-audio audio-player", attrs: { controls: true, preload: "metadata", src: url } }));
+    } else {
+      wrap.appendChild(mk("img", { class: "output-image", attrs: { src: url, alt: out.name ? "Image output " + out.name : "Image output", loading: "lazy", decoding: "async" } }));
+    }
+    var actions = mk("div", { class: "artifact-actions" }, [
+      mk("a", { class: "btn btn-small", href: url + "?download=1", text: "Download", attrs: { download: name, title: "Save " + name } })
+    ]);
+    if (kind === "image") actions.appendChild(mk("a", { class: "btn btn-small", href: url, text: "Open image", attrs: { target: "_blank", rel: "noopener noreferrer" } }));
+    if (out.width && out.height) {
+      var dims = out.width + " × " + out.height;
+      if (out.seed !== undefined && out.seed !== null) dims += " · seed " + out.seed;
+      actions.appendChild(mk("span", { class: "hint", text: dims }));
+    }
+    wrap.appendChild(actions);
+    return wrap;
+  }
+
+  function buildTimelineStep(step, i) {
+    var src = step && typeof step === "object" ? step : {};
+    var type = STEP_TYPES.indexOf(src.type) >= 0 ? src.type : "output";
+    var info = TYPE_INFO[type];
+    var st = hasOwn(STEP_STATUS, src.status) ? src.status : "pending";
+    var card = mk("article", {
+      class: "timeline-step run-step status-" + st + " type-" + type,
+      dataset: { stepId: str(src.id, ""), status: st },
+      attrs: { "data-status": st, "data-type": type }
+    });
+    var dot = mk("span", { class: "timeline-dot", text: STEP_GLYPH[st] || "○", attrs: { "aria-hidden": "true", title: statusText(st, "step") } });
+    var meta = mk("span", { class: "timeline-meta" });
+    if (info.cap) meta.appendChild(mk("span", { class: "timeline-engine", text: engineUsedText(src), attrs: { title: "Engine and model used" } }));
+    if (typeof src.durationMs === "number" && isFinite(src.durationMs)) meta.appendChild(mk("span", { class: "timeline-duration", text: fmtDuration(src.durationMs) }));
+    meta.appendChild(statusBadge(src.status, "step"));
+    var titleText = i + 1 + ". " + (src.title || info.full);
+    card.appendChild(mk("div", { class: "timeline-head" }, [dot, mk("h4", { class: "timeline-title", text: titleText }), typeBadge(type), meta]));
+
+    var body = mk("div", { class: "timeline-body" });
+    if (src.error) body.appendChild(mk("p", { class: "timeline-error", text: "Error: " + src.error, attrs: { role: "alert" } }));
+    var out = src.output && typeof src.output === "object" ? src.output : null;
+    var shown = false;
+    if (out) {
+      if (out.kind === "audio" || out.kind === "image") {
+        body.appendChild(buildArtifactBlock(out));
+        shown = true;
+        if (typeof out.text === "string" && out.text) {
+          body.appendChild(mk("p", { class: "hint", text: out.kind === "audio" ? "Spoken text" : "Text" }));
+          body.appendChild(buildTextBlock(out.text, "timeline-output timeline-text-block"));
+        }
+      } else if (typeof out.text === "string") {
+        body.appendChild(buildTextBlock(out.text, "timeline-output"));
+        shown = true;
+      } else if (out.kind === "text") {
+        body.appendChild(buildTextBlock("", "timeline-output"));
+        shown = true;
+      }
+    }
+    if (!shown) {
+      var msg = "";
+      if (st === "pending") msg = "Waiting to run.";
+      else if (st === "running") msg = "Running…";
+      else if (st === "skipped") msg = "Skipped because an earlier step did not finish.";
+      else if (st === "cancelled") msg = "Cancelled.";
+      else if (st === "failed") msg = "No output.";
+      else if (st === "done" && !src.error) msg = "Finished without text or media output.";
+      if (msg) body.appendChild(mk("p", { class: "timeline-state hint", text: msg }));
+    }
+    card.appendChild(body);
+    return card;
+  }
+
+  function buildFinalOutput(output) {
+    var out = output && typeof output === "object" ? output : null;
+    var panel = mk("section", { class: "output-panel" });
+    var kind = out && (out.kind === "audio" || out.kind === "image") ? out.kind : "text";
+    panel.appendChild(
+      mk("header", { class: "output-head" }, [mk("h4", { text: "Final output" }), mk("span", { class: "type-badge output-kind", text: kind === "audio" ? "Audio" : kind === "image" ? "Image" : "Text" })])
+    );
+    if (!out) {
+      panel.appendChild(mk("p", { class: "hint", text: "No output." }));
+      return panel;
+    }
+    if (out.kind === "audio" || out.kind === "image") {
+      panel.appendChild(buildArtifactBlock(out));
+      if (typeof out.text === "string" && out.text) panel.appendChild(buildTextBlock(out.text, "output-text-block"));
+    } else {
+      var text = String(out.text === undefined || out.text === null ? "" : out.text);
+      panel.appendChild(mk("pre", { class: "output-text", text: text || "(empty)" }));
+      panel.appendChild(
+        mk("div", { class: "output-actions artifact-actions" }, [
+          mk("button", {
+            type: "button",
+            class: "btn btn-small",
+            text: "Copy text",
+            on: {
+              click: function () {
+                copyText(text, "Output copied.");
+              }
+            }
+          })
+        ])
+      );
+    }
+    return panel;
+  }
+
+  function renderRunDetail(run) {
+    if (!els.runDetail || !run || typeof run !== "object") return;
+    els.runDetail.hidden = false;
+    if (els.runDetailEmpty) els.runDetailEmpty.hidden = true;
+    els.runDetail.replaceChildren();
+    var status = hasOwn(RUN_STATUS, run.status) ? run.status : "queued";
+    var steps = Array.isArray(run.steps) ? run.steps : [];
+
+    var summary = mk("div", { class: "run-summary status-" + status, dataset: { runId: run.id, status: status }, attrs: { "data-status": status } });
+    var title = mk("h3", { class: "run-summary-title" });
+    if (run.pipelineId && findPipeline(run.pipelineId)) {
+      title.appendChild(mk("a", { href: "#/pipelines/" + encodeURIComponent(run.pipelineId), text: run.pipelineName || "Untitled pipeline", attrs: { title: "Open the pipeline in the editor" } }));
+    } else {
+      title.textContent = run.pipelineName || "Untitled pipeline";
+    }
+    summary.appendChild(mk("div", { class: "run-summary-head" }, [title, statusBadge(run.status, "run")]));
+    var meta = mk("div", { class: "run-summary-meta" });
+    meta.appendChild(mk("code", { class: "run-id", text: run.id || "" }));
+    meta.appendChild(mk("span", { text: " · created " }));
+    meta.appendChild(agoSpan(run.createdAt));
+    if (run.startedAt) {
+      meta.appendChild(mk("span", { text: " · started " }));
+      meta.appendChild(agoSpan(run.startedAt));
+    }
+    meta.appendChild(mk("span", { text: " · " + steps.length + (steps.length === 1 ? " step" : " steps") }));
+    if (typeof run.durationMs === "number" && isFinite(run.durationMs)) meta.appendChild(mk("span", { text: " · took " + fmtDuration(run.durationMs) }));
+    else if (status === "running" || status === "queued") meta.appendChild(mk("span", { text: " · in progress" }));
+    summary.appendChild(meta);
+
+    var actions = mk("div", { class: "run-actions" });
+    actions.appendChild(mk("button", { type: "button", class: "btn btn-small", text: "Run again", attrs: { title: "Open this pipeline in the editor" }, on: { click: function () { runAgain(run); } } }));
+    actions.appendChild(
+      mk("button", {
+        type: "button",
+        class: "btn btn-small",
+        text: "Copy JSON",
+        attrs: { title: "Copy the full run as JSON" },
+        on: {
+          click: function () {
+            copyText(JSON.stringify(run, null, 2), "Run JSON copied.");
+          }
+        }
+      })
+    );
+    if (status === "queued" || status === "running") {
+      actions.appendChild(
+        mk("button", {
+          type: "button",
+          class: "btn btn-small btn-danger",
+          text: detailState.cancelBusy ? "Cancelling…" : "Cancel run",
+          disabled: detailState.cancelBusy,
+          attrs: { "aria-busy": detailState.cancelBusy ? "true" : "false", title: "Stop this run at the next step boundary" },
+          on: {
+            click: function () {
+              cancelRun(run.id);
+            }
+          }
+        })
+      );
+    }
+    summary.appendChild(actions);
+    els.runDetail.appendChild(summary);
+
+    if (run.error) {
+      els.runDetail.appendChild(mk("div", { class: "run-error timeline-error", attrs: { role: "alert" } }, [mk("strong", { text: "Error: " }), document.createTextNode(String(run.error))]));
+    } else if (status === "cancelled") {
+      els.runDetail.appendChild(mk("p", { class: "run-note hint", text: "This run was cancelled before it finished." }));
+    }
+
+    var timeline = mk("div", { class: "run-timeline" });
+    if (!steps.length) {
+      timeline.appendChild(mk("p", { class: "placeholder", text: status === "queued" ? "Waiting in the queue…" : "This run has no recorded steps." }));
+    }
+    steps.forEach(function (step, i) {
+      if (i > 0) {
+        var prev = steps[i - 1] || {};
+        var prevInfo = TYPE_INFO[prev.type] || TYPE_INFO.template;
+        timeline.appendChild(cableEl(prevInfo.colour));
+      }
+      timeline.appendChild(buildTimelineStep(step, i));
+    });
+    els.runDetail.appendChild(timeline);
+
+    if (run.output) els.runDetail.appendChild(buildFinalOutput(run.output));
+    else if (status === "succeeded") {
+      els.runDetail.appendChild(
+        mk("section", { class: "output-panel" }, [mk("header", { class: "output-head" }, mk("h4", { text: "Final output" })), mk("p", { class: "hint", text: "This run finished without an output." })])
+      );
+    }
+  }
+
+  function runAgain(run) {
+    if (!run || !run.pipelineId) return;
+    var p = findPipeline(run.pipelineId);
+    var values = {};
+    if (p && run.inputs && typeof run.inputs === "object") {
+      (p.inputs || []).forEach(function (inp) {
+        if (inp.type === "text" && typeof run.inputs[inp.key] === "string") values[inp.key] = run.inputs[inp.key];
+      });
+    }
+    pendingPrefill = { pipelineId: run.pipelineId, values: values };
+    focusRunFor = run.pipelineId;
+    location.hash = "#/pipelines/" + encodeURIComponent(run.pipelineId);
+  }
+
+  function cancelRun(runId) {
+    if (detailState.cancelBusy || !runId) return;
+    detailState.cancelBusy = true;
+    if (hasOwn(runCache, runId) && detailState.id === runId) renderRunDetail(runCache[runId]);
+    apiSend("POST", "/api/runs/" + encodeURIComponent(runId) + "/cancel").then(
+      function (data) {
+        detailState.cancelBusy = false;
+        var fresh = data && data.run ? data.run : null;
+        if (fresh && fresh.id) {
+          cacheRun(fresh);
+          upsertRunSummary(summarizeRun(fresh));
+        }
+        var stopped = fresh && fresh.status === "cancelled";
+        toast(stopped ? "Run cancelled." : "Stopping the run…", stopped ? "ok" : undefined);
+        if (detailState.id === runId && fresh) renderRunDetail(fresh);
+        if (currentRoute && currentRoute.name === "runs") renderRunsList(currentRoute.id || null);
+      },
+      function (err) {
+        detailState.cancelBusy = false;
+        toast(err.message, "error");
+        if (detailState.id === runId && hasOwn(runCache, runId)) renderRunDetail(runCache[runId]);
+        if (err.status === 409) {
+          apiGet("/api/runs/" + encodeURIComponent(runId)).then(
+            function (d) {
+              if (d && d.run) {
+                cacheRun(d.run);
+                upsertRunSummary(summarizeRun(d.run));
+                if (detailState.id === runId) renderRunDetail(d.run);
+                if (currentRoute && currentRoute.name === "runs") renderRunsList(currentRoute.id || null);
+              }
+            },
+            function () {
+              /* ignore */
+            }
+          );
+        }
+      }
+    );
+  }
+
+  // ------------------------------------------------------------------ ENGINES
+
+  function replaceEngineLocally(id, fresh, status) {
+    for (var i = 0; i < state.engines.length; i++) {
+      if (state.engines[i].id === id) {
+        var merged = Object.assign({}, state.engines[i], fresh || {});
+        merged.id = id;
+        if (status) merged.status = status;
+        else if (fresh && fresh.status) merged.status = fresh.status;
+        state.engines[i] = merged;
+        return;
+      }
+    }
+  }
+
+  function updateDiscoverHint() {
+    if (!els.discoverHint) return;
+    if (state.loaded && state.meta.demo) {
+      els.discoverHint.textContent = "Simulated mode is on, so localhost discovery is switched off. Start jackfield without --demo to scan for real engines on their usual ports.";
+    }
+  }
+
+  function renderEngines() {
+    if (!els.engineList || !state.loaded) return;
+    clear(els.engineList);
+    var list = state.engines;
+    if (els.engineEmpty) els.engineEmpty.hidden = list.length > 0;
+    updateDiscoverHint();
+    list.forEach(function (e) {
+      var st = e.status && typeof e.status === "object" ? e.status : { online: false, models: [], checkedAt: null, error: null };
+      var online = Boolean(st.online);
+      var enabled = e.enabled !== false;
+      var name = e.name || kindLabel(e.kind);
+      var card = mk("article", {
+        class: "engine-card " + (online ? "is-online" : "is-offline") + (enabled ? "" : " is-disabled"),
+        dataset: { engineId: e.id, kind: e.kind }
+      });
+      var actions = mk("div", { class: "engine-actions" }, [
+        mk("button", { type: "button", class: "btn btn-small", text: "Refresh", dataset: { action: "refresh-engine" }, attrs: { "aria-label": "Refresh " + name } }),
+        mk("button", { type: "button", class: "btn btn-small", text: enabled ? "Disable" : "Enable", dataset: { action: "toggle-engine" }, attrs: { "aria-label": (enabled ? "Disable " : "Enable ") + name } }),
+        mk("button", { type: "button", class: "btn btn-small btn-danger", text: "Delete", dataset: { action: "delete-engine" }, attrs: { "aria-label": "Delete " + name } })
+      ]);
+      card.appendChild(
+        mk("div", { class: "engine-card-head" }, [
+          mk("span", { class: "led " + (online ? "online" : "offline"), attrs: { role: "img", "aria-label": online ? "Online" : "Offline" } }),
+          mk("h3", { class: "engine-name", text: name }),
+          mk("span", { class: "engine-kind", text: kindLabel(e.kind) + " · " + e.kind }),
+          mk("span", { class: "status-text", text: online ? "Online" : "Offline" }),
+          actions
+        ])
+      );
+      card.appendChild(mk("p", { class: "engine-url mono", text: e.url ? e.url : "No address needed — simulated inside jackfield." }));
+      var models = mk("div", { class: "engine-models" });
+      var ids = modelIdsOf(st);
+      if (ids.length) {
+        ids.forEach(function (id) {
+          models.appendChild(mk("span", { class: "model-chip", text: id }));
+        });
+      } else {
+        models.appendChild(mk("span", { class: "hint", text: online ? "No models reported." : "No models — the engine did not answer." }));
+      }
+      card.appendChild(models);
+      card.appendChild(mk("p", { class: "hint engine-enabled", text: enabled ? "Enabled — runs may pick this engine for " + capsOfKind(e.kind).join(", ") + " steps." : "Disabled — runs skip this engine." }));
+      if (e.config && e.config.defaultModel) card.appendChild(mk("p", { class: "hint engine-default", text: "Default model: " + e.config.defaultModel }));
+      if (st.checkedAt) card.appendChild(mk("p", { class: "hint engine-checked" }, [document.createTextNode("Last checked "), agoSpan(st.checkedAt)]));
+      else card.appendChild(mk("p", { class: "hint engine-checked", text: "Not checked yet." }));
+      if (!online && st.error) card.appendChild(mk("p", { class: "engine-error", text: "Last error: " + st.error }));
+      els.engineList.appendChild(card);
+    });
+  }
+
+  function onEngineListClick(ev) {
+    var btn = ev.target && ev.target.closest ? ev.target.closest("button[data-action]") : null;
+    if (!btn || btn.disabled) return;
+    var card = btn.closest(".engine-card");
+    if (!card) return;
+    var id = card.getAttribute("data-engine-id");
+    var engine = null;
+    state.engines.forEach(function (e) {
+      if (e.id === id) engine = e;
+    });
+    if (!engine) return;
+    var action = btn.getAttribute("data-action");
+    if (action === "refresh-engine") doEngineRefresh(engine, btn);
+    else if (action === "toggle-engine") doEngineToggle(engine, btn);
+    else if (action === "delete-engine") doEngineDelete(engine, btn);
+  }
+
+  function doEngineRefresh(engine, btn) {
+    btn.disabled = true;
+    btn.textContent = "Checking…";
+    btn.setAttribute("aria-busy", "true");
+    var name = engine.name || kindLabel(engine.kind);
+    apiSend("POST", "/api/engines/" + encodeURIComponent(engine.id) + "/refresh").then(
+      function (data) {
+        var fresh = data && data.engine ? data.engine : null;
+        var status = data && data.status ? data.status : fresh && fresh.status ? fresh.status : null;
+        replaceEngineLocally(engine.id, fresh, status);
+        var online = Boolean(status && status.online);
+        toast(name + (online ? " is online." : " is offline" + (status && status.error ? ": " + status.error : ".")), online ? "ok" : "error");
+        renderChrome();
+        if (currentRoute && currentRoute.name === "engines") renderEngines();
+        else if (currentRoute && currentRoute.name === "desk") renderDesk();
+      },
+      function (err) {
+        btn.disabled = false;
+        btn.textContent = "Refresh";
+        btn.removeAttribute("aria-busy");
+        toast(err.message, "error");
+      }
+    );
+  }
+
+  function doEngineToggle(engine, btn) {
+    var enable = engine.enabled === false;
+    var name = engine.name || kindLabel(engine.kind);
+    btn.disabled = true;
+    btn.textContent = enable ? "Enabling…" : "Disabling…";
+    btn.setAttribute("aria-busy", "true");
+    apiSend("PATCH", "/api/engines/" + encodeURIComponent(engine.id), { enabled: enable }).then(
+      function (data) {
+        var fresh = data && data.engine ? data.engine : null;
+        var status = data && data.status ? data.status : fresh && fresh.status ? fresh.status : null;
+        replaceEngineLocally(engine.id, fresh, status);
+        if (fresh && fresh.enabled !== undefined) {
+          for (var i = 0; i < state.engines.length; i++) if (state.engines[i].id === engine.id) state.engines[i].enabled = Boolean(fresh.enabled);
+        } else {
+          for (var j = 0; j < state.engines.length; j++) if (state.engines[j].id === engine.id) state.engines[j].enabled = enable;
+        }
+        toast(name + (enable ? " enabled." : " disabled."), "ok");
+        renderChrome();
+        if (currentRoute && currentRoute.name === "engines") renderEngines();
+      },
+      function (err) {
+        toast(err.message, "error");
+        if (currentRoute && currentRoute.name === "engines") renderEngines();
+      }
+    );
+  }
+
+  function doEngineDelete(engine, btn) {
+    var name = engine.name || kindLabel(engine.kind);
+    if (!window.confirm('Remove "' + name + '"? Pipelines that rely on it will fail until another engine of that kind is added.')) return;
+    btn.disabled = true;
+    btn.textContent = "Removing…";
+    btn.setAttribute("aria-busy", "true");
+    apiSend("DELETE", "/api/engines/" + encodeURIComponent(engine.id)).then(
+      function () {
+        state.engines = state.engines.filter(function (e) {
+          return e.id !== engine.id;
+        });
+        toast('Removed "' + name + '".', "ok");
+        renderChrome();
+        if (currentRoute && currentRoute.name === "engines") renderEngines();
+        else if (currentRoute && currentRoute.name === "desk") renderDesk();
+        loadState({ silent: true, quiet: true });
+      },
+      function (err) {
+        btn.disabled = false;
+        btn.textContent = "Delete";
+        btn.removeAttribute("aria-busy");
+        toast(err.message, "error");
+      }
+    );
+  }
+
+  function onDiscoverClick() {
+    if (!els.btnDiscover || els.btnDiscover.disabled) return;
+    setBtnBusy(els.btnDiscover, true, "Scanning…");
+    apiSend("POST", "/api/engines/discover", { add: true }).then(
+      function (data) {
+        setBtnBusy(els.btnDiscover, false);
+        renderDiscoverResult(data);
+        var found = data && Array.isArray(data.found) ? data.found : [];
+        if (data && data.notice) {
+          toast(String(data.notice), undefined);
+        } else if (!found.length) {
+          toast("No local engines answered on the usual ports.", undefined);
+        } else {
+          var added = typeof data.added === "number" ? data.added : null;
+          toast("Found " + found.length + (found.length === 1 ? " engine" : " engines") + (added !== null ? " — added " + added + " new." : "."), "ok");
+        }
+        loadState({ silent: true, quiet: true });
+      },
+      function (err) {
+        setBtnBusy(els.btnDiscover, false);
+        toast(err.message, "error");
+      }
+    );
+  }
+
+  function renderDiscoverResult(data) {
+    if (!els.discoverResult) return;
+    clear(els.discoverResult);
+    if (!data || typeof data !== "object") {
+      els.discoverResult.appendChild(mk("p", { class: "placeholder", text: "The scan did not return a result." }));
+      return;
+    }
+    var found = Array.isArray(data.found) ? data.found : [];
+    if (data.notice) els.discoverResult.appendChild(mk("p", { class: "discover-notice", text: String(data.notice) }));
+    if (!found.length) {
+      if (!data.notice) {
+        els.discoverResult.appendChild(mk("p", { class: "placeholder", text: "No local engines answered on the usual ports. Start one (Ollama, ComfyUI, whisper.cpp, Kokoro…) or add it by address below." }));
+      }
+      return;
+    }
+    var added = typeof data.added === "number" ? data.added : null;
+    var summary = "Probed " + (data.probed !== undefined ? data.probed + " addresses" : "localhost") + " — found " + found.length + (added !== null ? ", added " + added + " new." : ".");
+    els.discoverResult.appendChild(mk("p", { class: "discover-summary hint", text: summary }));
+    var list = mk("div", { class: "discover-list" });
+    found.forEach(function (f) {
+      var item = mk("div", { class: "discover-item" });
+      var registered = Boolean(f.registered);
+      var top = mk("div", { class: "discover-item-head" }, [
+        mk("span", { class: "discover-name", text: f.name || kindLabel(f.kind) }),
+        mk("span", { class: "discover-kind hint", text: kindLabel(f.kind) + " · " + f.kind }),
+        mk("span", { class: "status-badge " + (registered ? "status-succeeded" : "status-queued"), text: registered ? "Registered" : "Not registered" })
+      ]);
+      item.appendChild(top);
+      item.appendChild(mk("div", { class: "discover-url mono", text: f.url || "" }));
+      var chips = mk("div", { class: "engine-models" });
+      var ids = modelIdsOf({ models: f.models || [] });
+      if (ids.length) {
+        ids.slice(0, 8).forEach(function (id) {
+          chips.appendChild(mk("span", { class: "model-chip", text: id }));
+        });
+        if (ids.length > 8) chips.appendChild(mk("span", { class: "hint", text: "+" + (ids.length - 8) + " more" }));
+      } else {
+        chips.appendChild(mk("span", { class: "hint", text: "No models listed" }));
+      }
+      item.appendChild(chips);
+      list.appendChild(item);
+    });
+    els.discoverResult.appendChild(list);
+  }
+
+  function clearEngineFormErrors() {
+    if (!els.formEngine) return;
+    var errs = els.formEngine.querySelectorAll(".field-error");
+    for (var i = 0; i < errs.length; i++) if (errs[i].parentNode) errs[i].parentNode.removeChild(errs[i]);
+    var bad = els.formEngine.querySelectorAll("[aria-invalid='true']");
+    for (var j = 0; j < bad.length; j++) {
+      bad[j].removeAttribute("aria-invalid");
+      bad[j].classList.remove("is-invalid");
+    }
+  }
+
+  function showEngineFormError(control, message) {
+    toast(message, "error");
+    if (!control) return;
+    control.setAttribute("aria-invalid", "true");
+    control.classList.add("is-invalid");
+    var host = control.parentNode || els.formEngine;
+    var existing = host.querySelector ? host.querySelector(".field-error") : null;
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+    host.appendChild(mk("p", { class: "field-error", text: message, attrs: { role: "alert" } }));
+    try {
+      control.focus();
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  function syncEngineUrlForKind(userChanged) {
+    if (!els.engKind || !els.engUrl) return;
+    var kind = els.engKind.value;
+    var info = KINDS[kind] || KINDS.ollama;
+    var current = els.engUrl.value.trim();
+    var isDefault = false;
+    Object.keys(KINDS).forEach(function (k) {
+      if (KINDS[k].defaultUrl && KINDS[k].defaultUrl === current) isDefault = true;
+    });
+    if (!current || (userChanged && isDefault)) els.engUrl.value = info.defaultUrl || "";
+    els.engUrl.placeholder = info.defaultUrl || "Not needed for the simulated demo engine";
+  }
+
+  function onEngineSubmit(ev) {
+    ev.preventDefault();
+    if (!els.formEngine || !els.engSubmit || els.engSubmit.disabled) return;
+    clearEngineFormErrors();
+    var kind = els.engKind ? els.engKind.value : "ollama";
+    if (!hasOwn(KINDS, kind)) kind = "ollama";
+    var info = KINDS[kind];
+    var name = els.engName ? els.engName.value.trim() : "";
+    if (name.length > 60) {
+      showEngineFormError(els.engName, "Name must be at most 60 characters.");
+      return;
+    }
+    var url = els.engUrl ? els.engUrl.value.trim() : "";
+    if (kind !== "demo") {
+      if (!url) {
+        showEngineFormError(els.engUrl, "Address is required, for example " + (info.defaultUrl || "http://127.0.0.1:11434") + ".");
+        return;
+      }
+      if (!/^https?:\/\//i.test(url)) {
+        showEngineFormError(els.engUrl, "The address must start with http:// or https://.");
+        return;
+      }
+    }
+    var rawConfig = els.engConfig ? els.engConfig.value.trim() : "";
+    var config = {};
+    if (rawConfig) {
+      try {
+        config = JSON.parse(rawConfig);
+      } catch (e) {
+        showEngineFormError(els.engConfig, 'Settings must be valid JSON, for example {"defaultModel": "llama3.2"}.');
+        return;
+      }
+      if (config === null || typeof config !== "object" || Array.isArray(config)) {
+        showEngineFormError(els.engConfig, 'Settings must be a JSON object, for example {"defaultModel": "llama3.2"}.');
+        return;
+      }
+    }
+    var body = { kind: kind, name: name, url: kind === "demo" ? "" : url, config: config };
+    setBtnBusy(els.engSubmit, true, "Adding…");
+    apiSend("POST", "/api/engines", body).then(
+      function (data) {
+        setBtnBusy(els.engSubmit, false);
+        var engine = data && data.engine ? data.engine : null;
+        var status = data && data.status ? data.status : engine && engine.status ? engine.status : null;
+        var online = Boolean(status && status.online);
+        var label = engine ? engine.name : name || info.option;
+        var message = 'Added "' + label + '" — ' + (online ? "online." : "offline" + (status && status.error ? ": " + status.error : "."));
+        toast(message, online ? "ok" : "error");
+        els.formEngine.reset();
+        if (els.engConfig) els.engConfig.value = "{}";
+        syncEngineUrlForKind(false);
+        clearEngineFormErrors();
+        loadState({ silent: true, quiet: true });
+      },
+      function (err) {
+        setBtnBusy(els.engSubmit, false);
+        showEngineFormError(kind === "demo" ? null : els.engUrl, err.message);
+      }
+    );
+  }
+
+  function initEngineForm() {
+    if (els.engKind) {
+      els.engKind.replaceChildren();
+      Object.keys(KINDS).forEach(function (k) {
+        els.engKind.appendChild(mk("option", { value: k, text: KINDS[k].option }));
+      });
+      els.engKind.value = "ollama";
+      els.engKind.addEventListener("change", function () {
+        clearEngineFormErrors();
+        syncEngineUrlForKind(true);
+      });
+    }
+    if (els.engConfig) els.engConfig.value = "{}";
+    syncEngineUrlForKind(false);
+    if (els.formEngine) {
+      els.formEngine.addEventListener("submit", onEngineSubmit);
+      els.formEngine.addEventListener("input", function (ev) {
+        if (ev.target && ev.target.getAttribute && ev.target.getAttribute("aria-invalid") === "true") {
+          ev.target.removeAttribute("aria-invalid");
+          ev.target.classList.remove("is-invalid");
+        }
+      });
+    }
+  }
+
+  // ------------------------------------------------------------------ API reference
+
+  function originBase() {
+    try {
+      if (location.origin && location.origin !== "null") return location.origin;
+    } catch (e) {
+      /* ignore */
+    }
+    return "http://127.0.0.1:4340";
+  }
+
+  function apiCard(id, title, hint, children) {
+    var head = mk("header", { class: "panel-head" }, mk("div", null, [mk("h2", { id: id, text: title }), hint ? mk("p", { class: "hint", text: hint }) : null]));
+    var section = mk("section", { class: "panel card", attrs: { "aria-labelledby": id } });
+    section.appendChild(head);
+    (children || []).forEach(function (c) {
+      if (c) section.appendChild(c);
+    });
+    return section;
+  }
+
+  function apiTable(headers, rows) {
+    var table = mk("table", { class: "api-table" });
+    table.appendChild(mk("thead", null, mk("tr", null, headers.map(function (h) { return mk("th", { text: h, attrs: { scope: "col" } }); }))));
+    var tbody = mk("tbody");
+    rows.forEach(function (row) {
+      var tr = mk("tr");
+      row.forEach(function (cell) {
+        if (cell && typeof cell === "object") {
+          var td = mk("td");
+          if (Array.isArray(cell.items)) {
+            cell.items.forEach(function (it, idx) {
+              if (idx > 0) td.appendChild(document.createTextNode(" "));
+              td.appendChild(mk("code", { text: String(it) }));
+            });
+          } else {
+            td.appendChild(mk("code", { text: String(cell.code === undefined ? "" : cell.code) }));
+          }
+          tr.appendChild(td);
+        } else {
+          tr.appendChild(mk("td", { text: String(cell) }));
+        }
+      });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    return mk("div", { class: "table-wrap" }, table);
+  }
+
+  function exampleForPipeline() {
+    var pipelines = state.pipelines || [];
+    var pick = null;
+    var pickInput = null;
+    for (var i = 0; i < pipelines.length && !pick; i++) {
+      var inputs = Array.isArray(pipelines[i].inputs) ? pipelines[i].inputs : [];
+      for (var j = 0; j < inputs.length; j++) {
+        if (inputs[j].type === "text" && /^[a-z][a-z0-9_]{0,24}$/.test(String(inputs[j].key || ""))) {
+          pick = pipelines[i];
+          pickInput = inputs[j];
+          break;
+        }
+      }
+    }
+    if (!pick && pipelines.length) pick = pipelines[0];
+    return { pipelineId: pick && /^[a-z0-9_]+$/i.test(String(pick.id || "")) ? pick.id : "pip_…", key: pickInput ? pickInput.key : "question" };
+  }
+
+  function renderApi() {
+    if (!els.apiContent) return;
+    var base = originBase();
+    var ex = exampleForPipeline();
+    clear(els.apiContent);
+
+    var basics = apiCard("api-basics-heading", "Base URL", "Every route below is relative to the address this page was opened from.", [
+      mk("p", null, [
+        document.createTextNode("Base URL: "),
+        mk("code", { class: "api-base-url", text: base }),
+        document.createTextNode(". Requests and replies are JSON unless noted. Errors come back as "),
+        mk("code", { text: '{"error": "…"}' }),
+        document.createTextNode(" with a matching status code.")
+      ]),
+      mk("p", {
+        class: "hint",
+        text: "If the server was started with a token or bound beyond localhost, send it as X-Jackfield-Token, as Authorization: Bearer <token>, or open the page once with ?token=… to receive the jf_token cookie. Uploads take a raw body with the file's own content type (20 MB at most); artifacts are served back as files."
+      })
+    ]);
+    els.apiContent.appendChild(basics);
+
+    var endpoints = [
+      [{ items: ["GET"] }, { code: "/api/healthz" }, "Liveness check: name and version."],
+      [{ items: ["GET"] }, { code: "/api/state" }, "Mode, engines with their status, pipelines and recent runs in one reply."],
+      [{ items: ["GET", "POST"] }, { code: "/api/pipelines" }, "List pipelines, or create one from {name, description, inputs, steps}."],
+      [{ items: ["GET", "PUT", "DELETE"] }, { code: "/api/pipelines/:id" }, "Read, replace or remove a pipeline."],
+      [{ items: ["POST"] }, { code: "/api/pipelines/:id/duplicate" }, "Copy a pipeline so a starter can be changed without losing the original."],
+      [{ items: ["POST"] }, { code: "/api/runs" }, "Start a run with {pipelineId, inputs}. Answers 202 with the queued run."],
+      [{ items: ["GET"] }, { code: "/api/runs" }, "List recent runs, newest first. Accepts limit and pipelineId."],
+      [{ items: ["GET", "DELETE"] }, { code: "/api/runs/:id" }, "Read a run with every step and output, or delete it together with its artifacts."],
+      [{ items: ["POST"] }, { code: "/api/runs/:id/cancel" }, "Stop a queued or running run."],
+      [{ items: ["GET"] }, { code: "/api/stream" }, "Server-sent events: hello on connect, then run whenever a run changes."],
+      [{ items: ["GET", "POST"] }, { code: "/api/engines" }, "List registered engines, or register one with {kind, name, url, config}."],
+      [{ items: ["GET", "PATCH", "DELETE"] }, { code: "/api/engines/:id" }, "Read an engine (checking it again), change it, or remove it."],
+      [{ items: ["POST"] }, { code: "/api/engines/:id/refresh" }, "Check an engine again without changing anything."],
+      [{ items: ["POST"] }, { code: "/api/engines/discover" }, "Probe this machine for engines on their usual ports. Pass {add: true} to register what it finds."],
+      [{ items: ["POST"] }, { code: "/api/uploads?name=…" }, "Upload audio or an image (20 MB at most) and get an artifact id to pass as an audio or image input."],
+      [{ items: ["GET"] }, { code: "/api/artifacts/:id" }, "Play or download a generated file. Add ?download=1 to save it."]
+    ];
+    els.apiContent.appendChild(apiCard("api-endpoints-heading", "Endpoints", "Main routes. Uploads take a raw body with the file's own content type; artifacts are served back as files.", [apiTable(["Method", "Path", "What it does"], endpoints)]));
+
+    var curl = [
+      "# Start a run (202 Accepted; the reply carries the run id)",
+      'curl -s -X POST "' + base + '/api/runs" \\',
+      '  -H "Content-Type: application/json" \\',
+      '  -d \'{"pipelineId":"' + ex.pipelineId + '","inputs":{"' + ex.key + '":"Why is the sky blue?"}}\'',
+      "",
+      "# Poll the run until status is succeeded, failed or cancelled",
+      'curl -s "' + base + '/api/runs/run_…"',
+      "",
+      "# Upload a file, then pass the returned artifact id as an audio or image input",
+      'curl -s -X POST "' + base + '/api/uploads?name=memo.wav" \\',
+      '  -H "Content-Type: audio/wav" \\',
+      "  --data-binary @memo.wav",
+      "",
+      "# Watch run events as they happen (server-sent events: hello, then run)",
+      'curl -sN "' + base + '/api/stream"'
+    ].join("\n");
+    var exampleNote =
+      ex.pipelineId === "pip_…"
+        ? "Replace pip_… with an id from GET /api/pipelines and run_… with the id returned by POST /api/runs."
+        : "The run example uses the pipeline " + ex.pipelineId + " from this instance. Replace run_… with the id returned by POST /api/runs.";
+    els.apiContent.appendChild(
+      apiCard("api-example-heading", "curl examples", "Written for bash or zsh. In PowerShell use curl.exe and put JSON on one line.", [
+        mk("pre", { class: "code-block" }, mk("code", { text: curl })),
+        mk("p", { class: "hint", text: exampleNote })
+      ])
+    );
+
+    var flags = [
+      [{ code: "--demo" }, "—", "Use the simulated engines; no real engine is contacted."],
+      [{ code: "--port <n>" }, { code: "JACKFIELD_PORT" }, "HTTP port (default 4340; 0 picks a free port)."],
+      [{ code: "--host <addr>" }, { code: "JACKFIELD_HOST" }, "Bind address (default 127.0.0.1; a non-loopback address needs a token)."],
+      [{ code: "--token <secret>" }, { code: "JACKFIELD_TOKEN" }, "Shared secret enforced on every request."],
+      [{ code: "--data <dir>" }, { code: "JACKFIELD_DATA" }, "Data directory for the SQLite file and artifacts."]
+    ];
+    els.apiContent.appendChild(apiCard("api-cli-heading", "CLI flags", "Also available: --open, --no-open, --help and --version.", [apiTable(["Flag", "Env", "Meaning"], flags)]));
+
+    els.apiContent.appendChild(
+      apiCard("api-spec-heading", "Specifications", null, [
+        mk("p", null, [
+          document.createTextNode("The full contract — data shapes, validation limits, runner behaviour, engine adapters and this API — lives in "),
+          mk("code", { text: "docs/SPEC.md" }),
+          document.createTextNode(" in the repository. Engine notes are in docs/ENGINES.md and the simulated engines are described in docs/DEMO.md.")
+        ])
+      ])
+    );
+  }
+
+  // ------------------------------------------------------------------ boot
+
+  function cacheEls() {
+    var ids = {
+      toast: "toast",
+      connBanner: "conn-banner",
+      nav: "nav",
+      modeChip: "mode-chip",
+      enginePill: "engine-pill",
+      deskSub: "desk-sub",
+      statEngines: "stat-engines",
+      statPipelines: "stat-pipelines",
+      statRuns: "stat-runs",
+      quickPipelines: "quick-pipelines",
+      quickEmpty: "quick-empty",
+      deskEngines: "desk-engines",
+      recentRuns: "recent-runs",
+      recentEmpty: "recent-empty",
+      pipelineList: "pipeline-list",
+      pipelineEmpty: "pipeline-empty",
+      btnNewPipeline: "btn-new-pipeline",
+      editorTitle: "editor-title",
+      editorMeta: "editor-meta",
+      editorName: "editor-name",
+      editorDesc: "editor-desc",
+      editorInputs: "editor-inputs",
+      btnAddInput: "btn-add-input",
+      pipelineSteps: "pipeline-steps",
+      stepPalette: "step-palette",
+      btnAddStep: "btn-add-step",
+      btnSavePipeline: "btn-save-pipeline",
+      btnDuplicatePipeline: "btn-duplicate-pipeline",
+      btnDeletePipeline: "btn-delete-pipeline",
+      runForm: "run-form",
+      runInputs: "run-inputs",
+      btnRun: "btn-run",
+      runStatus: "run-status",
+      editorRunHint: "editor-run-hint",
+      runsList: "runs-list",
+      runsEmpty: "runs-empty",
+      runDetail: "run-detail",
+      runDetailEmpty: "run-detail-empty",
+      engineList: "engine-list",
+      engineEmpty: "engine-empty",
+      btnDiscover: "btn-discover",
+      discoverResult: "discover-result",
+      discoverHint: "discover-hint",
+      formEngine: "form-engine",
+      engKind: "eng-kind",
+      engName: "eng-name",
+      engUrl: "eng-url",
+      engConfig: "eng-config",
+      engSubmit: "eng-submit",
+      apiContent: "api-content"
+    };
+    Object.keys(ids).forEach(function (key) {
+      els[key] = document.getElementById(ids[key]);
+    });
+  }
+
+  function bindStatic() {
+    if (els.btnNewPipeline) els.btnNewPipeline.addEventListener("click", onNewPipelineClick);
+    if (els.pipelineList) els.pipelineList.addEventListener("click", onPipelineListClick);
+    if (els.editorInputs) {
+      els.editorInputs.addEventListener("input", onInputRowInput);
+      els.editorInputs.addEventListener("change", onInputRowChange);
+      els.editorInputs.addEventListener("click", onInputRowClick);
+    }
+    if (els.btnAddInput) els.btnAddInput.addEventListener("click", addInputRow);
+    if (els.pipelineSteps) {
+      els.pipelineSteps.addEventListener("input", onStepInput);
+      els.pipelineSteps.addEventListener("change", onStepChange);
+      els.pipelineSteps.addEventListener("click", onStepClick);
+    }
+    if (els.btnAddStep) {
+      els.btnAddStep.setAttribute("aria-controls", "step-palette");
+      els.btnAddStep.setAttribute("aria-expanded", "false");
+      els.btnAddStep.addEventListener("click", togglePalette);
+    }
+    if (els.stepPalette) els.stepPalette.addEventListener("click", onPaletteClick);
+    if (els.editorName) els.editorName.addEventListener("input", onEditorMetaInput);
+    if (els.editorDesc) els.editorDesc.addEventListener("input", onEditorMetaInput);
+    if (els.btnSavePipeline) els.btnSavePipeline.addEventListener("click", onSaveClick);
+    if (els.btnDuplicatePipeline) els.btnDuplicatePipeline.addEventListener("click", onDuplicateEditorClick);
+    if (els.btnDeletePipeline) els.btnDeletePipeline.addEventListener("click", onDeleteEditorClick);
+    if (els.runForm) els.runForm.addEventListener("submit", onRunSubmit);
+    if (els.runInputs) {
+      els.runInputs.addEventListener("input", onRunInputsInput);
+      els.runInputs.addEventListener("change", onRunInputsChange);
+    }
+    if (els.engineList) els.engineList.addEventListener("click", onEngineListClick);
+    if (els.btnDiscover) els.btnDiscover.addEventListener("click", onDiscoverClick);
+    window.addEventListener("hashchange", function () {
+      handleRoute(false);
+    });
+  }
+
+  function updateAgo() {
+    var nodes = document.querySelectorAll("[data-ago]");
+    for (var i = 0; i < nodes.length; i++) {
+      var iso = nodes[i].getAttribute("data-ago");
+      if (iso) nodes[i].textContent = timeAgo(iso);
+    }
+  }
+
+  function init() {
+    cacheEls();
+    bindStatic();
+    initEngineForm();
+    hidePalette();
+    handleRoute(true);
+    loadState({ silent: true, quiet: true });
+    connectStream();
+    setInterval(updateAgo, 30000);
+  }
+
+  // A small hook for debugging and checks; all UI state stays in this closure.
+  window.jackfieldUi = {
+    version: "0.1.0",
+    escapeHtml: escapeHtml,
+    escapeAttr: escapeAttr,
+    refresh: function () {
+      return loadState({ silent: true, quiet: true });
+    }
+  };
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
+})();
+
+};
+
 __modules["ui/bundle.js"] = function (module, exports, require) {
 // Generated by scripts/build.mjs from src/ui/{index.html,app.css,app.js,icon.svg}.
 // Do not edit by hand: edit those files and run `npm run build`.
 "use strict";
-module.exports = {"html":"<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <meta name=\"color-scheme\" content=\"light\">\n  <meta name=\"theme-color\" content=\"#1E1F22\">\n  <meta name=\"description\" content=\"jackfield — plug your local models together. A single-file, zero-dependency workbench for the local language, speech and image engines you already run.\">\n  <title>jackfield — plug your local models together</title>\n  <link rel=\"icon\" type=\"image/svg+xml\" href=\"/assets/icon.svg\">\n  <link rel=\"stylesheet\" href=\"/assets/app.css\">\n  <script src=\"/assets/app.js\" defer></script>\n</head>\n<body>\n  <div id=\"app\" class=\"app\">\n    <a class=\"skip-link\" href=\"#main\">Skip to content</a>\n\n    <aside id=\"sidebar\" class=\"sidebar\" aria-label=\"jackfield\">\n      <a class=\"brand\" href=\"#/desk\" title=\"jackfield — Desk\" aria-label=\"jackfield — Desk\">\n        <span class=\"brand-tile card\" aria-hidden=\"true\"><img id=\"brand-mark\" class=\"brand-mark\" src=\"/assets/icon.svg\" width=\"30\" height=\"30\" alt=\"\"></span>\n        <span class=\"brand-name\">jackfield</span>\n      </a>\n\n      <nav id=\"nav\" class=\"nav\" aria-label=\"Primary\">\n        <a class=\"nav-link\" data-view=\"desk\" href=\"#/desk\" title=\"Desk\" aria-label=\"Desk\" aria-controls=\"view-desk\" aria-current=\"page\">\n          <svg class=\"nav-icon\" viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><rect x=\"3.5\" y=\"3.5\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"13.5\" y=\"3.5\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3.5\" y=\"13.5\" width=\"7\" height=\"7\" rx=\"1.5\"/><circle cx=\"17\" cy=\"17\" r=\"3.5\"/></svg>\n          <span class=\"nav-label\">Desk</span>\n        </a>\n        <a class=\"nav-link\" data-view=\"pipelines\" href=\"#/pipelines\" title=\"Pipelines\" aria-label=\"Pipelines\" aria-controls=\"view-pipelines\">\n          <svg class=\"nav-icon\" viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><circle cx=\"6\" cy=\"17\" r=\"2.8\"/><circle cx=\"18\" cy=\"7\" r=\"2.8\"/><path d=\"M6 14.2C6 9 18 15 18 9.8\"/></svg>\n          <span class=\"nav-label\">Pipelines</span>\n        </a>\n        <a class=\"nav-link\" data-view=\"runs\" href=\"#/runs\" title=\"Runs\" aria-label=\"Runs\" aria-controls=\"view-runs\">\n          <svg class=\"nav-icon\" viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><circle cx=\"12\" cy=\"12\" r=\"8.5\"/><path d=\"M12 7.5V12l3.2 2\"/></svg>\n          <span class=\"nav-label\">Runs</span>\n        </a>\n        <a class=\"nav-link\" data-view=\"engines\" href=\"#/engines\" title=\"Engines\" aria-label=\"Engines\" aria-controls=\"view-engines\">\n          <svg class=\"nav-icon\" viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M9 3v5M15 3v5\"/><path d=\"M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0V8z\"/><path d=\"M12 17v4\"/></svg>\n          <span class=\"nav-label\">Engines</span>\n        </a>\n        <a class=\"nav-link\" data-view=\"api\" href=\"#/api\" title=\"API\" aria-label=\"API\" aria-controls=\"view-api\">\n          <svg class=\"nav-icon\" viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M8.5 7 3.5 12l5 5M15.5 7l5 5-5 5M13.5 4.5l-3 15\"/></svg>\n          <span class=\"nav-label\">API</span>\n        </a>\n      </nav>\n\n      <div class=\"sidebar-foot\">\n        <div class=\"chips\" role=\"group\" aria-label=\"Status\">\n          <span id=\"mode-chip\" class=\"chip chip-mode\" title=\"Demo uses the built-in simulated engines; live talks to the engines you register.\">mode: …</span>\n          <span id=\"engine-pill\" class=\"chip chip-engines\" title=\"Engines online right now.\">engines: …</span>\n        </div>\n        <p class=\"sidebar-note\">Local workbench. No accounts, no telemetry.</p>\n      </div>\n    </aside>\n\n    <main id=\"main\" class=\"main\" tabindex=\"-1\">\n      <div id=\"conn-banner\" class=\"conn-banner\" role=\"alert\" hidden>\n        <p><strong>Connection lost.</strong> jackfield is not answering right now. Check that the server is still running — this page reconnects on its own.</p>\n      </div>\n      <noscript>\n        <div class=\"conn-banner noscript-note\" role=\"note\">\n          <p><strong>JavaScript is switched off.</strong> The jackfield interface needs it to talk to the local API. The endpoints still work directly, for example <a href=\"/api/healthz\">/api/healthz</a> or <a href=\"/api/state\">/api/state</a>.</p>\n        </div>\n      </noscript>\n\n      <!-- ============================== DESK ============================== -->\n      <section class=\"view\" id=\"view-desk\" aria-labelledby=\"desk-headline\">\n        <header class=\"view-head desk-hero\">\n          <p class=\"eyebrow\">Workbench</p>\n          <h1 id=\"desk-headline\">Plug your local models together</h1>\n          <p id=\"desk-sub\" class=\"lead\">jackfield is a small workbench for the engines you already run. Chain language, speech and image models into short pipelines, then run them from this page or from the HTTP API.</p>\n        </header>\n\n        <dl class=\"stat-row\" aria-label=\"At a glance\">\n          <div class=\"stat card\">\n            <dt class=\"stat-label\">Engines</dt>\n            <dd class=\"stat-value\" id=\"stat-engines\">—</dd>\n          </div>\n          <div class=\"stat card\">\n            <dt class=\"stat-label\">Pipelines</dt>\n            <dd class=\"stat-value\" id=\"stat-pipelines\">—</dd>\n          </div>\n          <div class=\"stat card\">\n            <dt class=\"stat-label\">Runs</dt>\n            <dd class=\"stat-value\" id=\"stat-runs\">—</dd>\n          </div>\n        </dl>\n\n        <div class=\"desk-grid\">\n          <section class=\"panel card desk-quick\" aria-labelledby=\"quick-heading\">\n            <header class=\"panel-head\">\n              <div>\n                <h2 id=\"quick-heading\">Quick start</h2>\n                <p class=\"hint\">Ready-made pipelines. Fill in the blanks and press Run.</p>\n              </div>\n              <a class=\"panel-link\" href=\"#/pipelines\">All pipelines</a>\n            </header>\n            <div id=\"quick-pipelines\" class=\"quick-pipelines\">\n              <p class=\"placeholder\">Checking which pipelines are ready…</p>\n            </div>\n            <div id=\"quick-empty\" class=\"empty\" hidden>\n              <p class=\"empty-title\">No pipelines yet</p>\n              <p class=\"empty-body\">Starter pipelines appear here on first start. If the list stays empty, open Pipelines and build one from scratch.</p>\n              <a class=\"btn\" href=\"#/pipelines\">Open pipelines</a>\n            </div>\n          </section>\n\n          <section class=\"panel card desk-engines-panel\" aria-labelledby=\"desk-engines-heading\">\n            <header class=\"panel-head\">\n              <div>\n                <h2 id=\"desk-engines-heading\">Engines</h2>\n                <p class=\"hint\">A green LED means online, a grey LED means jackfield could not reach it.</p>\n              </div>\n              <a class=\"panel-link\" href=\"#/engines\">Manage engines</a>\n            </header>\n            <div id=\"desk-engines\" class=\"desk-engines\">\n              <p class=\"placeholder\">Looking for engines…</p>\n            </div>\n          </section>\n\n          <section class=\"panel card desk-recent\" aria-labelledby=\"recent-heading\">\n            <header class=\"panel-head\">\n              <div>\n                <h2 id=\"recent-heading\">Recent runs</h2>\n                <p class=\"hint\">The last few things you ran.</p>\n              </div>\n              <a class=\"panel-link\" href=\"#/runs\">All runs</a>\n            </header>\n            <div id=\"recent-runs\" class=\"recent-runs\">\n              <p class=\"placeholder\">Loading recent runs…</p>\n            </div>\n            <div id=\"recent-empty\" class=\"empty\" hidden>\n              <p class=\"empty-title\">Nothing has run yet</p>\n              <p class=\"empty-body\">Pick a pipeline above, fill in its inputs and press Run. Your last runs will be listed here.</p>\n            </div>\n          </section>\n        </div>\n      </section>\n\n      <!-- ============================== PIPELINES ============================== -->\n      <section class=\"view\" id=\"view-pipelines\" hidden aria-labelledby=\"pipelines-title\">\n        <header class=\"view-head\">\n          <div class=\"view-head-text\">\n            <p class=\"eyebrow\">Library</p>\n            <h1 id=\"pipelines-title\">Pipelines</h1>\n            <p class=\"lead\">A pipeline is a short chain of steps — a prompt, a recording, a picture, a template. Starter pipelines are ready to run in demo mode; duplicate one or start from a blank page.</p>\n          </div>\n          <div class=\"view-actions\">\n            <button type=\"button\" id=\"btn-new-pipeline\" class=\"btn btn-primary\" aria-controls=\"view-editor\">New pipeline</button>\n          </div>\n        </header>\n        <div id=\"pipeline-list\" class=\"pipeline-list\">\n          <p class=\"placeholder\">Loading pipelines…</p>\n        </div>\n        <div id=\"pipeline-empty\" class=\"empty\" hidden>\n          <p class=\"empty-title\">No pipelines yet</p>\n          <p class=\"empty-body\">Start with a blank pipeline, add a step or two from the palette, and save it. It will show up here and on the Desk.</p>\n        </div>\n      </section>\n\n      <!-- ============================== EDITOR ============================== -->\n      <section class=\"view\" id=\"view-editor\" hidden aria-labelledby=\"editor-title\">\n        <header class=\"view-head editor-head\">\n          <div class=\"view-head-text\">\n            <nav class=\"crumbs\" aria-label=\"Breadcrumb\">\n              <a href=\"#/pipelines\"><span aria-hidden=\"true\">&larr;</span> All pipelines</a>\n            </nav>\n            <h1 class=\"view-kicker\">Pipeline editor</h1>\n            <h2 id=\"editor-title\">New pipeline</h2>\n            <p id=\"editor-meta\" class=\"meta\">Draft — not saved yet</p>\n          </div>\n          <div class=\"view-actions editor-actions\" role=\"group\" aria-label=\"Pipeline actions\">\n            <button type=\"button\" id=\"btn-save-pipeline\" class=\"btn btn-primary\">Save pipeline</button>\n            <button type=\"button\" id=\"btn-duplicate-pipeline\" class=\"btn\">Duplicate</button>\n            <button type=\"button\" id=\"btn-delete-pipeline\" class=\"btn btn-danger\">Delete</button>\n          </div>\n        </header>\n\n        <div class=\"editor-layout\">\n          <div class=\"editor-main\">\n            <section class=\"panel card\" aria-labelledby=\"editor-details-heading\">\n              <header class=\"panel-head\">\n                <div>\n                  <h3 id=\"editor-details-heading\">Details</h3>\n                  <p class=\"hint\">The name and one-line summary people see in the library.</p>\n                </div>\n              </header>\n              <div class=\"field-grid\">\n                <div class=\"field\">\n                  <label for=\"editor-name\">Name</label>\n                  <input id=\"editor-name\" name=\"name\" type=\"text\" maxlength=\"80\" autocomplete=\"off\" placeholder=\"Morning briefing\" aria-describedby=\"editor-name-hint\">\n                  <p class=\"hint\" id=\"editor-name-hint\">Up to 80 characters.</p>\n                </div>\n                <div class=\"field field-wide\">\n                  <label for=\"editor-desc\">Description <span class=\"optional\">optional</span></label>\n                  <textarea id=\"editor-desc\" name=\"description\" rows=\"2\" maxlength=\"300\" placeholder=\"What the pipeline does, in a sentence or two.\"></textarea>\n                </div>\n              </div>\n            </section>\n\n            <section class=\"panel card\" aria-labelledby=\"editor-inputs-heading\">\n              <header class=\"panel-head\">\n                <div>\n                  <h3 id=\"editor-inputs-heading\">Inputs</h3>\n                  <p class=\"hint\">The blanks people fill in before a run — text, audio or image; eight at most. Steps can read them as <code>{{inputs.key}}</code>.</p>\n                </div>\n                <button type=\"button\" id=\"btn-add-input\" class=\"btn btn-small\" aria-controls=\"editor-inputs\">Add input</button>\n              </header>\n              <div id=\"editor-inputs\" class=\"editor-inputs\">\n                <p class=\"placeholder\">No inputs yet. Add one for a topic, a question or a voice memo.</p>\n              </div>\n            </section>\n\n            <section class=\"panel card editor-steps-panel\" aria-labelledby=\"editor-steps-heading\">\n              <header class=\"panel-head\">\n                <div>\n                  <h3 id=\"editor-steps-heading\">Steps</h3>\n                  <p class=\"hint\">Steps run from top to bottom. Each one can use the inputs and the result of the step before it as <code>{{prev}}</code>.</p>\n                </div>\n                <button type=\"button\" id=\"btn-add-step\" class=\"btn btn-primary\" aria-controls=\"step-palette pipeline-steps\">Add step</button>\n              </header>\n              <div id=\"step-palette\" class=\"step-palette\" role=\"group\" aria-label=\"Add a step by type\">\n                <button type=\"button\" class=\"palette-btn\" data-step-type=\"llm\" aria-controls=\"pipeline-steps\" aria-label=\"Add LLM step\" title=\"LLM — ask a language model\">\n                  <span class=\"jack jack-llm\" aria-hidden=\"true\"></span>LLM\n                </button>\n                <button type=\"button\" class=\"palette-btn\" data-step-type=\"stt\" aria-controls=\"pipeline-steps\" aria-label=\"Add speech to text step\" title=\"Speech to text — transcribe audio\">\n                  <span class=\"jack jack-stt\" aria-hidden=\"true\"></span>Speech to text\n                </button>\n                <button type=\"button\" class=\"palette-btn\" data-step-type=\"tts\" aria-controls=\"pipeline-steps\" aria-label=\"Add text to speech step\" title=\"Text to speech — read text aloud as audio\">\n                  <span class=\"jack jack-tts\" aria-hidden=\"true\"></span>Text to speech\n                </button>\n                <button type=\"button\" class=\"palette-btn\" data-step-type=\"image\" aria-controls=\"pipeline-steps\" aria-label=\"Add image step\" title=\"Image — generate a picture from a prompt\">\n                  <span class=\"jack jack-image\" aria-hidden=\"true\"></span>Image\n                </button>\n                <button type=\"button\" class=\"palette-btn\" data-step-type=\"template\" aria-controls=\"pipeline-steps\" aria-label=\"Add template step\" title=\"Template — shape text without calling an engine\">\n                  <span class=\"jack jack-template\" aria-hidden=\"true\"></span>Template\n                </button>\n                <button type=\"button\" class=\"palette-btn\" data-step-type=\"output\" aria-controls=\"pipeline-steps\" aria-label=\"Add output step\" title=\"Output — choose the result a run returns\">\n                  <span class=\"jack jack-output\" aria-hidden=\"true\"></span>Output\n                </button>\n              </div>\n              <div id=\"pipeline-steps\" class=\"pipeline-steps\">\n                <p class=\"placeholder\">No steps yet. Use the palette above or press “Add step” to start the chain.</p>\n              </div>\n            </section>\n          </div>\n\n          <aside class=\"editor-side\" aria-label=\"Run this pipeline\">\n            <section class=\"panel card run-panel\" aria-labelledby=\"editor-run-heading\">\n              <header class=\"panel-head\">\n                <div>\n                  <h3 id=\"editor-run-heading\">Run</h3>\n                  <p class=\"hint\">Fill in the inputs and start a run. You can watch it here without leaving the editor.</p>\n                </div>\n              </header>\n              <form id=\"run-form\" class=\"run-form\" aria-labelledby=\"editor-run-heading\" novalidate>\n                <div id=\"run-inputs\" class=\"run-inputs\">\n                  <p class=\"placeholder\">Save the pipeline first. Its inputs appear here when it is ready to run.</p>\n                </div>\n                <div class=\"run-actions\">\n                  <button type=\"submit\" id=\"btn-run\" class=\"btn btn-primary btn-run\" aria-controls=\"run-status\" aria-describedby=\"editor-run-hint\">Run pipeline</button>\n                  <p id=\"editor-run-hint\" class=\"hint\">Every run also gets its own page under <a href=\"#/runs\">Runs</a>.</p>\n                </div>\n              </form>\n              <div id=\"run-status\" class=\"run-status\" role=\"status\" aria-live=\"polite\">\n                <p class=\"placeholder\">Nothing has run from here yet.</p>\n              </div>\n            </section>\n          </aside>\n        </div>\n      </section>\n\n      <!-- ============================== RUNS ============================== -->\n      <section class=\"view\" id=\"view-runs\" hidden aria-labelledby=\"runs-title\">\n        <header class=\"view-head\">\n          <div class=\"view-head-text\">\n            <p class=\"eyebrow\">History</p>\n            <h1 id=\"runs-title\">Runs</h1>\n            <p class=\"lead\">Every run, newest first. Pick one to see each step, the engine and model it used, how long it took and what it produced.</p>\n          </div>\n        </header>\n        <div class=\"runs-layout\">\n          <div class=\"runs-list-col\">\n            <div id=\"runs-list\" class=\"runs-list\">\n              <p class=\"placeholder\">Loading runs…</p>\n            </div>\n            <div id=\"runs-empty\" class=\"empty\" hidden>\n              <p class=\"empty-title\">No runs yet</p>\n              <p class=\"empty-body\">Run a pipeline from the Desk or the editor and it will show up here with its steps and results.</p>\n              <a class=\"btn\" href=\"#/desk\">Go to the Desk</a>\n            </div>\n          </div>\n          <section class=\"panel card run-detail-panel\" aria-labelledby=\"run-detail-heading\">\n            <header class=\"panel-head\">\n              <h2 id=\"run-detail-heading\" tabindex=\"-1\">Run detail</h2>\n            </header>\n            <div id=\"run-detail\" class=\"run-detail\" hidden>\n              <p class=\"placeholder\">Loading run…</p>\n            </div>\n            <div id=\"run-detail-empty\" class=\"empty\">\n              <p class=\"empty-title\">Nothing selected</p>\n              <p class=\"empty-body\">Choose a run from the list to see each step, its model, its timing and any audio or image it made.</p>\n            </div>\n          </section>\n        </div>\n      </section>\n\n      <!-- ============================== ENGINES ============================== -->\n      <section class=\"view\" id=\"view-engines\" hidden aria-labelledby=\"engines-title\">\n        <header class=\"view-head\">\n          <div class=\"view-head-text\">\n            <p class=\"eyebrow\">Connections</p>\n            <h1 id=\"engines-title\">Engines</h1>\n            <p class=\"lead\">Engines are the local services that do the work: Ollama or an OpenAI-compatible server for text, a whisper server for speech, Kokoro for voices, ComfyUI or AUTOMATIC1111 for images. jackfield only reads from them over HTTP.</p>\n          </div>\n        </header>\n        <div class=\"engines-layout\">\n          <section class=\"panel card engines-panel\" aria-labelledby=\"engines-list-heading\">\n            <header class=\"panel-head\">\n              <div>\n                <h2 id=\"engines-list-heading\">Registered engines</h2>\n                <p class=\"hint\">A green LED means the engine answered its last check; a grey LED means jackfield could not reach it. The status text always says which, so colour is never the only clue.</p>\n              </div>\n            </header>\n            <div id=\"engine-list\" class=\"engine-list\">\n              <p class=\"placeholder\">Checking engines…</p>\n            </div>\n            <div id=\"engine-empty\" class=\"empty\" hidden>\n              <p class=\"empty-title\">No engines registered</p>\n              <p class=\"empty-body\">Scan this machine for engines on their usual ports, or add one below by its address.</p>\n            </div>\n          </section>\n\n          <div class=\"engines-side\">\n            <section class=\"panel card discover-panel\" aria-labelledby=\"discover-heading\">\n              <header class=\"panel-head\">\n                <div>\n                  <h2 id=\"discover-heading\">Scan this machine</h2>\n                  <p id=\"discover-hint\" class=\"hint\">Looks for well-known local engines on their usual ports — Ollama on 11434, ComfyUI on 8188, AUTOMATIC1111 on 7860 and a few others. Nothing leaves this computer.</p>\n                </div>\n                <button type=\"button\" id=\"btn-discover\" class=\"btn\" aria-controls=\"discover-result\" aria-describedby=\"discover-hint\">Discover engines</button>\n              </header>\n              <div id=\"discover-result\" class=\"discover-result\" role=\"status\" aria-live=\"polite\">\n                <p class=\"placeholder\">No scan yet. Press “Discover engines” to look on localhost.</p>\n              </div>\n            </section>\n\n            <form id=\"form-engine\" class=\"panel card engine-form\" aria-labelledby=\"engine-form-heading\" autocomplete=\"off\" novalidate>\n              <header class=\"panel-head\">\n                <div>\n                  <h2 id=\"engine-form-heading\">Add an engine</h2>\n                  <p class=\"hint\">Point jackfield at an engine by address. Settings are kept in your local data folder and never sent anywhere else.</p>\n                </div>\n              </header>\n              <div class=\"field-grid\">\n                <div class=\"field\">\n                  <label for=\"eng-kind\">Kind</label>\n                  <select id=\"eng-kind\" name=\"kind\">\n                    <option value=\"ollama\">Ollama — language model</option>\n                    <option value=\"openai\">OpenAI-compatible — language model</option>\n                    <option value=\"stt\">Speech to text</option>\n                    <option value=\"tts\">Text to speech</option>\n                    <option value=\"comfyui\">ComfyUI — image</option>\n                    <option value=\"a1111\">AUTOMATIC1111 / Forge — image</option>\n                    <option value=\"demo\">Demo — simulated, no server needed</option>\n                  </select>\n                </div>\n                <div class=\"field\">\n                  <label for=\"eng-name\">Name <span class=\"optional\">optional</span></label>\n                  <input id=\"eng-name\" name=\"name\" type=\"text\" maxlength=\"60\" placeholder=\"Ollama on this machine\">\n                </div>\n                <div class=\"field field-wide\">\n                  <label for=\"eng-url\">Address</label>\n                  <input id=\"eng-url\" name=\"url\" type=\"url\" inputmode=\"url\" spellcheck=\"false\" autocapitalize=\"off\" placeholder=\"http://127.0.0.1:11434\" aria-describedby=\"eng-url-hint\">\n                  <p class=\"hint\" id=\"eng-url-hint\">Full URL including <code>http://</code>. Demo engines need no address.</p>\n                </div>\n                <div class=\"field field-wide\">\n                  <label for=\"eng-config\">Settings <span class=\"optional\">JSON, optional</span></label>\n                  <textarea id=\"eng-config\" name=\"config\" rows=\"3\" spellcheck=\"false\" placeholder='{\"defaultModel\": \"\"}' aria-describedby=\"eng-config-hint\"></textarea>\n                  <p class=\"hint\" id=\"eng-config-hint\">Optional JSON, such as <code>{\"defaultModel\": \"llama3.2\"}</code>. For ComfyUI, put your API workflow in <code>workflowJson</code>.</p>\n                </div>\n              </div>\n              <div class=\"form-actions\">\n                <button type=\"submit\" id=\"eng-submit\" class=\"btn btn-primary\">Add engine</button>\n              </div>\n            </form>\n          </div>\n        </div>\n      </section>\n\n      <!-- ============================== API ============================== -->\n      <section class=\"view\" id=\"view-api\" hidden aria-labelledby=\"api-title\">\n        <header class=\"view-head\">\n          <div class=\"view-head-text\">\n            <p class=\"eyebrow\">Reference</p>\n            <h1 id=\"api-title\">HTTP API</h1>\n            <p class=\"lead\">Everything this page does goes through a small JSON API on the same address. Scripts, shortcuts and other tools can start runs and read results with plain HTTP.</p>\n          </div>\n        </header>\n        <div id=\"api-content\" class=\"api-content\">\n          <section class=\"panel card\" aria-labelledby=\"api-basics-heading\">\n            <header class=\"panel-head\">\n              <div>\n                <h2 id=\"api-basics-heading\">Basics</h2>\n                <p class=\"hint\">Requests and replies are JSON unless noted. Errors come back as <code>{\"error\": \"…\"}</code> with a matching status code.</p>\n              </div>\n            </header>\n            <p>Use the address shown in the terminal when jackfield starts — <code>http://127.0.0.1:4340</code> by default. If the server was started with a token or is bound beyond localhost, send it as <code>X-Jackfield-Token</code>, as <code>Authorization: Bearer &lt;token&gt;</code>, or open the page once with <code>?token=…</code> to receive the <code>jf_token</code> cookie.</p>\n          </section>\n\n          <section class=\"panel card\" aria-labelledby=\"api-endpoints-heading\">\n            <header class=\"panel-head\">\n              <h2 id=\"api-endpoints-heading\">Endpoints</h2>\n            </header>\n            <div class=\"table-wrap\" role=\"region\" aria-label=\"API endpoints\" tabindex=\"0\">\n              <table class=\"api-table\">\n                <caption class=\"hint\">Main routes. Uploads take a raw body with the file's own content type; artifacts are served back as files.</caption>\n                <thead>\n                  <tr><th scope=\"col\">Method</th><th scope=\"col\">Path</th><th scope=\"col\">What it does</th></tr>\n                </thead>\n                <tbody>\n                  <tr><td><code>GET</code></td><td><code>/api/healthz</code></td><td>Liveness check: name and version.</td></tr>\n                  <tr><td><code>GET</code></td><td><code>/api/state</code></td><td>Mode, engines with their status, pipelines and recent runs in one reply.</td></tr>\n                  <tr><td><code>GET</code> <code>POST</code></td><td><code>/api/pipelines</code></td><td>List pipelines, or create one from <code>{\"name\", \"description\", \"inputs\", \"steps\"}</code>.</td></tr>\n                  <tr><td><code>GET</code> <code>PUT</code> <code>DELETE</code></td><td><code>/api/pipelines/:id</code></td><td>Read, replace or remove a pipeline.</td></tr>\n                  <tr><td><code>POST</code></td><td><code>/api/pipelines/:id/duplicate</code></td><td>Copy a pipeline so a starter can be changed without losing the original.</td></tr>\n                  <tr><td><code>POST</code></td><td><code>/api/runs</code></td><td>Start a run with <code>{\"pipelineId\", \"inputs\"}</code>. Answers 202 with the queued run.</td></tr>\n                  <tr><td><code>GET</code></td><td><code>/api/runs</code></td><td>List recent runs, newest first. Accepts <code>limit</code> and <code>pipelineId</code>.</td></tr>\n                  <tr><td><code>GET</code> <code>DELETE</code></td><td><code>/api/runs/:id</code></td><td>Read a run with every step and output, or delete it together with its artifacts.</td></tr>\n                  <tr><td><code>POST</code></td><td><code>/api/runs/:id/cancel</code></td><td>Stop a queued or running run.</td></tr>\n                  <tr><td><code>GET</code></td><td><code>/api/stream</code></td><td>Server-sent events: <code>hello</code> on connect, then a <code>run</code> event whenever a run changes.</td></tr>\n                  <tr><td><code>GET</code> <code>POST</code></td><td><code>/api/engines</code></td><td>List registered engines, or register one with <code>{\"kind\", \"name\", \"url\", \"config\"}</code>.</td></tr>\n                  <tr><td><code>GET</code> <code>PATCH</code> <code>DELETE</code></td><td><code>/api/engines/:id</code></td><td>Read an engine (checking it again), change it, or remove it. <code>POST /api/engines/:id/refresh</code> checks it again without changing anything.</td></tr>\n                  <tr><td><code>POST</code></td><td><code>/api/engines/discover</code></td><td>Probe this machine for engines on their usual ports. Pass <code>{\"add\": true}</code> to register what it finds.</td></tr>\n                  <tr><td><code>POST</code></td><td><code>/api/uploads?name=…</code></td><td>Upload audio or an image (20 MB at most) and get an artifact id to pass as an audio or image input.</td></tr>\n                  <tr><td><code>GET</code></td><td><code>/api/artifacts/:id</code></td><td>Play or download a finished file. Add <code>?download=1</code> to save it.</td></tr>\n                </tbody>\n              </table>\n            </div>\n          </section>\n\n          <section class=\"panel card\" aria-labelledby=\"api-example-heading\">\n            <header class=\"panel-head\">\n              <h2 id=\"api-example-heading\">Start a run from a terminal</h2>\n            </header>\n<pre class=\"code-block\"><code># health check\ncurl -s http://127.0.0.1:4340/api/healthz\n\n# start a pipeline (use an id from GET /api/pipelines;\n# \"question\" is the input of the starter \"Ask a local model\")\ncurl -s -X POST http://127.0.0.1:4340/api/runs \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"pipelineId\":\"pip_…\",\"inputs\":{\"question\":\"Why is the sky blue?\"}}'\n\n# watch it run\ncurl -s http://127.0.0.1:4340/api/runs/run_…</code></pre>\n            <p class=\"hint\">The reply from <code>POST /api/runs</code> includes the run id. Replace <code>pip_…</code> and <code>run_…</code> with real ids from your own instance. The commands are written for bash or zsh; in PowerShell use <code>curl.exe</code> and put the JSON on one line.</p>\n          </section>\n        </div>\n      </section>\n    </main>\n\n    <div id=\"toast\" class=\"toast\" role=\"status\" aria-live=\"polite\" aria-atomic=\"true\"></div>\n  </div>\n</body>\n</html>\n","css":"/* jackfield — \"workbench / patch panel\" design system. Hand-written, zero external assets. */\n\n:root {\n  --bg: #EFEAE1;\n  --surface: #FBFAF6;\n  --white: #FFFFFF;\n  --ink: #1C1B18;\n  --muted: #6E6A60;\n  --faint: #8F897D;\n  --line: rgba(28, 27, 24, 0.16);\n  --line-soft: rgba(28, 27, 24, 0.09);\n  --line-strong: rgba(28, 27, 24, 0.34);\n  --side: #1E1F22;\n  --side-2: #2A2C31;\n  --side-text: #EFEAE1;\n  --side-muted: #9C9A94;\n  --orange: #E4572E;\n  --orange-deep: #C4441F;\n  --orange-soft: #FBE3DA;\n  --teal: #1E7F78;\n  --teal-soft: #D9ECE9;\n  --mustard: #D9A21B;\n  --mustard-soft: #F6EBCF;\n  --blue: #4C7FB8;\n  --blue-soft: #DDE8F3;\n  --grey: #8A8377;\n  --grey-soft: #E9E4DA;\n  --ok: #2F7D4F;\n  --ok-soft: #DCEFE2;\n  --err: #C23B2A;\n  --err-soft: #F8DEDA;\n  --font-sans: ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif;\n  --font-mono: ui-monospace, \"Cascadia Mono\", Consolas, \"SF Mono\", Menlo, monospace;\n  --radius: 10px;\n  --radius-sm: 7px;\n  --shadow-hard: 3px 3px 0 rgba(28, 27, 24, 0.12);\n  --shadow-btn: 2px 2px 0 var(--ink);\n  --shadow-card: 0 3px 0 rgba(28, 27, 24, 0.10), 0 1px 0 rgba(28, 27, 24, 0.08);\n  --side-w: 224px;\n}\n\n*, *::before, *::after { box-sizing: border-box; }\n[hidden] { display: none !important; }\nhtml { -webkit-text-size-adjust: 100%; }\nbody {\n  margin: 0;\n  background: var(--bg);\n  color: var(--ink);\n  font-family: var(--font-sans);\n  font-size: 15px;\n  line-height: 1.5;\n  -webkit-font-smoothing: antialiased;\n}\nh1, h2, h3, h4 { margin: 0; font-weight: 800; letter-spacing: -0.02em; line-height: 1.12; }\np { margin: 0; }\nul, ol { margin: 0; padding: 0; }\na { color: var(--ink); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }\na:hover { color: var(--orange-deep); }\nbutton, input, select, textarea { font: inherit; color: inherit; }\nimg, svg, canvas, audio { display: block; max-width: 100%; }\ncode, pre, .mono { font-family: var(--font-mono); }\n:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; border-radius: 4px; }\n::selection { background: var(--mustard-soft); color: var(--ink); }\n\n.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }\n.skip-link { position: absolute; left: -9999px; top: 0; z-index: 100; background: var(--ink); color: var(--side-text); font-weight: 700; padding: 10px 16px; border-radius: 0 0 8px 0; text-decoration: none; }\n.skip-link:focus { left: 0; }\n\n/* ---------- shell ---------- */\n.app { min-height: 100vh; display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); }\n.sidebar {\n  position: sticky; top: 0; align-self: start; height: 100vh; display: flex; flex-direction: column; gap: 18px;\n  padding: 20px 14px 16px; background: var(--side); color: var(--side-text); z-index: 40;\n}\n.brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--side-text); padding: 2px 6px; }\n.brand:hover { color: #fff; }\n.brand-tile { width: 38px; height: 38px; border-radius: 10px; background: var(--side-2); border: 1.5px solid rgba(239, 234, 225, 0.22); display: grid; place-items: center; flex: none; box-shadow: 0 0 0 3px rgba(228, 87, 46, 0.14); }\n.brand-mark { width: 28px; height: 28px; }\n.brand-name { font-weight: 800; font-size: 1.32rem; letter-spacing: -0.03em; }\n.nav { display: flex; flex-direction: column; gap: 3px; flex: 1; }\n.nav-link {\n  display: flex; align-items: center; gap: 11px; min-height: 42px; padding: 9px 11px; border-radius: 9px;\n  color: var(--side-muted); text-decoration: none; font-weight: 650; font-size: 0.93rem; position: relative;\n  transition: background-color 0.14s ease, color 0.14s ease;\n}\n.nav-link:hover { background: var(--side-2); color: var(--side-text); }\n.nav-link[aria-current=\"page\"] { background: var(--side-2); color: #fff; }\n.nav-link[aria-current=\"page\"]::before { content: \"\"; position: absolute; left: -14px; top: 9px; bottom: 9px; width: 4px; border-radius: 0 4px 4px 0; background: var(--orange); }\n.nav-link[aria-current=\"page\"] .nav-icon { color: var(--orange); }\n.nav-icon { flex: none; color: var(--side-muted); }\n.sidebar-foot { border-top: 1px solid rgba(239, 234, 225, 0.14); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }\n.chips { display: flex; flex-wrap: wrap; gap: 6px; }\n.chip { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; font-family: var(--font-mono); font-size: 0.7rem; font-weight: 600; border: 1px solid rgba(239, 234, 225, 0.2); background: var(--side-2); color: var(--side-muted); white-space: nowrap; }\n.chip-mode { color: var(--mustard); border-color: rgba(217, 162, 27, 0.45); }\n.chip-engines.is-online { color: #9FE0B4; border-color: rgba(132, 190, 143, 0.4); }\n.chip-engines.is-offline { color: #F2A493; border-color: rgba(226, 114, 91, 0.4); }\n.sidebar-note { color: var(--side-muted); font-size: 0.72rem; line-height: 1.4; }\n\n.main { min-width: 0; padding: 30px clamp(16px, 3.2vw, 44px) 64px; max-width: 1280px; width: 100%; }\n.view { animation: view-in 0.18s ease both; }\n@keyframes view-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }\n\n.conn-banner { background: var(--err-soft); border: 1.5px solid var(--err); color: #7E1F12; border-radius: var(--radius); padding: 11px 14px; margin-bottom: 16px; font-size: 0.9rem; }\n.conn-banner strong { font-weight: 800; }\n\n/* ---------- headings ---------- */\n.view-head { margin-bottom: 22px; display: flex; align-items: flex-end; justify-content: space-between; gap: 16px 24px; flex-wrap: wrap; }\n.view-head-text { min-width: 0; flex: 1 1 420px; }\n.eyebrow { font-family: var(--font-mono); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--orange-deep); margin-bottom: 8px; }\n.view-head h1, .desk-hero h1 { font-size: clamp(1.75rem, 3.2vw, 2.55rem); letter-spacing: -0.035em; margin-bottom: 8px; text-wrap: balance; }\n.lead { color: var(--muted); max-width: 66ch; font-size: 0.98rem; }\n.view-kicker { font-family: var(--font-mono); font-size: 0.68rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); font-weight: 700; margin-bottom: 4px; }\n.view-head h2 { font-size: clamp(1.4rem, 2.4vw, 1.9rem); margin-bottom: 4px; }\n.meta { color: var(--faint); font-family: var(--font-mono); font-size: 0.76rem; }\n.crumbs { margin-bottom: 8px; font-size: 0.84rem; font-weight: 650; }\n.crumbs a { text-decoration: none; color: var(--muted); }\n.crumbs a:hover { color: var(--ink); }\n.view-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }\n\n/* ---------- buttons ---------- */\n.btn {\n  display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 40px; padding: 8px 15px;\n  border-radius: 8px; border: 2px solid var(--ink); background: var(--white); color: var(--ink);\n  font-weight: 750; font-size: 0.9rem; cursor: pointer; text-decoration: none; white-space: nowrap;\n  box-shadow: var(--shadow-btn); transition: transform 0.06s ease, box-shadow 0.06s ease, background-color 0.14s ease;\n}\n.btn:hover { background: var(--mustard-soft); color: var(--ink); }\n.btn:active { transform: translate(2px, 2px); box-shadow: 0 0 0 var(--ink); }\n.btn[disabled] { opacity: 0.55; cursor: not-allowed; transform: none; }\n.btn-primary { background: var(--orange); color: #fff; }\n.btn-primary:hover { background: var(--orange-deep); color: #fff; }\n.btn-danger { background: var(--white); color: var(--err); border-color: var(--err); box-shadow: 2px 2px 0 var(--err); }\n.btn-danger:hover { background: var(--err-soft); color: var(--err); }\n.btn-small { min-height: 32px; padding: 4px 11px; font-size: 0.82rem; box-shadow: 1.5px 1.5px 0 var(--ink); }\n.btn-quiet { border-color: var(--line-strong); box-shadow: none; background: transparent; }\n.btn-quiet:hover { background: var(--white); }\n.btn-block { width: 100%; }\n.icon-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 7px; border: 1.5px solid var(--line-strong); background: var(--white); cursor: pointer; font-weight: 800; line-height: 1; color: var(--muted); padding: 0; }\n.icon-btn:hover { border-color: var(--ink); color: var(--ink); background: var(--mustard-soft); }\n.icon-btn[disabled] { opacity: 0.35; cursor: not-allowed; }\n.icon-btn.is-danger:hover { border-color: var(--err); color: var(--err); background: var(--err-soft); }\n\n/* ---------- cards & panels ---------- */\n.card { background: var(--white); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-card); }\n.panel { padding: 18px 20px 20px; margin-bottom: 16px; }\n.panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; margin-bottom: 12px; flex-wrap: wrap; }\n.panel-head h2, .panel-head h3 { font-size: 1.08rem; letter-spacing: -0.015em; }\n.panel-link { font-size: 0.82rem; font-weight: 700; color: var(--muted); text-decoration: none; border-bottom: 1.5px dotted var(--line-strong); padding-bottom: 1px; white-space: nowrap; }\n.panel-link:hover { color: var(--orange-deep); border-color: var(--orange-deep); }\n.hint { color: var(--muted); font-size: 0.82rem; margin-top: 3px; line-height: 1.45; }\n.hint code, .empty code, .lead code { background: var(--grey-soft); border-radius: 4px; padding: 1px 5px; font-size: 0.82em; }\n.placeholder { color: var(--faint); font-size: 0.9rem; padding: 8px 0; }\n.empty { text-align: center; padding: 20px 14px 16px; color: var(--muted); border: 1.5px dashed var(--line-strong); border-radius: var(--radius); background: rgba(255, 255, 255, 0.45); }\n.empty-title { font-weight: 800; color: var(--ink); margin-bottom: 4px; font-size: 1rem; }\n.empty-body { font-size: 0.88rem; max-width: 44ch; margin: 0 auto 12px; }\n.hidden { display: none !important; }\n\n/* ---------- desk ---------- */\n.desk-hero { display: block; margin-bottom: 20px; }\n.stat-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0 0 16px; }\n.stat { padding: 13px 16px 12px; display: flex; flex-direction: column; gap: 2px; position: relative; overflow: hidden; }\n.stat::before { content: \"\"; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--ink); opacity: 0.85; }\n.stat:nth-child(1)::before { background: var(--orange); }\n.stat:nth-child(2)::before { background: var(--teal); }\n.stat:nth-child(3)::before { background: var(--blue); }\n.stat-label { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.13em; text-transform: uppercase; color: var(--faint); }\n.stat-value { margin: 0; font-size: 1.55rem; font-weight: 800; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }\n.desk-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 16px; align-items: start; }\n.desk-quick { grid-row: span 2; margin-bottom: 0; }\n.desk-engines-panel, .desk-recent { margin-bottom: 0; }\n.quick-pipelines { display: flex; flex-direction: column; gap: 10px; }\n.quick-card { border: 1px solid var(--line); border-radius: 9px; padding: 12px 13px; background: var(--surface); display: flex; flex-direction: column; gap: 7px; }\n.quick-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }\n.quick-title { font-weight: 800; font-size: 0.98rem; }\n.quick-desc { color: var(--muted); font-size: 0.84rem; }\n.quick-steps { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }\n.quick-run { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin-top: 2px; }\n.quick-run .field { flex: 1 1 200px; min-width: 0; }\n.quick-run input[type=\"text\"] { min-height: 38px; }\n.quick-run .btn { flex: none; }\n.desk-engines { display: flex; flex-direction: column; gap: 2px; }\n.eng-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line-soft); min-width: 0; }\n.eng-row:first-child { border-top: 0; padding-top: 2px; }\n.eng-row-main { min-width: 0; flex: 1; display: flex; flex-direction: column; }\n.eng-row-name { font-weight: 700; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.eng-row-sub { color: var(--faint); font-size: 0.76rem; font-family: var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.eng-row-count { font-family: var(--font-mono); font-size: 0.74rem; color: var(--muted); white-space: nowrap; }\n.recent-runs { display: flex; flex-direction: column; gap: 2px; }\n.recent-row { display: flex; align-items: center; gap: 10px; padding: 8px 6px; margin: 0 -6px; border-radius: 7px; text-decoration: none; color: var(--ink); border-top: 1px solid var(--line-soft); }\n.recent-row:first-child { border-top: 0; }\n.recent-row:hover { background: var(--surface); }\n.recent-main { min-width: 0; flex: 1; display: flex; flex-direction: column; }\n.recent-title { font-weight: 700; font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.recent-sub { color: var(--faint); font-size: 0.76rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.recent-time { color: var(--faint); font-family: var(--font-mono); font-size: 0.72rem; white-space: nowrap; }\n\n/* LEDs */\n.led { width: 10px; height: 10px; border-radius: 50%; background: #B9B3A7; flex: none; box-shadow: inset 0 0 0 1.5px rgba(28, 27, 24, 0.25); }\n.led-on { background: #3FA766; box-shadow: 0 0 0 3px rgba(63, 167, 102, 0.2), inset 0 0 0 1.5px rgba(28, 27, 24, 0.2); animation: led-breathe 2.8s ease-in-out infinite; }\n.led-off { background: #B9B3A7; }\n@keyframes led-breathe { 0%, 100% { box-shadow: 0 0 0 3px rgba(63, 167, 102, 0.22), inset 0 0 0 1.5px rgba(28, 27, 24, 0.2); } 50% { box-shadow: 0 0 0 6px rgba(63, 167, 102, 0.05), inset 0 0 0 1.5px rgba(28, 27, 24, 0.2); } }\n\n/* ---------- type tags & jacks ---------- */\n.type-tag { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 6px; border-radius: 999px; font-family: var(--font-mono); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; white-space: nowrap; border: 1.5px solid transparent; }\n.jack { display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: var(--grey); border: 2.5px solid var(--ink); flex: none; }\n.type-llm, .jack-llm { --c: var(--orange); --cs: var(--orange-soft); }\n.type-stt, .jack-stt { --c: var(--teal); --cs: var(--teal-soft); }\n.type-tts, .jack-tts { --c: #A87A0A; --cs: var(--mustard-soft); }\n.type-image, .jack-image { --c: var(--blue); --cs: var(--blue-soft); }\n.type-template, .jack-template { --c: var(--grey); --cs: var(--grey-soft); }\n.type-output, .jack-output { --c: var(--ink); --cs: var(--grey-soft); }\n.jack { background: var(--c, var(--grey)); }\n.type-tag { background: var(--cs); color: var(--ink); border-color: var(--c); }\n.type-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); display: inline-block; flex: none; }\n\n/* ---------- status badges ---------- */\n.run-status-badge, .status-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; font-family: var(--font-mono); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; border: 1.5px solid var(--line-strong); background: var(--grey-soft); color: var(--ink); white-space: nowrap; }\n.status-succeeded, .status-done { background: var(--ok-soft); border-color: var(--ok); color: #1E5B38; }\n.status-failed { background: var(--err-soft); border-color: var(--err); color: #8E2415; }\n.status-running { background: var(--mustard-soft); border-color: #A87A0A; color: #6B4E06; }\n.status-queued { background: var(--grey-soft); border-color: var(--line-strong); color: var(--muted); }\n.status-cancelled, .status-skipped, .status-pending { background: var(--grey-soft); border-color: var(--line); color: var(--muted); }\n.status-running::before { content: \"\"; width: 6px; height: 6px; border-radius: 50%; background: #A87A0A; animation: blink 1s steps(2, start) infinite; }\n@keyframes blink { to { visibility: hidden; } }\n\n/* ---------- pipelines list ---------- */\n.pipeline-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }\n.pipe-card { padding: 16px 17px 14px; display: flex; flex-direction: column; gap: 8px; background: var(--white); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-card); position: relative; }\n.pipe-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }\n.pipe-title { font-size: 1.06rem; font-weight: 800; letter-spacing: -0.015em; overflow-wrap: anywhere; }\n.pipe-badge { font-family: var(--font-mono); font-size: 0.62rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); white-space: nowrap; }\n.pipe-desc { color: var(--muted); font-size: 0.86rem; min-height: 2.5em; overflow-wrap: anywhere; }\n.pipe-steps { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }\n.pipe-arrow { color: var(--faint); font-family: var(--font-mono); font-size: 0.72rem; }\n.pipe-meta { color: var(--faint); font-size: 0.78rem; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }\n.pipe-actions { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line-soft); }\n.pipe-actions .btn { min-height: 34px; padding: 4px 11px; font-size: 0.82rem; box-shadow: 1.5px 1.5px 0 var(--ink); }\n\n/* ---------- forms ---------- */\n.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }\n.field > label, .field-label { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.11em; text-transform: uppercase; color: var(--muted); }\n.optional { font-weight: 500; letter-spacing: 0.02em; text-transform: none; color: var(--faint); font-family: var(--font-sans); font-size: 0.76rem; }\n.field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }\n.field-wide { grid-column: 1 / -1; }\ninput[type=\"text\"], input[type=\"url\"], input[type=\"number\"], input[type=\"password\"], input[type=\"search\"], select, textarea {\n  width: 100%; padding: 9px 11px; min-height: 40px; border: 1.5px solid var(--line-strong); border-radius: 8px; background: var(--white); color: var(--ink); font-size: 0.92rem;\n  transition: border-color 0.14s ease, box-shadow 0.14s ease;\n}\ntextarea { resize: vertical; min-height: 64px; line-height: 1.5; }\ninput:hover, select:hover, textarea:hover { border-color: var(--ink); }\ninput:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; border-color: var(--ink); box-shadow: 0 0 0 3px rgba(228, 87, 46, 0.3); }\ninput::placeholder, textarea::placeholder { color: #A39C8F; }\n.input-error { border-color: var(--err) !important; box-shadow: 0 0 0 3px rgba(194, 59, 42, 0.18) !important; }\n.form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }\ntextarea.code, input.code, .code-input { font-family: var(--font-mono); font-size: 0.8rem; line-height: 1.5; }\n.checkbox-line { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; font-size: 0.86rem; cursor: pointer; }\n.checkbox-line input { width: 17px; height: 17px; accent-color: var(--orange); }\n\n/* ---------- editor ---------- */\n.editor-layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(280px, 0.9fr); gap: 16px; align-items: start; }\n.editor-side { position: sticky; top: 16px; }\n.editor-inputs { display: flex; flex-direction: column; gap: 8px; }\n.input-row { display: grid; grid-template-columns: 1.1fr 1.2fr 0.8fr auto auto; gap: 8px; align-items: end; padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }\n.input-row .field > label { font-size: 0.6rem; }\n.input-row .check { padding-bottom: 9px; }\n.input-row input, .input-row select { min-height: 36px; padding: 6px 8px; font-size: 0.86rem; }\n.editor-steps-panel { overflow: visible; }\n.step-palette { display: none; flex-wrap: wrap; gap: 7px; padding: 11px; border: 1.5px dashed var(--line-strong); border-radius: 10px; background: var(--surface); margin-bottom: 12px; }\n.step-palette.is-open { display: flex; }\n.palette-btn { display: inline-flex; align-items: center; gap: 7px; padding: 7px 11px; border-radius: 8px; border: 1.5px solid var(--ink); background: var(--white); font-weight: 700; font-size: 0.82rem; cursor: pointer; box-shadow: 1.5px 1.5px 0 var(--ink); }\n.palette-btn:hover { background: var(--mustard-soft); }\n.palette-btn:active { transform: translate(1.5px, 1.5px); box-shadow: none; }\n.pipeline-steps { display: flex; flex-direction: column; }\n.step-card { position: relative; border: 1.5px solid var(--ink); border-left: 7px solid var(--c, var(--grey)); border-radius: 10px; background: var(--white); padding: 12px 13px 12px; box-shadow: var(--shadow-hard); }\n.step-card.type-llm, .run-step.type-llm { --c: var(--orange); --cs: var(--orange-soft); }\n.step-card.type-stt, .run-step.type-stt { --c: var(--teal); --cs: var(--teal-soft); }\n.step-card.type-tts, .run-step.type-tts { --c: #C08A10; --cs: var(--mustard-soft); }\n.step-card.type-image, .run-step.type-image { --c: var(--blue); --cs: var(--blue-soft); }\n.step-card.type-template, .run-step.type-template { --c: var(--grey); --cs: var(--grey-soft); }\n.step-card.type-output, .run-step.type-output { --c: var(--ink); --cs: var(--grey-soft); }\n.step-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }\n.step-num { font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700; color: var(--faint); }\n.step-title-input { flex: 1 1 150px; min-width: 0; font-weight: 750; min-height: 34px !important; padding: 4px 8px !important; }\n.step-actions { display: flex; gap: 4px; margin-left: auto; }\n.step-actions .icon-btn { width: 28px; height: 28px; font-size: 0.8rem; }\n.step-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 12px; }\n.step-body .span-2 { grid-column: 1 / -1; }\n.step-body .field > label { font-size: 0.6rem; }\n.step-body input, .step-body select, .step-body textarea { min-height: 36px; padding: 6px 9px; font-size: 0.86rem; }\n.step-body textarea { min-height: 58px; }\n.cable { height: 26px; margin-left: 34px; width: 40px; flex: none; display: block; overflow: visible; }\n.cable path { fill: none; stroke-width: 4; stroke-linecap: round; stroke: var(--c, var(--grey)); }\n.cable circle { fill: var(--c, var(--grey)); stroke: var(--ink); stroke-width: 2; }\n\n/* run panel in editor */\n.run-panel .run-form { display: flex; flex-direction: column; gap: 10px; }\n.run-inputs { display: flex; flex-direction: column; gap: 10px; }\n.run-inputs .field > label { text-transform: none; letter-spacing: 0; font-family: var(--font-sans); font-size: 0.82rem; font-weight: 700; color: var(--ink); }\n.file-pick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }\n.file-pick input[type=\"file\"] { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }\n.file-pick label.btn { cursor: pointer; }\n.file-name { font-family: var(--font-mono); font-size: 0.76rem; color: var(--muted); overflow-wrap: anywhere; }\n.run-actions { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }\n.btn-run { width: 100%; min-height: 44px; font-size: 0.98rem; }\n.run-status { margin-top: 12px; }\n.run-status-card { border: 1px solid var(--line); border-radius: 9px; padding: 11px 12px; background: var(--surface); display: flex; flex-direction: column; gap: 6px; }\n.run-status-card a { font-weight: 750; }\n.run-status-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.84rem; color: var(--muted); }\n\n/* ---------- runs ---------- */\n.runs-layout { display: grid; grid-template-columns: minmax(260px, 0.85fr) minmax(0, 1.6fr); gap: 16px; align-items: start; }\n.runs-list { display: flex; flex-direction: column; gap: 8px; }\n.run-item { display: flex; flex-direction: column; gap: 6px; width: 100%; text-align: left; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--white); cursor: pointer; box-shadow: 0 2px 0 rgba(28, 27, 24, 0.08); text-decoration: none; color: var(--ink); }\n.run-item:hover { border-color: var(--ink); }\n.run-item.is-active { border-color: var(--ink); box-shadow: var(--shadow-hard); background: #FFFDF6; }\n.run-item-top { display: flex; align-items: center; gap: 8px; justify-content: space-between; }\n.run-item-title { font-weight: 750; font-size: 0.92rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.run-item-preview { color: var(--muted); font-size: 0.82rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.run-item-meta { color: var(--faint); font-family: var(--font-mono); font-size: 0.7rem; display: flex; gap: 8px; flex-wrap: wrap; }\n.run-detail-panel { min-height: 220px; }\n.run-detail { display: flex; flex-direction: column; gap: 12px; }\n.run-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }\n.run-detail-title { font-size: 1.25rem; font-weight: 800; letter-spacing: -0.02em; }\n.run-detail-meta { color: var(--faint); font-family: var(--font-mono); font-size: 0.74rem; display: flex; flex-wrap: wrap; gap: 6px 12px; }\n.run-detail-actions { display: flex; gap: 7px; flex-wrap: wrap; }\n.run-error { border: 1.5px solid var(--err); background: var(--err-soft); color: #7E1F12; border-radius: 9px; padding: 9px 12px; font-size: 0.88rem; overflow-wrap: anywhere; }\n.run-steps { display: flex; flex-direction: column; }\n.run-step { border: 1px solid var(--line); border-left: 6px solid var(--c, var(--grey)); border-radius: 10px; background: var(--white); padding: 11px 13px 11px; }\n.run-step-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 3px; }\n.run-step-title { font-weight: 750; font-size: 0.94rem; }\n.run-step-meta { color: var(--faint); font-family: var(--font-mono); font-size: 0.72rem; display: flex; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 4px; }\n.run-step-error { color: #8E2415; font-size: 0.86rem; margin-top: 4px; overflow-wrap: anywhere; }\n.run-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.92rem; line-height: 1.55; background: var(--surface); border: 1px solid var(--line-soft); border-radius: 8px; padding: 9px 11px; margin-top: 6px; }\n.run-step .run-text { font-family: var(--font-sans); }\n.artifact-box { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }\n.artifact-img { max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); }\n.artifact-audio { width: 100%; max-width: 460px; height: 40px; }\n.artifact-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }\n.artifact-actions a { font-size: 0.8rem; font-weight: 700; }\n.copy-btn { min-height: 28px; padding: 3px 9px; font-size: 0.74rem; }\n.run-output { border: 2px solid var(--ink); border-radius: 10px; padding: 13px 14px; background: #FFFDF6; box-shadow: var(--shadow-hard); }\n.run-output-title { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.13em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }\n.run-output .run-text { background: transparent; border: 0; padding: 0; margin: 0; font-size: 0.98rem; }\n.run-summary-line { color: var(--muted); font-size: 0.86rem; }\n\n/* ---------- engines ---------- */\n.engines-layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 16px; align-items: start; }\n.engines-side .panel { margin-bottom: 16px; }\n.engine-list { display: flex; flex-direction: column; gap: 10px; }\n.engine-card { border: 1.5px solid var(--ink); border-radius: 10px; background: var(--white); padding: 13px 14px; box-shadow: var(--shadow-hard); display: flex; flex-direction: column; gap: 6px; }\n.engine-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }\n.engine-title { font-weight: 800; font-size: 1rem; }\n.engine-kind { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; padding: 2px 7px; border-radius: 5px; background: var(--grey-soft); color: var(--ink); border: 1px solid var(--line); }\n.engine-state { margin-left: auto; font-family: var(--font-mono); font-size: 0.7rem; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }\n.engine-url { font-family: var(--font-mono); font-size: 0.76rem; color: var(--muted); overflow-wrap: anywhere; }\n.engine-models { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }\n.model-chip { font-family: var(--font-mono); font-size: 0.72rem; padding: 2px 7px; border-radius: 5px; background: var(--surface); border: 1px solid var(--line); color: var(--ink); }\n.model-chip-more { color: var(--faint); background: transparent; border-style: dashed; }\n.engine-error { color: #8E2415; font-size: 0.8rem; overflow-wrap: anywhere; }\n.engine-actions { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 4px; padding-top: 9px; border-top: 1px solid var(--line-soft); }\n.engine-actions .btn { min-height: 30px; padding: 3px 10px; font-size: 0.78rem; box-shadow: 1.5px 1.5px 0 var(--ink); }\n.discover-result { display: flex; flex-direction: column; gap: 7px; }\n.found-item { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 0.85rem; }\n.found-item .mono { font-size: 0.76rem; color: var(--muted); overflow-wrap: anywhere; }\n.discover-note { color: var(--muted); font-size: 0.84rem; }\n\n/* ---------- API view ---------- */\n.api-content .panel p { color: var(--muted); font-size: 0.92rem; margin-bottom: 8px; }\n.api-content .panel p:last-child { margin-bottom: 0; }\n.table-wrap { overflow-x: auto; }\n.api-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; min-width: 560px; }\n.api-table caption { text-align: left; color: var(--muted); font-size: 0.8rem; padding-bottom: 8px; }\n.api-table th { text-align: left; font-family: var(--font-mono); font-size: 0.64rem; font-weight: 700; letter-spacing: 0.11em; text-transform: uppercase; color: var(--faint); padding: 6px 10px 8px; border-bottom: 2px solid var(--ink); white-space: nowrap; }\n.api-table td { padding: 8px 10px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }\n.api-table td code { font-size: 0.8rem; background: var(--surface); border: 1px solid var(--line-soft); border-radius: 4px; padding: 1px 5px; white-space: nowrap; }\n.code-block { background: var(--side); color: #EDE7DB; border-radius: 10px; padding: 13px 15px; overflow-x: auto; font-size: 0.8rem; line-height: 1.6; margin: 8px 0 10px; border: 1.5px solid var(--ink); }\n.code-block code { font-family: var(--font-mono); }\n\n/* ---------- toast ---------- */\n.toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 16px); opacity: 0; pointer-events: none; background: var(--ink); color: var(--side-text); padding: 10px 18px; border-radius: 999px; font-size: 0.88rem; font-weight: 650; box-shadow: 0 8px 24px -8px rgba(28, 27, 24, 0.5); z-index: 90; max-width: min(92vw, 540px); text-align: center; transition: opacity 0.18s ease, transform 0.18s ease; }\n.toast.is-visible { opacity: 1; transform: translate(-50%, 0); }\n.toast.is-error { background: var(--err); color: #fff; }\n\n/* ---------- responsive ---------- */\n@media (max-width: 1120px) {\n  .editor-layout { grid-template-columns: 1fr; }\n  .editor-side { position: static; }\n  .desk-grid { grid-template-columns: 1fr; }\n  .desk-quick { grid-row: auto; }\n  .runs-layout { grid-template-columns: 1fr; }\n  .engines-layout { grid-template-columns: 1fr; }\n}\n@media (max-width: 1023px) and (min-width: 721px) {\n  .app { grid-template-columns: 72px minmax(0, 1fr); }\n  .sidebar { padding: 16px 8px 12px; align-items: center; }\n  .brand-name, .nav-label, .sidebar-note { display: none; }\n  .brand { padding: 0; }\n  .nav { align-items: center; width: 100%; }\n  .nav-link { justify-content: center; width: 46px; padding: 10px 0; }\n  .nav-link[aria-current=\"page\"]::before { left: -8px; }\n  .chips { justify-content: center; }\n  .chip { font-size: 0.6rem; padding: 2px 6px; }\n  .sidebar-foot { align-items: center; width: 100%; }\n  .main { padding: 24px 20px 48px; }\n}\n@media (max-width: 720px) {\n  .app { grid-template-columns: minmax(0, 1fr); }\n  .sidebar { position: fixed; left: 0; right: 0; bottom: 0; top: auto; height: auto; width: 100%; flex-direction: row; align-items: center; padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px)); gap: 0; border-top: 1.5px solid rgba(239, 234, 225, 0.16); box-shadow: 0 -8px 24px -14px rgba(28, 27, 24, 0.5); }\n  .brand, .sidebar-foot { display: none; }\n  .nav { flex-direction: row; justify-content: space-around; gap: 0; width: 100%; }\n  .nav-link { flex: 1 1 0; flex-direction: column; gap: 3px; justify-content: center; padding: 5px 2px; min-height: 52px; font-size: 0.62rem; text-align: center; min-width: 0; }\n  .nav-link[aria-current=\"page\"]::before { left: 24%; right: 24%; top: -6px; bottom: auto; width: auto; height: 3px; border-radius: 0 0 3px 3px; }\n  .nav-icon { width: 19px; height: 19px; }\n  .main { padding: 18px 13px 92px; }\n  .stat-row { gap: 8px; }\n  .stat { padding: 11px 11px 10px; }\n  .stat-value { font-size: 1.3rem; }\n  .panel { padding: 14px 13px 15px; }\n  .view-head { margin-bottom: 16px; }\n  .view-actions { width: 100%; }\n  .editor-actions .btn { flex: 1 1 auto; }\n  .field-grid { grid-template-columns: 1fr; }\n  .input-row { grid-template-columns: 1fr 1fr; }\n  .input-row .field:nth-child(1), .input-row .field:nth-child(2) { grid-column: 1 / -1; }\n  .step-body { grid-template-columns: 1fr; }\n  .quick-run .btn { width: 100%; }\n  .toast { bottom: 86px; }\n  .api-table { min-width: 520px; }\n  .toast.is-visible { bottom: 82px; }\n}\n@media (max-width: 400px) {\n  .pipe-card { padding: 13px 12px; }\n  .input-row { grid-template-columns: 1fr; }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }\n  .led-on, .status-running::before { animation: none; }\n}\n","js":"","icon":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" width=\"64\" height=\"64\" role=\"img\" aria-label=\"jackfield\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <title>jackfield</title>\n  <!-- patch cable: ink S-curve with a short cream glint along its middle -->\n  <path d=\"M15 50 C15 34 49 30 49 14\" fill=\"none\" stroke=\"#1C1B18\" stroke-width=\"5.4\" stroke-linecap=\"round\"/>\n  <path d=\"M15 50 C15 34 49 30 49 14\" fill=\"none\" stroke=\"#EFEAE1\" stroke-width=\"1.7\" stroke-linecap=\"round\" pathLength=\"100\" stroke-dasharray=\"11 200\" stroke-dashoffset=\"-44\"/>\n  <!-- plugs: signal orange seated in the low-left socket, teal in the high-right socket -->\n  <circle cx=\"15\" cy=\"50\" r=\"10.5\" fill=\"#E4572E\" stroke=\"#1C1B18\" stroke-width=\"2.8\"/>\n  <circle cx=\"49\" cy=\"14\" r=\"10.5\" fill=\"#1E7F78\" stroke=\"#1C1B18\" stroke-width=\"2.8\"/>\n  <!-- cream glints on the plug sleeves -->\n  <path d=\"M7.6 48.05 A7.7 7.7 0 0 1 11.2 43.25\" fill=\"none\" stroke=\"#EFEAE1\" stroke-width=\"1.8\" stroke-linecap=\"round\"/>\n  <path d=\"M41.6 12.05 A7.7 7.7 0 0 1 45.2 7.25\" fill=\"none\" stroke=\"#EFEAE1\" stroke-width=\"1.8\" stroke-linecap=\"round\"/>\n  <!-- round jack faces: cream well with an ink pin hole -->\n  <circle cx=\"15\" cy=\"50\" r=\"4.6\" fill=\"#EFEAE1\"/>\n  <circle cx=\"15\" cy=\"50\" r=\"2.5\" fill=\"#1C1B18\"/>\n  <circle cx=\"49\" cy=\"14\" r=\"4.6\" fill=\"#EFEAE1\"/>\n  <circle cx=\"49\" cy=\"14\" r=\"2.5\" fill=\"#1C1B18\"/>\n</svg>\n"};
+module.exports = {"html":"<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <meta name=\"color-scheme\" content=\"light\">\n  <meta name=\"theme-color\" content=\"#1E1F22\">\n  <meta name=\"description\" content=\"jackfield — plug your local models together. A single-file, zero-dependency workbench for the local language, speech and image engines you already run.\">\n  <title>jackfield — plug your local models together</title>\n  <link rel=\"icon\" type=\"image/svg+xml\" href=\"/assets/icon.svg\">\n  <link rel=\"stylesheet\" href=\"/assets/app.css\">\n  <script src=\"/assets/app.js\" defer></script>\n</head>\n<body>\n  <div id=\"app\" class=\"app\">\n    <a class=\"skip-link\" href=\"#main\">Skip to content</a>\n\n    <aside id=\"sidebar\" class=\"sidebar\" aria-label=\"jackfield\">\n      <a class=\"brand\" href=\"#/desk\" title=\"jackfield — Desk\" aria-label=\"jackfield — Desk\">\n        <span class=\"brand-tile card\" aria-hidden=\"true\"><img id=\"brand-mark\" class=\"brand-mark\" src=\"/assets/icon.svg\" width=\"30\" height=\"30\" alt=\"\"></span>\n        <span class=\"brand-name\">jackfield</span>\n      </a>\n\n      <nav id=\"nav\" class=\"nav\" aria-label=\"Primary\">\n        <a class=\"nav-link\" data-view=\"desk\" href=\"#/desk\" title=\"Desk\" aria-label=\"Desk\" aria-controls=\"view-desk\" aria-current=\"page\">\n          <svg class=\"nav-icon\" viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><rect x=\"3.5\" y=\"3.5\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"13.5\" y=\"3.5\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3.5\" y=\"13.5\" width=\"7\" height=\"7\" rx=\"1.5\"/><circle cx=\"17\" cy=\"17\" r=\"3.5\"/></svg>\n          <span class=\"nav-label\">Desk</span>\n        </a>\n        <a class=\"nav-link\" data-view=\"pipelines\" href=\"#/pipelines\" title=\"Pipelines\" aria-label=\"Pipelines\" aria-controls=\"view-pipelines\">\n          <svg class=\"nav-icon\" viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><circle cx=\"6\" cy=\"17\" r=\"2.8\"/><circle cx=\"18\" cy=\"7\" r=\"2.8\"/><path d=\"M6 14.2C6 9 18 15 18 9.8\"/></svg>\n          <span class=\"nav-label\">Pipelines</span>\n        </a>\n        <a class=\"nav-link\" data-view=\"runs\" href=\"#/runs\" title=\"Runs\" aria-label=\"Runs\" aria-controls=\"view-runs\">\n          <svg class=\"nav-icon\" viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><circle cx=\"12\" cy=\"12\" r=\"8.5\"/><path d=\"M12 7.5V12l3.2 2\"/></svg>\n          <span class=\"nav-label\">Runs</span>\n        </a>\n        <a class=\"nav-link\" data-view=\"engines\" href=\"#/engines\" title=\"Engines\" aria-label=\"Engines\" aria-controls=\"view-engines\">\n          <svg class=\"nav-icon\" viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M9 3v5M15 3v5\"/><path d=\"M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0V8z\"/><path d=\"M12 17v4\"/></svg>\n          <span class=\"nav-label\">Engines</span>\n        </a>\n        <a class=\"nav-link\" data-view=\"api\" href=\"#/api\" title=\"API\" aria-label=\"API\" aria-controls=\"view-api\">\n          <svg class=\"nav-icon\" viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M8.5 7 3.5 12l5 5M15.5 7l5 5-5 5M13.5 4.5l-3 15\"/></svg>\n          <span class=\"nav-label\">API</span>\n        </a>\n      </nav>\n\n      <div class=\"sidebar-foot\">\n        <div class=\"chips\" role=\"group\" aria-label=\"Status\">\n          <span id=\"mode-chip\" class=\"chip chip-mode\" title=\"Demo uses the built-in simulated engines; live talks to the engines you register.\">mode: …</span>\n          <span id=\"engine-pill\" class=\"chip chip-engines\" title=\"Engines online right now.\">engines: …</span>\n        </div>\n        <p class=\"sidebar-note\">Local workbench. No accounts, no telemetry.</p>\n      </div>\n    </aside>\n\n    <main id=\"main\" class=\"main\" tabindex=\"-1\">\n      <div id=\"conn-banner\" class=\"conn-banner\" role=\"alert\" hidden>\n        <p><strong>Connection lost.</strong> jackfield is not answering right now. Check that the server is still running — this page reconnects on its own.</p>\n      </div>\n      <noscript>\n        <div class=\"conn-banner noscript-note\" role=\"note\">\n          <p><strong>JavaScript is switched off.</strong> The jackfield interface needs it to talk to the local API. The endpoints still work directly, for example <a href=\"/api/healthz\">/api/healthz</a> or <a href=\"/api/state\">/api/state</a>.</p>\n        </div>\n      </noscript>\n\n      <!-- ============================== DESK ============================== -->\n      <section class=\"view\" id=\"view-desk\" aria-labelledby=\"desk-headline\">\n        <header class=\"view-head desk-hero\">\n          <p class=\"eyebrow\">Workbench</p>\n          <h1 id=\"desk-headline\">Plug your local models together</h1>\n          <p id=\"desk-sub\" class=\"lead\">jackfield is a small workbench for the engines you already run. Chain language, speech and image models into short pipelines, then run them from this page or from the HTTP API.</p>\n        </header>\n\n        <dl class=\"stat-row\" aria-label=\"At a glance\">\n          <div class=\"stat card\">\n            <dt class=\"stat-label\">Engines</dt>\n            <dd class=\"stat-value\" id=\"stat-engines\">—</dd>\n          </div>\n          <div class=\"stat card\">\n            <dt class=\"stat-label\">Pipelines</dt>\n            <dd class=\"stat-value\" id=\"stat-pipelines\">—</dd>\n          </div>\n          <div class=\"stat card\">\n            <dt class=\"stat-label\">Runs</dt>\n            <dd class=\"stat-value\" id=\"stat-runs\">—</dd>\n          </div>\n        </dl>\n\n        <div class=\"desk-grid\">\n          <section class=\"panel card desk-quick\" aria-labelledby=\"quick-heading\">\n            <header class=\"panel-head\">\n              <div>\n                <h2 id=\"quick-heading\">Quick start</h2>\n                <p class=\"hint\">Ready-made pipelines. Fill in the blanks and press Run.</p>\n              </div>\n              <a class=\"panel-link\" href=\"#/pipelines\">All pipelines</a>\n            </header>\n            <div id=\"quick-pipelines\" class=\"quick-pipelines\">\n              <p class=\"placeholder\">Checking which pipelines are ready…</p>\n            </div>\n            <div id=\"quick-empty\" class=\"empty\" hidden>\n              <p class=\"empty-title\">No pipelines yet</p>\n              <p class=\"empty-body\">Starter pipelines appear here on first start. If the list stays empty, open Pipelines and build one from scratch.</p>\n              <a class=\"btn\" href=\"#/pipelines\">Open pipelines</a>\n            </div>\n          </section>\n\n          <section class=\"panel card desk-engines-panel\" aria-labelledby=\"desk-engines-heading\">\n            <header class=\"panel-head\">\n              <div>\n                <h2 id=\"desk-engines-heading\">Engines</h2>\n                <p class=\"hint\">A green LED means online, a grey LED means jackfield could not reach it.</p>\n              </div>\n              <a class=\"panel-link\" href=\"#/engines\">Manage engines</a>\n            </header>\n            <div id=\"desk-engines\" class=\"desk-engines\">\n              <p class=\"placeholder\">Looking for engines…</p>\n            </div>\n          </section>\n\n          <section class=\"panel card desk-recent\" aria-labelledby=\"recent-heading\">\n            <header class=\"panel-head\">\n              <div>\n                <h2 id=\"recent-heading\">Recent runs</h2>\n                <p class=\"hint\">The last few things you ran.</p>\n              </div>\n              <a class=\"panel-link\" href=\"#/runs\">All runs</a>\n            </header>\n            <div id=\"recent-runs\" class=\"recent-runs\">\n              <p class=\"placeholder\">Loading recent runs…</p>\n            </div>\n            <div id=\"recent-empty\" class=\"empty\" hidden>\n              <p class=\"empty-title\">Nothing has run yet</p>\n              <p class=\"empty-body\">Pick a pipeline above, fill in its inputs and press Run. Your last runs will be listed here.</p>\n            </div>\n          </section>\n        </div>\n      </section>\n\n      <!-- ============================== PIPELINES ============================== -->\n      <section class=\"view\" id=\"view-pipelines\" hidden aria-labelledby=\"pipelines-title\">\n        <header class=\"view-head\">\n          <div class=\"view-head-text\">\n            <p class=\"eyebrow\">Library</p>\n            <h1 id=\"pipelines-title\">Pipelines</h1>\n            <p class=\"lead\">A pipeline is a short chain of steps — a prompt, a recording, a picture, a template. Starter pipelines are ready to run in demo mode; duplicate one or start from a blank page.</p>\n          </div>\n          <div class=\"view-actions\">\n            <button type=\"button\" id=\"btn-new-pipeline\" class=\"btn btn-primary\" aria-controls=\"view-editor\">New pipeline</button>\n          </div>\n        </header>\n        <div id=\"pipeline-list\" class=\"pipeline-list\">\n          <p class=\"placeholder\">Loading pipelines…</p>\n        </div>\n        <div id=\"pipeline-empty\" class=\"empty\" hidden>\n          <p class=\"empty-title\">No pipelines yet</p>\n          <p class=\"empty-body\">Start with a blank pipeline, add a step or two from the palette, and save it. It will show up here and on the Desk.</p>\n        </div>\n      </section>\n\n      <!-- ============================== EDITOR ============================== -->\n      <section class=\"view\" id=\"view-editor\" hidden aria-labelledby=\"editor-title\">\n        <header class=\"view-head editor-head\">\n          <div class=\"view-head-text\">\n            <nav class=\"crumbs\" aria-label=\"Breadcrumb\">\n              <a href=\"#/pipelines\"><span aria-hidden=\"true\">&larr;</span> All pipelines</a>\n            </nav>\n            <h1 class=\"view-kicker\">Pipeline editor</h1>\n            <h2 id=\"editor-title\">New pipeline</h2>\n            <p id=\"editor-meta\" class=\"meta\">Draft — not saved yet</p>\n          </div>\n          <div class=\"view-actions editor-actions\" role=\"group\" aria-label=\"Pipeline actions\">\n            <button type=\"button\" id=\"btn-save-pipeline\" class=\"btn btn-primary\">Save pipeline</button>\n            <button type=\"button\" id=\"btn-duplicate-pipeline\" class=\"btn\">Duplicate</button>\n            <button type=\"button\" id=\"btn-delete-pipeline\" class=\"btn btn-danger\">Delete</button>\n          </div>\n        </header>\n\n        <div class=\"editor-layout\">\n          <div class=\"editor-main\">\n            <section class=\"panel card\" aria-labelledby=\"editor-details-heading\">\n              <header class=\"panel-head\">\n                <div>\n                  <h3 id=\"editor-details-heading\">Details</h3>\n                  <p class=\"hint\">The name and one-line summary people see in the library.</p>\n                </div>\n              </header>\n              <div class=\"field-grid\">\n                <div class=\"field\">\n                  <label for=\"editor-name\">Name</label>\n                  <input id=\"editor-name\" name=\"name\" type=\"text\" maxlength=\"80\" autocomplete=\"off\" placeholder=\"Morning briefing\" aria-describedby=\"editor-name-hint\">\n                  <p class=\"hint\" id=\"editor-name-hint\">Up to 80 characters.</p>\n                </div>\n                <div class=\"field field-wide\">\n                  <label for=\"editor-desc\">Description <span class=\"optional\">optional</span></label>\n                  <textarea id=\"editor-desc\" name=\"description\" rows=\"2\" maxlength=\"300\" placeholder=\"What the pipeline does, in a sentence or two.\"></textarea>\n                </div>\n              </div>\n            </section>\n\n            <section class=\"panel card\" aria-labelledby=\"editor-inputs-heading\">\n              <header class=\"panel-head\">\n                <div>\n                  <h3 id=\"editor-inputs-heading\">Inputs</h3>\n                  <p class=\"hint\">The blanks people fill in before a run — text, audio or image; eight at most. Steps can read them as <code>{{inputs.key}}</code>.</p>\n                </div>\n                <button type=\"button\" id=\"btn-add-input\" class=\"btn btn-small\" aria-controls=\"editor-inputs\">Add input</button>\n              </header>\n              <div id=\"editor-inputs\" class=\"editor-inputs\">\n                <p class=\"placeholder\">No inputs yet. Add one for a topic, a question or a voice memo.</p>\n              </div>\n            </section>\n\n            <section class=\"panel card editor-steps-panel\" aria-labelledby=\"editor-steps-heading\">\n              <header class=\"panel-head\">\n                <div>\n                  <h3 id=\"editor-steps-heading\">Steps</h3>\n                  <p class=\"hint\">Steps run from top to bottom. Each one can use the inputs and the result of the step before it as <code>{{prev}}</code>.</p>\n                </div>\n                <button type=\"button\" id=\"btn-add-step\" class=\"btn btn-primary\" aria-controls=\"step-palette pipeline-steps\">Add step</button>\n              </header>\n              <div id=\"step-palette\" class=\"step-palette\" role=\"group\" aria-label=\"Add a step by type\">\n                <button type=\"button\" class=\"palette-btn\" data-step-type=\"llm\" aria-controls=\"pipeline-steps\" aria-label=\"Add LLM step\" title=\"LLM — ask a language model\">\n                  <span class=\"jack jack-llm\" aria-hidden=\"true\"></span>LLM\n                </button>\n                <button type=\"button\" class=\"palette-btn\" data-step-type=\"stt\" aria-controls=\"pipeline-steps\" aria-label=\"Add speech to text step\" title=\"Speech to text — transcribe audio\">\n                  <span class=\"jack jack-stt\" aria-hidden=\"true\"></span>Speech to text\n                </button>\n                <button type=\"button\" class=\"palette-btn\" data-step-type=\"tts\" aria-controls=\"pipeline-steps\" aria-label=\"Add text to speech step\" title=\"Text to speech — read text aloud as audio\">\n                  <span class=\"jack jack-tts\" aria-hidden=\"true\"></span>Text to speech\n                </button>\n                <button type=\"button\" class=\"palette-btn\" data-step-type=\"image\" aria-controls=\"pipeline-steps\" aria-label=\"Add image step\" title=\"Image — generate a picture from a prompt\">\n                  <span class=\"jack jack-image\" aria-hidden=\"true\"></span>Image\n                </button>\n                <button type=\"button\" class=\"palette-btn\" data-step-type=\"template\" aria-controls=\"pipeline-steps\" aria-label=\"Add template step\" title=\"Template — shape text without calling an engine\">\n                  <span class=\"jack jack-template\" aria-hidden=\"true\"></span>Template\n                </button>\n                <button type=\"button\" class=\"palette-btn\" data-step-type=\"output\" aria-controls=\"pipeline-steps\" aria-label=\"Add output step\" title=\"Output — choose the result a run returns\">\n                  <span class=\"jack jack-output\" aria-hidden=\"true\"></span>Output\n                </button>\n              </div>\n              <div id=\"pipeline-steps\" class=\"pipeline-steps\">\n                <p class=\"placeholder\">No steps yet. Use the palette above or press “Add step” to start the chain.</p>\n              </div>\n            </section>\n          </div>\n\n          <aside class=\"editor-side\" aria-label=\"Run this pipeline\">\n            <section class=\"panel card run-panel\" aria-labelledby=\"editor-run-heading\">\n              <header class=\"panel-head\">\n                <div>\n                  <h3 id=\"editor-run-heading\">Run</h3>\n                  <p class=\"hint\">Fill in the inputs and start a run. You can watch it here without leaving the editor.</p>\n                </div>\n              </header>\n              <form id=\"run-form\" class=\"run-form\" aria-labelledby=\"editor-run-heading\" novalidate>\n                <div id=\"run-inputs\" class=\"run-inputs\">\n                  <p class=\"placeholder\">Save the pipeline first. Its inputs appear here when it is ready to run.</p>\n                </div>\n                <div class=\"run-actions\">\n                  <button type=\"submit\" id=\"btn-run\" class=\"btn btn-primary btn-run\" aria-controls=\"run-status\" aria-describedby=\"editor-run-hint\">Run pipeline</button>\n                  <p id=\"editor-run-hint\" class=\"hint\">Every run also gets its own page under <a href=\"#/runs\">Runs</a>.</p>\n                </div>\n              </form>\n              <div id=\"run-status\" class=\"run-status\" role=\"status\" aria-live=\"polite\">\n                <p class=\"placeholder\">Nothing has run from here yet.</p>\n              </div>\n            </section>\n          </aside>\n        </div>\n      </section>\n\n      <!-- ============================== RUNS ============================== -->\n      <section class=\"view\" id=\"view-runs\" hidden aria-labelledby=\"runs-title\">\n        <header class=\"view-head\">\n          <div class=\"view-head-text\">\n            <p class=\"eyebrow\">History</p>\n            <h1 id=\"runs-title\">Runs</h1>\n            <p class=\"lead\">Every run, newest first. Pick one to see each step, the engine and model it used, how long it took and what it produced.</p>\n          </div>\n        </header>\n        <div class=\"runs-layout\">\n          <div class=\"runs-list-col\">\n            <div id=\"runs-list\" class=\"runs-list\">\n              <p class=\"placeholder\">Loading runs…</p>\n            </div>\n            <div id=\"runs-empty\" class=\"empty\" hidden>\n              <p class=\"empty-title\">No runs yet</p>\n              <p class=\"empty-body\">Run a pipeline from the Desk or the editor and it will show up here with its steps and results.</p>\n              <a class=\"btn\" href=\"#/desk\">Go to the Desk</a>\n            </div>\n          </div>\n          <section class=\"panel card run-detail-panel\" aria-labelledby=\"run-detail-heading\">\n            <header class=\"panel-head\">\n              <h2 id=\"run-detail-heading\" tabindex=\"-1\">Run detail</h2>\n            </header>\n            <div id=\"run-detail\" class=\"run-detail\" hidden>\n              <p class=\"placeholder\">Loading run…</p>\n            </div>\n            <div id=\"run-detail-empty\" class=\"empty\">\n              <p class=\"empty-title\">Nothing selected</p>\n              <p class=\"empty-body\">Choose a run from the list to see each step, its model, its timing and any audio or image it made.</p>\n            </div>\n          </section>\n        </div>\n      </section>\n\n      <!-- ============================== ENGINES ============================== -->\n      <section class=\"view\" id=\"view-engines\" hidden aria-labelledby=\"engines-title\">\n        <header class=\"view-head\">\n          <div class=\"view-head-text\">\n            <p class=\"eyebrow\">Connections</p>\n            <h1 id=\"engines-title\">Engines</h1>\n            <p class=\"lead\">Engines are the local services that do the work: Ollama or an OpenAI-compatible server for text, a whisper server for speech, Kokoro for voices, ComfyUI or AUTOMATIC1111 for images. jackfield only reads from them over HTTP.</p>\n          </div>\n        </header>\n        <div class=\"engines-layout\">\n          <section class=\"panel card engines-panel\" aria-labelledby=\"engines-list-heading\">\n            <header class=\"panel-head\">\n              <div>\n                <h2 id=\"engines-list-heading\">Registered engines</h2>\n                <p class=\"hint\">A green LED means the engine answered its last check; a grey LED means jackfield could not reach it. The status text always says which, so colour is never the only clue.</p>\n              </div>\n            </header>\n            <div id=\"engine-list\" class=\"engine-list\">\n              <p class=\"placeholder\">Checking engines…</p>\n            </div>\n            <div id=\"engine-empty\" class=\"empty\" hidden>\n              <p class=\"empty-title\">No engines registered</p>\n              <p class=\"empty-body\">Scan this machine for engines on their usual ports, or add one below by its address.</p>\n            </div>\n          </section>\n\n          <div class=\"engines-side\">\n            <section class=\"panel card discover-panel\" aria-labelledby=\"discover-heading\">\n              <header class=\"panel-head\">\n                <div>\n                  <h2 id=\"discover-heading\">Scan this machine</h2>\n                  <p id=\"discover-hint\" class=\"hint\">Looks for well-known local engines on their usual ports — Ollama on 11434, ComfyUI on 8188, AUTOMATIC1111 on 7860 and a few others. Nothing leaves this computer.</p>\n                </div>\n                <button type=\"button\" id=\"btn-discover\" class=\"btn\" aria-controls=\"discover-result\" aria-describedby=\"discover-hint\">Discover engines</button>\n              </header>\n              <div id=\"discover-result\" class=\"discover-result\" role=\"status\" aria-live=\"polite\">\n                <p class=\"placeholder\">No scan yet. Press “Discover engines” to look on localhost.</p>\n              </div>\n            </section>\n\n            <form id=\"form-engine\" class=\"panel card engine-form\" aria-labelledby=\"engine-form-heading\" autocomplete=\"off\" novalidate>\n              <header class=\"panel-head\">\n                <div>\n                  <h2 id=\"engine-form-heading\">Add an engine</h2>\n                  <p class=\"hint\">Point jackfield at an engine by address. Settings are kept in your local data folder and never sent anywhere else.</p>\n                </div>\n              </header>\n              <div class=\"field-grid\">\n                <div class=\"field\">\n                  <label for=\"eng-kind\">Kind</label>\n                  <select id=\"eng-kind\" name=\"kind\">\n                    <option value=\"ollama\">Ollama — language model</option>\n                    <option value=\"openai\">OpenAI-compatible — language model</option>\n                    <option value=\"stt\">Speech to text</option>\n                    <option value=\"tts\">Text to speech</option>\n                    <option value=\"comfyui\">ComfyUI — image</option>\n                    <option value=\"a1111\">AUTOMATIC1111 / Forge — image</option>\n                    <option value=\"demo\">Demo — simulated, no server needed</option>\n                  </select>\n                </div>\n                <div class=\"field\">\n                  <label for=\"eng-name\">Name <span class=\"optional\">optional</span></label>\n                  <input id=\"eng-name\" name=\"name\" type=\"text\" maxlength=\"60\" placeholder=\"Ollama on this machine\">\n                </div>\n                <div class=\"field field-wide\">\n                  <label for=\"eng-url\">Address</label>\n                  <input id=\"eng-url\" name=\"url\" type=\"url\" inputmode=\"url\" spellcheck=\"false\" autocapitalize=\"off\" placeholder=\"http://127.0.0.1:11434\" aria-describedby=\"eng-url-hint\">\n                  <p class=\"hint\" id=\"eng-url-hint\">Full URL including <code>http://</code>. Demo engines need no address.</p>\n                </div>\n                <div class=\"field field-wide\">\n                  <label for=\"eng-config\">Settings <span class=\"optional\">JSON, optional</span></label>\n                  <textarea id=\"eng-config\" name=\"config\" rows=\"3\" spellcheck=\"false\" placeholder='{\"defaultModel\": \"\"}' aria-describedby=\"eng-config-hint\"></textarea>\n                  <p class=\"hint\" id=\"eng-config-hint\">Optional JSON, such as <code>{\"defaultModel\": \"llama3.2\"}</code>. For ComfyUI, put your API workflow in <code>workflowJson</code>.</p>\n                </div>\n              </div>\n              <div class=\"form-actions\">\n                <button type=\"submit\" id=\"eng-submit\" class=\"btn btn-primary\">Add engine</button>\n              </div>\n            </form>\n          </div>\n        </div>\n      </section>\n\n      <!-- ============================== API ============================== -->\n      <section class=\"view\" id=\"view-api\" hidden aria-labelledby=\"api-title\">\n        <header class=\"view-head\">\n          <div class=\"view-head-text\">\n            <p class=\"eyebrow\">Reference</p>\n            <h1 id=\"api-title\">HTTP API</h1>\n            <p class=\"lead\">Everything this page does goes through a small JSON API on the same address. Scripts, shortcuts and other tools can start runs and read results with plain HTTP.</p>\n          </div>\n        </header>\n        <div id=\"api-content\" class=\"api-content\">\n          <section class=\"panel card\" aria-labelledby=\"api-basics-heading\">\n            <header class=\"panel-head\">\n              <div>\n                <h2 id=\"api-basics-heading\">Basics</h2>\n                <p class=\"hint\">Requests and replies are JSON unless noted. Errors come back as <code>{\"error\": \"…\"}</code> with a matching status code.</p>\n              </div>\n            </header>\n            <p>Use the address shown in the terminal when jackfield starts — <code>http://127.0.0.1:4340</code> by default. If the server was started with a token or is bound beyond localhost, send it as <code>X-Jackfield-Token</code>, as <code>Authorization: Bearer &lt;token&gt;</code>, or open the page once with <code>?token=…</code> to receive the <code>jf_token</code> cookie.</p>\n          </section>\n\n          <section class=\"panel card\" aria-labelledby=\"api-endpoints-heading\">\n            <header class=\"panel-head\">\n              <h2 id=\"api-endpoints-heading\">Endpoints</h2>\n            </header>\n            <div class=\"table-wrap\" role=\"region\" aria-label=\"API endpoints\" tabindex=\"0\">\n              <table class=\"api-table\">\n                <caption class=\"hint\">Main routes. Uploads take a raw body with the file's own content type; artifacts are served back as files.</caption>\n                <thead>\n                  <tr><th scope=\"col\">Method</th><th scope=\"col\">Path</th><th scope=\"col\">What it does</th></tr>\n                </thead>\n                <tbody>\n                  <tr><td><code>GET</code></td><td><code>/api/healthz</code></td><td>Liveness check: name and version.</td></tr>\n                  <tr><td><code>GET</code></td><td><code>/api/state</code></td><td>Mode, engines with their status, pipelines and recent runs in one reply.</td></tr>\n                  <tr><td><code>GET</code> <code>POST</code></td><td><code>/api/pipelines</code></td><td>List pipelines, or create one from <code>{\"name\", \"description\", \"inputs\", \"steps\"}</code>.</td></tr>\n                  <tr><td><code>GET</code> <code>PUT</code> <code>DELETE</code></td><td><code>/api/pipelines/:id</code></td><td>Read, replace or remove a pipeline.</td></tr>\n                  <tr><td><code>POST</code></td><td><code>/api/pipelines/:id/duplicate</code></td><td>Copy a pipeline so a starter can be changed without losing the original.</td></tr>\n                  <tr><td><code>POST</code></td><td><code>/api/runs</code></td><td>Start a run with <code>{\"pipelineId\", \"inputs\"}</code>. Answers 202 with the queued run.</td></tr>\n                  <tr><td><code>GET</code></td><td><code>/api/runs</code></td><td>List recent runs, newest first. Accepts <code>limit</code> and <code>pipelineId</code>.</td></tr>\n                  <tr><td><code>GET</code> <code>DELETE</code></td><td><code>/api/runs/:id</code></td><td>Read a run with every step and output, or delete it together with its artifacts.</td></tr>\n                  <tr><td><code>POST</code></td><td><code>/api/runs/:id/cancel</code></td><td>Stop a queued or running run.</td></tr>\n                  <tr><td><code>GET</code></td><td><code>/api/stream</code></td><td>Server-sent events: <code>hello</code> on connect, then a <code>run</code> event whenever a run changes.</td></tr>\n                  <tr><td><code>GET</code> <code>POST</code></td><td><code>/api/engines</code></td><td>List registered engines, or register one with <code>{\"kind\", \"name\", \"url\", \"config\"}</code>.</td></tr>\n                  <tr><td><code>GET</code> <code>PATCH</code> <code>DELETE</code></td><td><code>/api/engines/:id</code></td><td>Read an engine (checking it again), change it, or remove it. <code>POST /api/engines/:id/refresh</code> checks it again without changing anything.</td></tr>\n                  <tr><td><code>POST</code></td><td><code>/api/engines/discover</code></td><td>Probe this machine for engines on their usual ports. Pass <code>{\"add\": true}</code> to register what it finds.</td></tr>\n                  <tr><td><code>POST</code></td><td><code>/api/uploads?name=…</code></td><td>Upload audio or an image (20 MB at most) and get an artifact id to pass as an audio or image input.</td></tr>\n                  <tr><td><code>GET</code></td><td><code>/api/artifacts/:id</code></td><td>Play or download a finished file. Add <code>?download=1</code> to save it.</td></tr>\n                </tbody>\n              </table>\n            </div>\n          </section>\n\n          <section class=\"panel card\" aria-labelledby=\"api-example-heading\">\n            <header class=\"panel-head\">\n              <h2 id=\"api-example-heading\">Start a run from a terminal</h2>\n            </header>\n<pre class=\"code-block\"><code># health check\ncurl -s http://127.0.0.1:4340/api/healthz\n\n# start a pipeline (use an id from GET /api/pipelines;\n# \"question\" is the input of the starter \"Ask a local model\")\ncurl -s -X POST http://127.0.0.1:4340/api/runs \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"pipelineId\":\"pip_…\",\"inputs\":{\"question\":\"Why is the sky blue?\"}}'\n\n# watch it run\ncurl -s http://127.0.0.1:4340/api/runs/run_…</code></pre>\n            <p class=\"hint\">The reply from <code>POST /api/runs</code> includes the run id. Replace <code>pip_…</code> and <code>run_…</code> with real ids from your own instance. The commands are written for bash or zsh; in PowerShell use <code>curl.exe</code> and put the JSON on one line.</p>\n          </section>\n        </div>\n      </section>\n    </main>\n\n    <div id=\"toast\" class=\"toast\" role=\"status\" aria-live=\"polite\" aria-atomic=\"true\"></div>\n  </div>\n</body>\n</html>\n","css":"/* jackfield — \"workbench / patch panel\" design system. Hand-written, zero external assets. */\n\n:root {\n  --bg: #EFEAE1;\n  --surface: #FBFAF6;\n  --white: #FFFFFF;\n  --ink: #1C1B18;\n  --muted: #6E6A60;\n  --faint: #8F897D;\n  --line: rgba(28, 27, 24, 0.16);\n  --line-soft: rgba(28, 27, 24, 0.09);\n  --line-strong: rgba(28, 27, 24, 0.34);\n  --side: #1E1F22;\n  --side-2: #2A2C31;\n  --side-text: #EFEAE1;\n  --side-muted: #9C9A94;\n  --orange: #E4572E;\n  --orange-deep: #C4441F;\n  --orange-soft: #FBE3DA;\n  --teal: #1E7F78;\n  --teal-soft: #D9ECE9;\n  --mustard: #D9A21B;\n  --mustard-soft: #F6EBCF;\n  --blue: #4C7FB8;\n  --blue-soft: #DDE8F3;\n  --grey: #8A8377;\n  --grey-soft: #E9E4DA;\n  --ok: #2F7D4F;\n  --ok-soft: #DCEFE2;\n  --err: #C23B2A;\n  --err-soft: #F8DEDA;\n  --font-sans: ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif;\n  --font-mono: ui-monospace, \"Cascadia Mono\", Consolas, \"SF Mono\", Menlo, monospace;\n  --radius: 10px;\n  --radius-sm: 7px;\n  --shadow-hard: 3px 3px 0 rgba(28, 27, 24, 0.12);\n  --shadow-btn: 2px 2px 0 var(--ink);\n  --shadow-card: 0 3px 0 rgba(28, 27, 24, 0.10), 0 1px 0 rgba(28, 27, 24, 0.08);\n  --side-w: 224px;\n}\n\n*, *::before, *::after { box-sizing: border-box; }\n[hidden] { display: none !important; }\nhtml { -webkit-text-size-adjust: 100%; }\nbody {\n  margin: 0;\n  background: var(--bg);\n  color: var(--ink);\n  font-family: var(--font-sans);\n  font-size: 15px;\n  line-height: 1.5;\n  -webkit-font-smoothing: antialiased;\n}\nh1, h2, h3, h4 { margin: 0; font-weight: 800; letter-spacing: -0.02em; line-height: 1.12; }\np { margin: 0; }\nul, ol { margin: 0; padding: 0; }\na { color: var(--ink); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }\na:hover { color: var(--orange-deep); }\nbutton, input, select, textarea { font: inherit; color: inherit; }\nimg, svg, canvas, audio { display: block; max-width: 100%; }\ncode, pre, .mono { font-family: var(--font-mono); }\n:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; border-radius: 4px; }\n::selection { background: var(--mustard-soft); color: var(--ink); }\n\n.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }\n.skip-link { position: absolute; left: -9999px; top: 0; z-index: 100; background: var(--ink); color: var(--side-text); font-weight: 700; padding: 10px 16px; border-radius: 0 0 8px 0; text-decoration: none; }\n.skip-link:focus { left: 0; }\n\n/* ---------- shell ---------- */\n.app { min-height: 100vh; display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); }\n.sidebar {\n  position: sticky; top: 0; align-self: start; height: 100vh; display: flex; flex-direction: column; gap: 18px;\n  padding: 20px 14px 16px; background: var(--side); color: var(--side-text); z-index: 40;\n}\n.brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--side-text); padding: 2px 6px; }\n.brand:hover { color: #fff; }\n.brand-tile { width: 38px; height: 38px; border-radius: 10px; background: var(--side-2); border: 1.5px solid rgba(239, 234, 225, 0.22); display: grid; place-items: center; flex: none; box-shadow: 0 0 0 3px rgba(228, 87, 46, 0.14); }\n.brand-mark { width: 28px; height: 28px; }\n.brand-name { font-weight: 800; font-size: 1.32rem; letter-spacing: -0.03em; }\n.nav { display: flex; flex-direction: column; gap: 3px; flex: 1; }\n.nav-link {\n  display: flex; align-items: center; gap: 11px; min-height: 42px; padding: 9px 11px; border-radius: 9px;\n  color: var(--side-muted); text-decoration: none; font-weight: 650; font-size: 0.93rem; position: relative;\n  transition: background-color 0.14s ease, color 0.14s ease;\n}\n.nav-link:hover { background: var(--side-2); color: var(--side-text); }\n.nav-link[aria-current=\"page\"] { background: var(--side-2); color: #fff; }\n.nav-link[aria-current=\"page\"]::before { content: \"\"; position: absolute; left: -14px; top: 9px; bottom: 9px; width: 4px; border-radius: 0 4px 4px 0; background: var(--orange); }\n.nav-link[aria-current=\"page\"] .nav-icon { color: var(--orange); }\n.nav-icon { flex: none; color: var(--side-muted); }\n.sidebar-foot { border-top: 1px solid rgba(239, 234, 225, 0.14); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }\n.chips { display: flex; flex-wrap: wrap; gap: 6px; }\n.chip { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; font-family: var(--font-mono); font-size: 0.7rem; font-weight: 600; border: 1px solid rgba(239, 234, 225, 0.2); background: var(--side-2); color: var(--side-muted); white-space: nowrap; }\n.chip-mode { color: var(--mustard); border-color: rgba(217, 162, 27, 0.45); }\n.chip-engines.is-online { color: #9FE0B4; border-color: rgba(132, 190, 143, 0.4); }\n.chip-engines.is-offline { color: #F2A493; border-color: rgba(226, 114, 91, 0.4); }\n.sidebar-note { color: var(--side-muted); font-size: 0.72rem; line-height: 1.4; }\n\n.main { min-width: 0; padding: 30px clamp(16px, 3.2vw, 44px) 64px; max-width: 1280px; width: 100%; }\n.view { animation: view-in 0.18s ease both; }\n@keyframes view-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }\n\n.conn-banner { background: var(--err-soft); border: 1.5px solid var(--err); color: #7E1F12; border-radius: var(--radius); padding: 11px 14px; margin-bottom: 16px; font-size: 0.9rem; }\n.conn-banner strong { font-weight: 800; }\n\n/* ---------- headings ---------- */\n.view-head { margin-bottom: 22px; display: flex; align-items: flex-end; justify-content: space-between; gap: 16px 24px; flex-wrap: wrap; }\n.view-head-text { min-width: 0; flex: 1 1 420px; }\n.eyebrow { font-family: var(--font-mono); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--orange-deep); margin-bottom: 8px; }\n.view-head h1, .desk-hero h1 { font-size: clamp(1.75rem, 3.2vw, 2.55rem); letter-spacing: -0.035em; margin-bottom: 8px; text-wrap: balance; }\n.lead { color: var(--muted); max-width: 66ch; font-size: 0.98rem; }\n.view-kicker { font-family: var(--font-mono); font-size: 0.68rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); font-weight: 700; margin-bottom: 4px; }\n.view-head h2 { font-size: clamp(1.4rem, 2.4vw, 1.9rem); margin-bottom: 4px; }\n.meta { color: var(--faint); font-family: var(--font-mono); font-size: 0.76rem; }\n.crumbs { margin-bottom: 8px; font-size: 0.84rem; font-weight: 650; }\n.crumbs a { text-decoration: none; color: var(--muted); }\n.crumbs a:hover { color: var(--ink); }\n.view-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }\n\n/* ---------- buttons ---------- */\n.btn {\n  display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 40px; padding: 8px 15px;\n  border-radius: 8px; border: 2px solid var(--ink); background: var(--white); color: var(--ink);\n  font-weight: 750; font-size: 0.9rem; cursor: pointer; text-decoration: none; white-space: nowrap;\n  box-shadow: var(--shadow-btn); transition: transform 0.06s ease, box-shadow 0.06s ease, background-color 0.14s ease;\n}\n.btn:hover { background: var(--mustard-soft); color: var(--ink); }\n.btn:active { transform: translate(2px, 2px); box-shadow: 0 0 0 var(--ink); }\n.btn[disabled] { opacity: 0.55; cursor: not-allowed; transform: none; }\n.btn-primary { background: var(--orange); color: #fff; }\n.btn-primary:hover { background: var(--orange-deep); color: #fff; }\n.btn-danger { background: var(--white); color: var(--err); border-color: var(--err); box-shadow: 2px 2px 0 var(--err); }\n.btn-danger:hover { background: var(--err-soft); color: var(--err); }\n.btn-small { min-height: 32px; padding: 4px 11px; font-size: 0.82rem; box-shadow: 1.5px 1.5px 0 var(--ink); }\n.btn-quiet { border-color: var(--line-strong); box-shadow: none; background: transparent; }\n.btn-quiet:hover { background: var(--white); }\n.btn-block { width: 100%; }\n.icon-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 7px; border: 1.5px solid var(--line-strong); background: var(--white); cursor: pointer; font-weight: 800; line-height: 1; color: var(--muted); padding: 0; }\n.icon-btn:hover { border-color: var(--ink); color: var(--ink); background: var(--mustard-soft); }\n.icon-btn[disabled] { opacity: 0.35; cursor: not-allowed; }\n.icon-btn.is-danger:hover { border-color: var(--err); color: var(--err); background: var(--err-soft); }\n\n/* ---------- cards & panels ---------- */\n.card { background: var(--white); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-card); }\n.panel { padding: 18px 20px 20px; margin-bottom: 16px; }\n.panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; margin-bottom: 12px; flex-wrap: wrap; }\n.panel-head h2, .panel-head h3 { font-size: 1.08rem; letter-spacing: -0.015em; }\n.panel-link { font-size: 0.82rem; font-weight: 700; color: var(--muted); text-decoration: none; border-bottom: 1.5px dotted var(--line-strong); padding-bottom: 1px; white-space: nowrap; }\n.panel-link:hover { color: var(--orange-deep); border-color: var(--orange-deep); }\n.hint { color: var(--muted); font-size: 0.82rem; margin-top: 3px; line-height: 1.45; }\n.hint code, .empty code, .lead code { background: var(--grey-soft); border-radius: 4px; padding: 1px 5px; font-size: 0.82em; }\n.placeholder { color: var(--faint); font-size: 0.9rem; padding: 8px 0; }\n.empty { text-align: center; padding: 20px 14px 16px; color: var(--muted); border: 1.5px dashed var(--line-strong); border-radius: var(--radius); background: rgba(255, 255, 255, 0.45); }\n.empty-title { font-weight: 800; color: var(--ink); margin-bottom: 4px; font-size: 1rem; }\n.empty-body { font-size: 0.88rem; max-width: 44ch; margin: 0 auto 12px; }\n.hidden { display: none !important; }\n\n/* ---------- desk ---------- */\n.desk-hero { display: block; margin-bottom: 20px; }\n.stat-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0 0 16px; }\n.stat { padding: 13px 16px 12px; display: flex; flex-direction: column; gap: 2px; position: relative; overflow: hidden; }\n.stat::before { content: \"\"; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--ink); opacity: 0.85; }\n.stat:nth-child(1)::before { background: var(--orange); }\n.stat:nth-child(2)::before { background: var(--teal); }\n.stat:nth-child(3)::before { background: var(--blue); }\n.stat-label { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.13em; text-transform: uppercase; color: var(--faint); }\n.stat-value { margin: 0; font-size: 1.55rem; font-weight: 800; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }\n.desk-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 16px; align-items: start; }\n.desk-quick { grid-row: span 2; margin-bottom: 0; }\n.desk-engines-panel, .desk-recent { margin-bottom: 0; }\n.quick-pipelines { display: flex; flex-direction: column; gap: 10px; }\n.quick-card { border: 1px solid var(--line); border-radius: 9px; padding: 12px 13px; background: var(--surface); display: flex; flex-direction: column; gap: 7px; }\n.quick-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }\n.quick-title { font-weight: 800; font-size: 0.98rem; }\n.quick-desc { color: var(--muted); font-size: 0.84rem; }\n.quick-steps { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }\n.quick-run { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin-top: 2px; }\n.quick-run .field { flex: 1 1 200px; min-width: 0; }\n.quick-run input[type=\"text\"] { min-height: 38px; }\n.quick-run .btn { flex: none; }\n.desk-engines { display: flex; flex-direction: column; gap: 2px; }\n.eng-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line-soft); min-width: 0; }\n.eng-row:first-child { border-top: 0; padding-top: 2px; }\n.eng-row-main { min-width: 0; flex: 1; display: flex; flex-direction: column; }\n.eng-row-name { font-weight: 700; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.eng-row-sub { color: var(--faint); font-size: 0.76rem; font-family: var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.eng-row-count { font-family: var(--font-mono); font-size: 0.74rem; color: var(--muted); white-space: nowrap; }\n.recent-runs { display: flex; flex-direction: column; gap: 2px; }\n.recent-row { display: flex; align-items: center; gap: 10px; padding: 8px 6px; margin: 0 -6px; border-radius: 7px; text-decoration: none; color: var(--ink); border-top: 1px solid var(--line-soft); }\n.recent-row:first-child { border-top: 0; }\n.recent-row:hover { background: var(--surface); }\n.recent-main { min-width: 0; flex: 1; display: flex; flex-direction: column; }\n.recent-title { font-weight: 700; font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.recent-sub { color: var(--faint); font-size: 0.76rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.recent-time { color: var(--faint); font-family: var(--font-mono); font-size: 0.72rem; white-space: nowrap; }\n\n/* LEDs */\n.led { width: 10px; height: 10px; border-radius: 50%; background: #B9B3A7; flex: none; box-shadow: inset 0 0 0 1.5px rgba(28, 27, 24, 0.25); }\n.led-on { background: #3FA766; box-shadow: 0 0 0 3px rgba(63, 167, 102, 0.2), inset 0 0 0 1.5px rgba(28, 27, 24, 0.2); animation: led-breathe 2.8s ease-in-out infinite; }\n.led-off { background: #B9B3A7; }\n@keyframes led-breathe { 0%, 100% { box-shadow: 0 0 0 3px rgba(63, 167, 102, 0.22), inset 0 0 0 1.5px rgba(28, 27, 24, 0.2); } 50% { box-shadow: 0 0 0 6px rgba(63, 167, 102, 0.05), inset 0 0 0 1.5px rgba(28, 27, 24, 0.2); } }\n\n/* ---------- type tags & jacks ---------- */\n.type-tag { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 6px; border-radius: 999px; font-family: var(--font-mono); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; white-space: nowrap; border: 1.5px solid transparent; }\n.jack { display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: var(--grey); border: 2.5px solid var(--ink); flex: none; }\n.type-llm, .jack-llm { --c: var(--orange); --cs: var(--orange-soft); }\n.type-stt, .jack-stt { --c: var(--teal); --cs: var(--teal-soft); }\n.type-tts, .jack-tts { --c: #A87A0A; --cs: var(--mustard-soft); }\n.type-image, .jack-image { --c: var(--blue); --cs: var(--blue-soft); }\n.type-template, .jack-template { --c: var(--grey); --cs: var(--grey-soft); }\n.type-output, .jack-output { --c: var(--ink); --cs: var(--grey-soft); }\n.jack { background: var(--c, var(--grey)); }\n.type-tag { background: var(--cs); color: var(--ink); border-color: var(--c); }\n.type-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); display: inline-block; flex: none; }\n\n/* ---------- status badges ---------- */\n.run-status-badge, .status-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; font-family: var(--font-mono); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; border: 1.5px solid var(--line-strong); background: var(--grey-soft); color: var(--ink); white-space: nowrap; }\n.status-succeeded, .status-done { background: var(--ok-soft); border-color: var(--ok); color: #1E5B38; }\n.status-failed { background: var(--err-soft); border-color: var(--err); color: #8E2415; }\n.status-running { background: var(--mustard-soft); border-color: #A87A0A; color: #6B4E06; }\n.status-queued { background: var(--grey-soft); border-color: var(--line-strong); color: var(--muted); }\n.status-cancelled, .status-skipped, .status-pending { background: var(--grey-soft); border-color: var(--line); color: var(--muted); }\n.status-running::before { content: \"\"; width: 6px; height: 6px; border-radius: 50%; background: #A87A0A; animation: blink 1s steps(2, start) infinite; }\n@keyframes blink { to { visibility: hidden; } }\n\n/* ---------- pipelines list ---------- */\n.pipeline-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }\n.pipe-card { padding: 16px 17px 14px; display: flex; flex-direction: column; gap: 8px; background: var(--white); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-card); position: relative; }\n.pipe-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }\n.pipe-title { font-size: 1.06rem; font-weight: 800; letter-spacing: -0.015em; overflow-wrap: anywhere; }\n.pipe-badge { font-family: var(--font-mono); font-size: 0.62rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); white-space: nowrap; }\n.pipe-desc { color: var(--muted); font-size: 0.86rem; min-height: 2.5em; overflow-wrap: anywhere; }\n.pipe-steps { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }\n.pipe-arrow { color: var(--faint); font-family: var(--font-mono); font-size: 0.72rem; }\n.pipe-meta { color: var(--faint); font-size: 0.78rem; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }\n.pipe-actions { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line-soft); }\n.pipe-actions .btn { min-height: 34px; padding: 4px 11px; font-size: 0.82rem; box-shadow: 1.5px 1.5px 0 var(--ink); }\n\n/* ---------- forms ---------- */\n.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }\n.field > label, .field-label { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.11em; text-transform: uppercase; color: var(--muted); }\n.optional { font-weight: 500; letter-spacing: 0.02em; text-transform: none; color: var(--faint); font-family: var(--font-sans); font-size: 0.76rem; }\n.field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }\n.field-wide { grid-column: 1 / -1; }\ninput[type=\"text\"], input[type=\"url\"], input[type=\"number\"], input[type=\"password\"], input[type=\"search\"], select, textarea {\n  width: 100%; padding: 9px 11px; min-height: 40px; border: 1.5px solid var(--line-strong); border-radius: 8px; background: var(--white); color: var(--ink); font-size: 0.92rem;\n  transition: border-color 0.14s ease, box-shadow 0.14s ease;\n}\ntextarea { resize: vertical; min-height: 64px; line-height: 1.5; }\ninput:hover, select:hover, textarea:hover { border-color: var(--ink); }\ninput:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; border-color: var(--ink); box-shadow: 0 0 0 3px rgba(228, 87, 46, 0.3); }\ninput::placeholder, textarea::placeholder { color: #A39C8F; }\n.input-error { border-color: var(--err) !important; box-shadow: 0 0 0 3px rgba(194, 59, 42, 0.18) !important; }\n.form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }\ntextarea.code, input.code, .code-input { font-family: var(--font-mono); font-size: 0.8rem; line-height: 1.5; }\n.checkbox-line { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; font-size: 0.86rem; cursor: pointer; }\n.checkbox-line input { width: 17px; height: 17px; accent-color: var(--orange); }\n\n/* ---------- editor ---------- */\n.editor-layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(280px, 0.9fr); gap: 16px; align-items: start; }\n.editor-side { position: sticky; top: 16px; }\n.editor-inputs { display: flex; flex-direction: column; gap: 8px; }\n.input-row { display: grid; grid-template-columns: 1.1fr 1.2fr 0.8fr auto auto; gap: 8px; align-items: end; padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }\n.input-row .field > label { font-size: 0.6rem; }\n.input-row .check { padding-bottom: 9px; }\n.input-row input, .input-row select { min-height: 36px; padding: 6px 8px; font-size: 0.86rem; }\n.editor-steps-panel { overflow: visible; }\n.step-palette { display: none; flex-wrap: wrap; gap: 7px; padding: 11px; border: 1.5px dashed var(--line-strong); border-radius: 10px; background: var(--surface); margin-bottom: 12px; }\n.step-palette.is-open { display: flex; }\n.palette-btn { display: inline-flex; align-items: center; gap: 7px; padding: 7px 11px; border-radius: 8px; border: 1.5px solid var(--ink); background: var(--white); font-weight: 700; font-size: 0.82rem; cursor: pointer; box-shadow: 1.5px 1.5px 0 var(--ink); }\n.palette-btn:hover { background: var(--mustard-soft); }\n.palette-btn:active { transform: translate(1.5px, 1.5px); box-shadow: none; }\n.pipeline-steps { display: flex; flex-direction: column; }\n.step-card { position: relative; border: 1.5px solid var(--ink); border-left: 7px solid var(--c, var(--grey)); border-radius: 10px; background: var(--white); padding: 12px 13px 12px; box-shadow: var(--shadow-hard); }\n.step-card.type-llm, .run-step.type-llm { --c: var(--orange); --cs: var(--orange-soft); }\n.step-card.type-stt, .run-step.type-stt { --c: var(--teal); --cs: var(--teal-soft); }\n.step-card.type-tts, .run-step.type-tts { --c: #C08A10; --cs: var(--mustard-soft); }\n.step-card.type-image, .run-step.type-image { --c: var(--blue); --cs: var(--blue-soft); }\n.step-card.type-template, .run-step.type-template { --c: var(--grey); --cs: var(--grey-soft); }\n.step-card.type-output, .run-step.type-output { --c: var(--ink); --cs: var(--grey-soft); }\n.step-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }\n.step-num { font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700; color: var(--faint); }\n.step-title-input { flex: 1 1 150px; min-width: 0; font-weight: 750; min-height: 34px !important; padding: 4px 8px !important; }\n.step-actions { display: flex; gap: 4px; margin-left: auto; }\n.step-actions .icon-btn { width: 28px; height: 28px; font-size: 0.8rem; }\n.step-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 12px; }\n.step-body .span-2 { grid-column: 1 / -1; }\n.step-body .field > label { font-size: 0.6rem; }\n.step-body input, .step-body select, .step-body textarea { min-height: 36px; padding: 6px 9px; font-size: 0.86rem; }\n.step-body textarea { min-height: 58px; }\n.cable { height: 26px; margin-left: 34px; width: 40px; flex: none; display: block; overflow: visible; }\n.cable path { fill: none; stroke-width: 4; stroke-linecap: round; stroke: var(--c, var(--grey)); }\n.cable circle { fill: var(--c, var(--grey)); stroke: var(--ink); stroke-width: 2; }\n\n/* run panel in editor */\n.run-panel .run-form { display: flex; flex-direction: column; gap: 10px; }\n.run-inputs { display: flex; flex-direction: column; gap: 10px; }\n.run-inputs .field > label { text-transform: none; letter-spacing: 0; font-family: var(--font-sans); font-size: 0.82rem; font-weight: 700; color: var(--ink); }\n.file-pick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }\n.file-pick input[type=\"file\"] { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }\n.file-pick label.btn { cursor: pointer; }\n.file-name { font-family: var(--font-mono); font-size: 0.76rem; color: var(--muted); overflow-wrap: anywhere; }\n.run-actions { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }\n.btn-run { width: 100%; min-height: 44px; font-size: 0.98rem; }\n.run-status { margin-top: 12px; }\n.run-status-card { border: 1px solid var(--line); border-radius: 9px; padding: 11px 12px; background: var(--surface); display: flex; flex-direction: column; gap: 6px; }\n.run-status-card a { font-weight: 750; }\n.run-status-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.84rem; color: var(--muted); }\n\n/* ---------- runs ---------- */\n.runs-layout { display: grid; grid-template-columns: minmax(260px, 0.85fr) minmax(0, 1.6fr); gap: 16px; align-items: start; }\n.runs-list { display: flex; flex-direction: column; gap: 8px; }\n.run-item { display: flex; flex-direction: column; gap: 6px; width: 100%; text-align: left; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--white); cursor: pointer; box-shadow: 0 2px 0 rgba(28, 27, 24, 0.08); text-decoration: none; color: var(--ink); }\n.run-item:hover { border-color: var(--ink); }\n.run-item.is-active { border-color: var(--ink); box-shadow: var(--shadow-hard); background: #FFFDF6; }\n.run-item-top { display: flex; align-items: center; gap: 8px; justify-content: space-between; }\n.run-item-title { font-weight: 750; font-size: 0.92rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.run-item-preview { color: var(--muted); font-size: 0.82rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.run-item-meta { color: var(--faint); font-family: var(--font-mono); font-size: 0.7rem; display: flex; gap: 8px; flex-wrap: wrap; }\n.run-detail-panel { min-height: 220px; }\n.run-detail { display: flex; flex-direction: column; gap: 12px; }\n.run-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }\n.run-detail-title { font-size: 1.25rem; font-weight: 800; letter-spacing: -0.02em; }\n.run-detail-meta { color: var(--faint); font-family: var(--font-mono); font-size: 0.74rem; display: flex; flex-wrap: wrap; gap: 6px 12px; }\n.run-detail-actions { display: flex; gap: 7px; flex-wrap: wrap; }\n.run-error { border: 1.5px solid var(--err); background: var(--err-soft); color: #7E1F12; border-radius: 9px; padding: 9px 12px; font-size: 0.88rem; overflow-wrap: anywhere; }\n.run-steps { display: flex; flex-direction: column; }\n.run-step { border: 1px solid var(--line); border-left: 6px solid var(--c, var(--grey)); border-radius: 10px; background: var(--white); padding: 11px 13px 11px; }\n.run-step-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 3px; }\n.run-step-title { font-weight: 750; font-size: 0.94rem; }\n.run-step-meta { color: var(--faint); font-family: var(--font-mono); font-size: 0.72rem; display: flex; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 4px; }\n.run-step-error { color: #8E2415; font-size: 0.86rem; margin-top: 4px; overflow-wrap: anywhere; }\n.run-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.92rem; line-height: 1.55; background: var(--surface); border: 1px solid var(--line-soft); border-radius: 8px; padding: 9px 11px; margin-top: 6px; }\n.run-step .run-text { font-family: var(--font-sans); }\n.artifact-box { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }\n.artifact-img { max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); }\n.artifact-audio { width: 100%; max-width: 460px; height: 40px; }\n.artifact-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }\n.artifact-actions a { font-size: 0.8rem; font-weight: 700; }\n.copy-btn { min-height: 28px; padding: 3px 9px; font-size: 0.74rem; }\n.run-output { border: 2px solid var(--ink); border-radius: 10px; padding: 13px 14px; background: #FFFDF6; box-shadow: var(--shadow-hard); }\n.run-output-title { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.13em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }\n.run-output .run-text { background: transparent; border: 0; padding: 0; margin: 0; font-size: 0.98rem; }\n.run-summary-line { color: var(--muted); font-size: 0.86rem; }\n\n/* ---------- engines ---------- */\n.engines-layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 16px; align-items: start; }\n.engines-side .panel { margin-bottom: 16px; }\n.engine-list { display: flex; flex-direction: column; gap: 10px; }\n.engine-card { border: 1.5px solid var(--ink); border-radius: 10px; background: var(--white); padding: 13px 14px; box-shadow: var(--shadow-hard); display: flex; flex-direction: column; gap: 6px; }\n.engine-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }\n.engine-title { font-weight: 800; font-size: 1rem; }\n.engine-kind { font-family: var(--font-mono); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; padding: 2px 7px; border-radius: 5px; background: var(--grey-soft); color: var(--ink); border: 1px solid var(--line); }\n.engine-state { margin-left: auto; font-family: var(--font-mono); font-size: 0.7rem; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }\n.engine-url { font-family: var(--font-mono); font-size: 0.76rem; color: var(--muted); overflow-wrap: anywhere; }\n.engine-models { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }\n.model-chip { font-family: var(--font-mono); font-size: 0.72rem; padding: 2px 7px; border-radius: 5px; background: var(--surface); border: 1px solid var(--line); color: var(--ink); }\n.model-chip-more { color: var(--faint); background: transparent; border-style: dashed; }\n.engine-error { color: #8E2415; font-size: 0.8rem; overflow-wrap: anywhere; }\n.engine-actions { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 4px; padding-top: 9px; border-top: 1px solid var(--line-soft); }\n.engine-actions .btn { min-height: 30px; padding: 3px 10px; font-size: 0.78rem; box-shadow: 1.5px 1.5px 0 var(--ink); }\n.discover-result { display: flex; flex-direction: column; gap: 7px; }\n.found-item { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 0.85rem; }\n.found-item .mono { font-size: 0.76rem; color: var(--muted); overflow-wrap: anywhere; }\n.discover-note { color: var(--muted); font-size: 0.84rem; }\n\n/* ---------- API view ---------- */\n.api-content .panel p { color: var(--muted); font-size: 0.92rem; margin-bottom: 8px; }\n.api-content .panel p:last-child { margin-bottom: 0; }\n.table-wrap { overflow-x: auto; }\n.api-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; min-width: 560px; }\n.api-table caption { text-align: left; color: var(--muted); font-size: 0.8rem; padding-bottom: 8px; }\n.api-table th { text-align: left; font-family: var(--font-mono); font-size: 0.64rem; font-weight: 700; letter-spacing: 0.11em; text-transform: uppercase; color: var(--faint); padding: 6px 10px 8px; border-bottom: 2px solid var(--ink); white-space: nowrap; }\n.api-table td { padding: 8px 10px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }\n.api-table td code { font-size: 0.8rem; background: var(--surface); border: 1px solid var(--line-soft); border-radius: 4px; padding: 1px 5px; white-space: nowrap; }\n.code-block { background: var(--side); color: #EDE7DB; border-radius: 10px; padding: 13px 15px; overflow-x: auto; font-size: 0.8rem; line-height: 1.6; margin: 8px 0 10px; border: 1.5px solid var(--ink); }\n.code-block code { font-family: var(--font-mono); }\n\n/* ---------- toast ---------- */\n.toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 16px); opacity: 0; pointer-events: none; background: var(--ink); color: var(--side-text); padding: 10px 18px; border-radius: 999px; font-size: 0.88rem; font-weight: 650; box-shadow: 0 8px 24px -8px rgba(28, 27, 24, 0.5); z-index: 90; max-width: min(92vw, 540px); text-align: center; transition: opacity 0.18s ease, transform 0.18s ease; }\n.toast.is-visible { opacity: 1; transform: translate(-50%, 0); }\n.toast.is-error { background: var(--err); color: #fff; }\n\n/* ---------- responsive ---------- */\n@media (max-width: 1120px) {\n  .editor-layout { grid-template-columns: 1fr; }\n  .editor-side { position: static; }\n  .desk-grid { grid-template-columns: 1fr; }\n  .desk-quick { grid-row: auto; }\n  .runs-layout { grid-template-columns: 1fr; }\n  .engines-layout { grid-template-columns: 1fr; }\n}\n@media (max-width: 1023px) and (min-width: 721px) {\n  .app { grid-template-columns: 72px minmax(0, 1fr); }\n  .sidebar { padding: 16px 8px 12px; align-items: center; }\n  .brand-name, .nav-label, .sidebar-note { display: none; }\n  .brand { padding: 0; }\n  .nav { align-items: center; width: 100%; }\n  .nav-link { justify-content: center; width: 46px; padding: 10px 0; }\n  .nav-link[aria-current=\"page\"]::before { left: -8px; }\n  .chips { justify-content: center; }\n  .chip { font-size: 0.6rem; padding: 2px 6px; }\n  .sidebar-foot { align-items: center; width: 100%; }\n  .main { padding: 24px 20px 48px; }\n}\n@media (max-width: 720px) {\n  .app { grid-template-columns: minmax(0, 1fr); }\n  .sidebar { position: fixed; left: 0; right: 0; bottom: 0; top: auto; height: auto; width: 100%; flex-direction: row; align-items: center; padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px)); gap: 0; border-top: 1.5px solid rgba(239, 234, 225, 0.16); box-shadow: 0 -8px 24px -14px rgba(28, 27, 24, 0.5); }\n  .brand, .sidebar-foot { display: none; }\n  .nav { flex-direction: row; justify-content: space-around; gap: 0; width: 100%; }\n  .nav-link { flex: 1 1 0; flex-direction: column; gap: 3px; justify-content: center; padding: 5px 2px; min-height: 52px; font-size: 0.62rem; text-align: center; min-width: 0; }\n  .nav-link[aria-current=\"page\"]::before { left: 24%; right: 24%; top: -6px; bottom: auto; width: auto; height: 3px; border-radius: 0 0 3px 3px; }\n  .nav-icon { width: 19px; height: 19px; }\n  .main { padding: 18px 13px 92px; }\n  .stat-row { gap: 8px; }\n  .stat { padding: 11px 11px 10px; }\n  .stat-value { font-size: 1.3rem; }\n  .panel { padding: 14px 13px 15px; }\n  .view-head { margin-bottom: 16px; }\n  .view-actions { width: 100%; }\n  .editor-actions .btn { flex: 1 1 auto; }\n  .field-grid { grid-template-columns: 1fr; }\n  .input-row { grid-template-columns: 1fr 1fr; }\n  .input-row .field:nth-child(1), .input-row .field:nth-child(2) { grid-column: 1 / -1; }\n  .step-body { grid-template-columns: 1fr; }\n  .quick-run .btn { width: 100%; }\n  .toast { bottom: 86px; }\n  .api-table { min-width: 520px; }\n  .toast.is-visible { bottom: 82px; }\n}\n@media (max-width: 400px) {\n  .pipe-card { padding: 13px 12px; }\n  .input-row { grid-template-columns: 1fr; }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }\n  .led-on, .status-running::before { animation: none; }\n}\n","js":"/* jackfield web UI — classic script (defer), zero dependencies, ES2019-safe syntax.\n   Talks to the JSON API described in docs/SPEC.md §8 and follows the DOM contract in §9. */\n(function () {\n  \"use strict\";\n\n  var STEP_TYPES = [\"llm\", \"stt\", \"tts\", \"image\", \"template\", \"output\"];\n  var INPUT_TYPES = [\"text\", \"audio\", \"image\"];\n  var MAX_INPUTS = 8;\n  var MAX_STEPS = 16;\n  var MAX_UPLOAD_BYTES = 20 * 1024 * 1024;\n  var MAX_RUNS_SHOWN = 50;\n  var SVG_NS = \"http://www.w3.org/2000/svg\";\n\n  var TYPE_INFO = {\n    llm: { label: \"LLM\", full: \"Language model\", colour: \"#E4572E\", cap: \"llm\" },\n    stt: { label: \"STT\", full: \"Speech to text\", colour: \"#1E7F78\", cap: \"stt\" },\n    tts: { label: \"TTS\", full: \"Text to speech\", colour: \"#D9A21B\", cap: \"tts\" },\n    image: { label: \"Image\", full: \"Image\", colour: \"#4C7FB8\", cap: \"image\" },\n    template: { label: \"Template\", full: \"Template\", colour: \"#8A8377\", cap: null },\n    output: { label: \"Output\", full: \"Output\", colour: \"#1C1B18\", cap: null }\n  };\n\n  var DEFAULT_STEP_TITLE = {\n    llm: \"Language model\",\n    stt: \"Transcribe\",\n    tts: \"Read aloud\",\n    image: \"Paint the picture\",\n    template: \"Template\",\n    output: \"Output\"\n  };\n\n  var KINDS = {\n    ollama: { label: \"Ollama\", option: \"Ollama — language model\", caps: [\"llm\"], defaultUrl: \"http://127.0.0.1:11434\" },\n    openai: { label: \"OpenAI-compatible\", option: \"OpenAI-compatible — language model\", caps: [\"llm\"], defaultUrl: \"http://127.0.0.1:8080\" },\n    stt: { label: \"Speech to text\", option: \"Speech to text — whisper server\", caps: [\"stt\"], defaultUrl: \"http://127.0.0.1:8178\" },\n    tts: { label: \"Text to speech\", option: \"Text to speech — Kokoro / openedai-speech\", caps: [\"tts\"], defaultUrl: \"http://127.0.0.1:8880\" },\n    comfyui: { label: \"ComfyUI\", option: \"ComfyUI — image\", caps: [\"image\"], defaultUrl: \"http://127.0.0.1:8188\" },\n    a1111: { label: \"AUTOMATIC1111 / Forge\", option: \"AUTOMATIC1111 / Forge — image\", caps: [\"image\"], defaultUrl: \"http://127.0.0.1:7860\" },\n    demo: { label: \"Demo\", option: \"Demo — simulated, no server needed\", caps: [\"llm\", \"stt\", \"tts\", \"image\"], defaultUrl: \"\" }\n  };\n\n  var DEMO_MODEL = { llm: \"demo-text-1\", stt: \"demo-whisper-1\", tts: \"demo-speech-1\", image: \"demo-canvas-1\" };\n\n  var RUN_STATUS = { queued: \"Queued\", running: \"Running\", succeeded: \"Succeeded\", failed: \"Failed\", cancelled: \"Cancelled\" };\n  var STEP_STATUS = { pending: \"Pending\", running: \"Running\", done: \"Done\", failed: \"Failed\", cancelled: \"Cancelled\", skipped: \"Skipped\" };\n  var STEP_GLYPH = { pending: \"○\", running: \"●\", done: \"✓\", failed: \"✕\", cancelled: \"–\", skipped: \"–\" };\n\n  var VIEW_IDS = { desk: \"view-desk\", pipelines: \"view-pipelines\", editor: \"view-editor\", runs: \"view-runs\", engines: \"view-engines\", api: \"view-api\" };\n\n  var MIME_BY_EXT = {\n    wav: \"audio/wav\", mp3: \"audio/mpeg\", m4a: \"audio/mp4\", ogg: \"audio/ogg\", oga: \"audio/ogg\", flac: \"audio/flac\", webm: \"audio/webm\", aac: \"audio/aac\",\n    png: \"image/png\", jpg: \"image/jpeg\", jpeg: \"image/jpeg\", webp: \"image/webp\", gif: \"image/gif\", svg: \"image/svg+xml\"\n  };\n  var IMAGE_MIMES = [\"image/png\", \"image/jpeg\", \"image/webp\", \"image/gif\", \"image/svg+xml\"];\n\n  // ------------------------------------------------------------------ state\n\n  var state = {\n    meta: { name: \"jackfield\", version: \"\", mode: \"live\", demo: false },\n    engines: [],\n    pipelines: [],\n    runs: [],\n    loaded: false,\n    loadError: null,\n    streamMode: null\n  };\n\n  var currentRoute = { name: \"desk\" };\n  var els = {};\n  var stream = { es: null, connected: false, everConnected: false, retry: 0, timer: null };\n  var runCache = {};\n  var runCacheOrder = [];\n  var detailState = { id: null, token: 0, cancelBusy: false };\n  var pendingPrefill = null;\n  var focusRunFor = null;\n  var loadSeq = 0;\n  var toastTimer = null;\n\n  var editor = {\n    key: null,\n    id: null,\n    draft: false,\n    pipeline: null,\n    meta: { builtin: false, updatedAt: null, createdAt: null },\n    dirty: false,\n    prefill: {},\n    uploads: {},\n    uploadBusy: {},\n    tracked: {},\n    lastRun: null,\n    pending: {},\n    loadSeq: 0\n  };\n\n  // ------------------------------------------------------------------ tiny helpers\n\n  function hasOwn(obj, key) {\n    return Object.prototype.hasOwnProperty.call(obj, key);\n  }\n\n  function clone(value) {\n    return JSON.parse(JSON.stringify(value));\n  }\n\n  function str(value, fallback) {\n    return value === undefined || value === null ? fallback : String(value);\n  }\n\n  function num(value, fallback) {\n    if (value === undefined || value === null || value === \"\") return fallback;\n    var n = Number(value);\n    return isFinite(n) ? n : fallback;\n  }\n\n  function escapeHtml(value) {\n    return String(value === undefined || value === null ? \"\" : value)\n      .replace(/&/g, \"&amp;\")\n      .replace(/</g, \"&lt;\")\n      .replace(/>/g, \"&gt;\")\n      .replace(/\"/g, \"&quot;\")\n      .replace(/'/g, \"&#39;\");\n  }\n\n  function escapeAttr(value) {\n    return escapeHtml(value).replace(/`/g, \"&#96;\").replace(/\\r/g, \"&#13;\").replace(/\\n/g, \"&#10;\");\n  }\n\n  function applyOpts(node, opts) {\n    Object.keys(opts).forEach(function (k) {\n      var v = opts[k];\n      if (v === undefined || v === null || v === false) return;\n      if (k === \"class\") node.className = v;\n      else if (k === \"text\") node.textContent = String(v);\n      else if (k === \"value\") node.value = v;\n      else if (k === \"checked\") node.checked = true;\n      else if (k === \"disabled\") node.disabled = true;\n      else if (k === \"selected\") node.selected = true;\n      else if (k === \"dataset\") {\n        Object.keys(v).forEach(function (d) {\n          if (v[d] !== undefined && v[d] !== null) node.dataset[d] = String(v[d]);\n        });\n      } else if (k === \"on\") {\n        Object.keys(v).forEach(function (evName) {\n          if (typeof v[evName] === \"function\") node.addEventListener(evName, v[evName]);\n        });\n      } else if (k === \"attrs\") {\n        Object.keys(v).forEach(function (a) {\n          var av = v[a];\n          if (av === undefined || av === null || av === false) return;\n          node.setAttribute(a, av === true ? \"\" : String(av));\n        });\n      } else {\n        node.setAttribute(k, v === true ? \"\" : String(v));\n      }\n    });\n  }\n\n  function appendChildren(parent, children) {\n    if (children === undefined || children === null || children === false) return parent;\n    if (Array.isArray(children)) {\n      for (var i = 0; i < children.length; i++) appendChildren(parent, children[i]);\n      return parent;\n    }\n    if (children.nodeType) {\n      parent.appendChild(children);\n      return parent;\n    }\n    parent.appendChild(document.createTextNode(String(children)));\n    return parent;\n  }\n\n  function mk(tag, opts, children) {\n    var node = document.createElement(tag);\n    if (opts) applyOpts(node, opts);\n    appendChildren(node, children);\n    return node;\n  }\n\n  function svgNode(tag, attrs) {\n    var node = document.createElementNS(SVG_NS, tag);\n    if (attrs) {\n      Object.keys(attrs).forEach(function (k) {\n        node.setAttribute(k, String(attrs[k]));\n      });\n    }\n    return node;\n  }\n\n  function clear(node) {\n    if (node) node.replaceChildren();\n  }\n\n  function setPlaceholder(container, text) {\n    if (!container) return;\n    container.replaceChildren(mk(\"p\", { class: \"placeholder\", text: text }));\n  }\n\n  function findPipeline(id) {\n    for (var i = 0; i < state.pipelines.length; i++) {\n      if (state.pipelines[i].id === id) return state.pipelines[i];\n    }\n    return null;\n  }\n\n  function countOnline() {\n    var n = 0;\n    state.engines.forEach(function (e) {\n      if (e && e.status && e.status.online) n += 1;\n    });\n    return n;\n  }\n\n  function capsOfKind(kind) {\n    var info = KINDS[kind];\n    return info ? info.caps : [];\n  }\n\n  function kindLabel(kind) {\n    var info = KINDS[kind];\n    return info ? info.label : kind ? String(kind) : \"Engine\";\n  }\n\n  function isEngineObject(val) {\n    return val !== null && typeof val === \"object\";\n  }\n\n  function engineUsedText(step) {\n    var parts = [];\n    if (step.engine) {\n      if (isEngineObject(step.engine)) {\n        var nm = step.engine.name || step.engine.kind || \"\";\n        if (nm) parts.push(hasOwn(KINDS, nm) ? kindLabel(nm) : String(nm));\n      } else {\n        parts.push(hasOwn(KINDS, step.engine) ? kindLabel(step.engine) : String(step.engine));\n      }\n    }\n    if (step.model) parts.push(String(step.model));\n    return parts.length ? parts.join(\" · \") : \"No engine\";\n  }\n\n  // ------------------------------------------------------------------ formatting\n\n  function parseDate(iso) {\n    if (!iso) return null;\n    var d = new Date(iso);\n    return isNaN(d.getTime()) ? null : d;\n  }\n\n  function timeAgo(iso) {\n    var d = parseDate(iso);\n    if (!d) return \"just now\";\n    var diff = Date.now() - d.getTime();\n    if (diff < 0) diff = 0;\n    var sec = Math.round(diff / 1000);\n    if (sec < 5) return \"just now\";\n    if (sec < 60) return sec + \"s ago\";\n    var min = Math.floor(sec / 60);\n    if (min < 60) return min + \"m ago\";\n    var hr = Math.floor(min / 60);\n    if (hr < 24) return hr + \"h ago\";\n    var day = Math.floor(hr / 24);\n    if (day < 7) return day + \"d ago\";\n    return shortDate(d);\n  }\n\n  function shortDate(d) {\n    try {\n      return d.toLocaleDateString(undefined, { year: \"numeric\", month: \"short\", day: \"numeric\" });\n    } catch (e) {\n      return d.toISOString().slice(0, 10);\n    }\n  }\n\n  function fmtDateTime(iso) {\n    var d = parseDate(iso);\n    if (!d) return \"\";\n    try {\n      return d.toLocaleString();\n    } catch (e) {\n      return d.toISOString();\n    }\n  }\n\n  function fmtDuration(ms) {\n    if (typeof ms !== \"number\" || !isFinite(ms) || ms < 0) return \"\";\n    if (ms < 1000) return Math.round(ms) + \" ms\";\n    var s = ms / 1000;\n    if (s < 60) return (s < 10 ? s.toFixed(2) : s.toFixed(1)) + \" s\";\n    var m = Math.floor(s / 60);\n    var rem = Math.round(s - m * 60);\n    if (rem === 60) {\n      m += 1;\n      rem = 0;\n    }\n    return m + \"m \" + (rem < 10 ? \"0\" : \"\") + rem + \"s\";\n  }\n\n  function fmtKB(bytes) {\n    var n = Number(bytes);\n    if (!isFinite(n) || n < 0) return \"0 KB\";\n    var kb = n / 1024;\n    if (kb < 10) return (Math.max(0.1, Math.round(kb * 10) / 10)).toFixed(1) + \" KB\";\n    return Math.round(kb) + \" KB\";\n  }\n\n  function fmtClock(ms) {\n    if (typeof ms !== \"number\" || !isFinite(ms) || ms < 0) return \"\";\n    if (ms < 60000) return (ms / 1000).toFixed(1) + \" s\";\n    return Math.floor(ms / 60000) + \"m \" + Math.round((ms % 60000) / 1000) + \"s\";\n  }\n\n  // ------------------------------------------------------------------ HTTP\n\n  function request(method, path, body, opts) {\n    opts = opts || {};\n    var init = { method: method, headers: { Accept: \"application/json\" }, credentials: \"same-origin\", cache: \"no-store\" };\n    if (hasOwn(opts, \"rawBody\")) {\n      init.body = opts.rawBody;\n      if (opts.contentType) init.headers[\"Content-Type\"] = opts.contentType;\n    } else if (body !== undefined && body !== null) {\n      init.headers[\"Content-Type\"] = \"application/json\";\n      init.body = JSON.stringify(body);\n    }\n    return fetch(path, init).then(\n      function (res) {\n        var ct = res.headers.get(\"content-type\") || \"\";\n        var parse;\n        if (ct.indexOf(\"application/json\") >= 0) {\n          parse = res.json().catch(function () {\n            return null;\n          });\n        } else {\n          parse = res.text().then(\n            function (t) {\n              return { error: t };\n            },\n            function () {\n              return null;\n            }\n          );\n        }\n        return parse.then(function (data) {\n          if (!res.ok) {\n            var msg = data && data.error ? String(data.error) : \"Request failed (HTTP \" + res.status + \").\";\n            if (res.status === 401) msg = \"Not signed in. Reload the page and enter the token again.\";\n            var err = new Error(msg);\n            err.status = res.status;\n            err.data = data;\n            throw err;\n          }\n          return data;\n        });\n      },\n      function () {\n        var e = new Error(\"Could not reach jackfield. Check that the server is still running.\");\n        e.network = true;\n        throw e;\n      }\n    );\n  }\n\n  function apiGet(path) {\n    return request(\"GET\", path);\n  }\n\n  function apiSend(method, path, body) {\n    return request(method, path, body);\n  }\n\n  // ------------------------------------------------------------------ UI helpers\n\n  function toast(message, kind) {\n    if (!els.toast) return;\n    if (toastTimer) clearTimeout(toastTimer);\n    var cls = \"toast\";\n    if (kind === \"error\") cls += \" toast-error\";\n    else if (kind === \"ok\") cls += \" toast-ok\";\n    els.toast.className = cls + \" is-visible\";\n    els.toast.textContent = String(message);\n    toastTimer = setTimeout(function () {\n      toastTimer = null;\n      if (els.toast) {\n        els.toast.textContent = \"\";\n        els.toast.className = \"toast\";\n      }\n    }, kind === \"error\" ? 6500 : 4000);\n  }\n\n  function setBtnBusy(btn, busy, busyLabel) {\n    if (!btn) return;\n    if (busy) {\n      if (!btn.dataset.idleLabel) btn.dataset.idleLabel = btn.textContent;\n      btn.disabled = true;\n      btn.setAttribute(\"aria-busy\", \"true\");\n      if (busyLabel) btn.textContent = busyLabel;\n    } else {\n      btn.disabled = false;\n      btn.removeAttribute(\"aria-busy\");\n      if (btn.dataset.idleLabel) {\n        btn.textContent = btn.dataset.idleLabel;\n        delete btn.dataset.idleLabel;\n      }\n    }\n  }\n\n  function copyText(text, okMessage) {\n    var value = String(text === undefined || text === null ? \"\" : text);\n    function done() {\n      toast(okMessage || \"Copied to clipboard.\", \"ok\");\n    }\n    function fallback() {\n      var ok = false;\n      var ta = document.createElement(\"textarea\");\n      ta.value = value;\n      ta.setAttribute(\"readonly\", \"true\");\n      ta.className = \"clipboard-helper\";\n      ta.setAttribute(\"aria-hidden\", \"true\");\n      ta.setAttribute(\"tabindex\", \"-1\");\n      document.body.appendChild(ta);\n      try {\n        ta.select();\n        ok = document.execCommand(\"copy\");\n      } catch (e) {\n        ok = false;\n      }\n      if (ta.parentNode) ta.parentNode.removeChild(ta);\n      if (ok) done();\n      else toast(\"Copy failed — select the text and copy it by hand.\", \"error\");\n    }\n    if (navigator.clipboard && typeof navigator.clipboard.writeText === \"function\") {\n      navigator.clipboard.writeText(value).then(done, fallback);\n    } else {\n      fallback();\n    }\n  }\n\n  function statusBadge(status, kind) {\n    var map = kind === \"step\" ? STEP_STATUS : RUN_STATUS;\n    var s = hasOwn(map, status) ? status : kind === \"step\" ? \"pending\" : \"queued\";\n    return mk(\"span\", { class: \"status-badge status-\" + s, attrs: { \"data-status\": s } }, [\n      mk(\"span\", { class: \"status-dot\", attrs: { \"aria-hidden\": \"true\" } }),\n      document.createTextNode(map[s])\n    ]);\n  }\n\n  function statusText(status, kind) {\n    var map = kind === \"step\" ? STEP_STATUS : RUN_STATUS;\n    return hasOwn(map, status) ? map[status] : String(status || \"\");\n  }\n\n  function jackDot(type) {\n    return mk(\"span\", { class: \"jack jack-\" + type, attrs: { \"aria-hidden\": \"true\" } });\n  }\n\n  function typeBadge(type) {\n    var info = TYPE_INFO[type] || TYPE_INFO.template;\n    return mk(\"span\", { class: \"type-badge type-\" + type, attrs: { title: info.full } }, [jackDot(type), document.createTextNode(info.label)]);\n  }\n\n  function stepChip(step) {\n    var info = TYPE_INFO[step.type] || TYPE_INFO.template;\n    return mk(\n      \"span\",\n      { class: \"step-chip type-\" + step.type, attrs: { title: step.title ? step.title + \" (\" + info.full + \")\" : info.full } },\n      [jackDot(step.type), document.createTextNode(info.label)]\n    );\n  }\n\n  function cableEl(colour) {\n    var stroke = colour || \"#4C7FB8\";\n    var svg = svgNode(\"svg\", { class: \"cable-svg\", viewBox: \"0 0 200 40\", width: \"200\", height: \"40\", \"aria-hidden\": \"true\", focusable: \"false\" });\n    svg.appendChild(svgNode(\"path\", { class: \"cable-line\", d: \"M100 3 C 30 14, 170 26, 100 37\", fill: \"none\", stroke: stroke, \"stroke-width\": \"3\", \"stroke-linecap\": \"round\" }));\n    svg.appendChild(svgNode(\"circle\", { class: \"cable-plug\", cx: \"100\", cy: \"4\", r: \"4.5\", fill: stroke, stroke: \"#1C1B18\", \"stroke-width\": \"1.5\" }));\n    svg.appendChild(svgNode(\"circle\", { class: \"cable-plug\", cx: \"100\", cy: \"36\", r: \"4.5\", fill: stroke, stroke: \"#1C1B18\", \"stroke-width\": \"1.5\" }));\n    return mk(\"div\", { class: \"step-connector cable-connector\", attrs: { \"aria-hidden\": \"true\" } }, svg);\n  }\n\n  function agoSpan(iso, prefix) {\n    return mk(\"span\", { dataset: { ago: iso || \"\" }, attrs: { title: fmtDateTime(iso) }, text: (prefix || \"\") + timeAgo(iso) });\n  }\n\n  // ------------------------------------------------------------------ SSE + state loading\n\n  function connectStream() {\n    if (stream.timer) {\n      clearTimeout(stream.timer);\n      stream.timer = null;\n    }\n    if (stream.es) {\n      try {\n        stream.es.close();\n      } catch (e) {\n        /* ignore */\n      }\n      stream.es = null;\n    }\n    if (typeof EventSource === \"undefined\") {\n      setConnected(false);\n      return;\n    }\n    var es;\n    try {\n      es = new EventSource(\"/api/stream\");\n    } catch (e) {\n      setConnected(false);\n      scheduleReconnect();\n      return;\n    }\n    stream.es = es;\n    es.addEventListener(\"hello\", function (ev) {\n      if (stream.es !== es) return;\n      var data = null;\n      try {\n        data = JSON.parse(ev.data);\n      } catch (e) {\n        data = null;\n      }\n      var wasEver = stream.everConnected;\n      stream.connected = true;\n      stream.everConnected = true;\n      stream.retry = 0;\n      if (stream.timer) {\n        clearTimeout(stream.timer);\n        stream.timer = null;\n      }\n      var banner = els.connBanner;\n      if (banner) banner.hidden = true;\n      if (data && data.mode) {\n        state.streamMode = data.mode === \"demo\" ? \"demo\" : \"live\";\n        if (!state.loaded) {\n          state.meta.mode = state.streamMode;\n          state.meta.demo = state.streamMode === \"demo\";\n        }\n      }\n      if (data && data.version && !state.meta.version) state.meta.version = String(data.version);\n      renderChrome();\n      if (wasEver || !state.loaded) loadState({ silent: true, quiet: true, reason: \"stream\" });\n    });\n    es.addEventListener(\"run\", function (ev) {\n      if (stream.es !== es) return;\n      var run = null;\n      try {\n        run = JSON.parse(ev.data);\n      } catch (e) {\n        return;\n      }\n      if (run && run.id) onRunEvent(run);\n    });\n    es.onopen = function () {\n      if (stream.es !== es) return;\n      stream.connected = true;\n      if (els.connBanner) els.connBanner.hidden = true;\n    };\n    es.onerror = function () {\n      if (stream.es !== es) return;\n      setConnected(false);\n      scheduleReconnect();\n    };\n  }\n\n  function scheduleReconnect() {\n    if (stream.timer) return;\n    if (stream.es) {\n      try {\n        stream.es.close();\n      } catch (e) {\n        /* ignore */\n      }\n      stream.es = null;\n    }\n    var delay = Math.min(15000, 1000 * Math.pow(2, Math.min(stream.retry, 4)));\n    stream.retry += 1;\n    stream.timer = setTimeout(function () {\n      stream.timer = null;\n      connectStream();\n    }, delay);\n  }\n\n  function setConnected(ok) {\n    stream.connected = ok;\n    if (els.connBanner) els.connBanner.hidden = ok ? true : false;\n  }\n\n  function applyState(data) {\n    if (!data || typeof data !== \"object\") return;\n    var meta = data.meta && typeof data.meta === \"object\" ? data.meta : {};\n    state.meta = {\n      name: str(meta.name, \"jackfield\"),\n      version: str(meta.version, \"\"),\n      mode: meta.mode === \"demo\" ? \"demo\" : \"live\",\n      demo: meta.demo === true || meta.mode === \"demo\"\n    };\n    state.engines = Array.isArray(data.engines) ? data.engines : [];\n    state.pipelines = Array.isArray(data.pipelines) ? data.pipelines : [];\n    state.runs = Array.isArray(data.runs) ? data.runs.slice(0, MAX_RUNS_SHOWN) : [];\n    state.loaded = true;\n    state.loadError = null;\n  }\n\n  function loadState(opts) {\n    opts = opts || {};\n    var seq = ++loadSeq;\n    return apiGet(\"/api/state\").then(\n      function (data) {\n        if (seq !== loadSeq) return data;\n        applyState(data);\n        renderChrome();\n        onStateLoaded(opts);\n        return data;\n      },\n      function (err) {\n        if (seq !== loadSeq) return null;\n        state.loadError = err && err.message ? err.message : \"Could not load state.\";\n        if (!state.loaded) {\n          if (!opts.silent) setConnected(false);\n          renderChrome();\n        }\n        if (!opts.quiet) toast(state.loadError, \"error\");\n        return null;\n      }\n    );\n  }\n\n  function onStateLoaded(opts) {\n    var route = currentRoute || { name: \"desk\" };\n    if (route.name === \"desk\") renderDesk();\n    else if (route.name === \"pipelines\") renderPipelines();\n    else if (route.name === \"runs\") renderRunsList(route.id || null);\n    else if (route.name === \"engines\") renderEngines();\n    else if (route.name === \"api\") renderApi();\n    else if (route.name === \"editor\") {\n      var wantKey = route.id === \"new\" ? \"__new__\" : route.id;\n      if (editor.pipeline && editor.key === wantKey && !editor.dirty && !editor.draft && editor.id) {\n        var fresh = findPipeline(editor.id);\n        if (fresh) {\n          var sameBody = JSON.stringify(normalizePipeline(fresh)) === JSON.stringify(editor.pipeline);\n          var sameMeta = editor.meta && editor.meta.updatedAt === (fresh.updatedAt || null) && Boolean(editor.meta.builtin) === Boolean(fresh.builtin);\n          if (!sameBody || !sameMeta) {\n            setEditorFromPipeline(fresh, { keepRun: true });\n            pruneEditorValues();\n            renderEditor();\n          }\n        }\n      }\n    }\n  }\n\n  // ------------------------------------------------------------------ routing + chrome\n\n  function parseRoute() {\n    var raw = String(location.hash || \"\");\n    if (!raw || raw === \"#\" || raw === \"#/\") return { name: \"desk\" };\n    if (raw.indexOf(\"#/\") !== 0) return null;\n    var path = raw.slice(2);\n    var qi = path.indexOf(\"?\");\n    if (qi >= 0) path = path.slice(0, qi);\n    var segs = path\n      .split(\"/\")\n      .filter(function (s) {\n        return s.length > 0;\n      })\n      .map(function (s) {\n        try {\n          return decodeURIComponent(s);\n        } catch (e) {\n          return s;\n        }\n      });\n    var head = segs[0] || \"desk\";\n    if (head === \"desk\") return { name: \"desk\" };\n    if (head === \"pipelines\") return segs[1] ? { name: \"editor\", id: segs[1] } : { name: \"pipelines\" };\n    if (head === \"runs\") return segs[1] ? { name: \"runs\", id: segs[1] } : { name: \"runs\" };\n    if (head === \"engines\") return { name: \"engines\" };\n    if (head === \"api\") return { name: \"api\" };\n    return { name: \"unknown\" };\n  }\n\n  function renderChrome() {\n    var route = currentRoute || { name: \"desk\" };\n    var viewKey = hasOwn(VIEW_IDS, route.name) ? route.name : \"desk\";\n    var navView = route.name === \"editor\" ? \"pipelines\" : route.name === \"runs\" ? \"runs\" : viewKey;\n    Object.keys(VIEW_IDS).forEach(function (key) {\n      var section = document.getElementById(VIEW_IDS[key]);\n      if (section) section.hidden = key !== viewKey;\n    });\n    var links = document.querySelectorAll(\"#nav a[data-view]\");\n    for (var i = 0; i < links.length; i++) {\n      if (links[i].getAttribute(\"data-view\") === navView) links[i].setAttribute(\"aria-current\", \"page\");\n      else links[i].removeAttribute(\"aria-current\");\n    }\n    var titles = { desk: \"Desk\", pipelines: \"Pipelines\", editor: \"Editor\", runs: route.id ? \"Run\" : \"Runs\", engines: \"Engines\", api: \"API\" };\n    document.title = \"jackfield · \" + (titles[route.name] || \"Desk\");\n    var mode = state.loaded ? state.meta.mode : state.streamMode || state.meta.mode || \"live\";\n    if (els.modeChip) {\n      els.modeChip.textContent = \"mode: \" + (mode === \"demo\" ? \"demo\" : \"live\");\n      els.modeChip.setAttribute(\"data-mode\", mode === \"demo\" ? \"demo\" : \"live\");\n    }\n    if (els.enginePill) els.enginePill.textContent = \"engines: \" + countOnline() + \"/\" + state.engines.length;\n  }\n\n  function handleRoute(initial) {\n    var route = parseRoute();\n    if (route === null) return;\n    if (route.name === \"unknown\") {\n      location.replace(\"#/desk\");\n      return;\n    }\n    if (pendingPrefill && !(route.name === \"editor\" && route.id === pendingPrefill.pipelineId)) pendingPrefill = null;\n    if (focusRunFor && !(route.name === \"editor\" && route.id === focusRunFor)) focusRunFor = null;\n    currentRoute = route;\n    if (!initial) {\n      try {\n        window.scrollTo(0, 0);\n      } catch (e) {\n        /* ignore */\n      }\n    }\n    renderChrome();\n    if (route.name === \"desk\") renderDesk();\n    else if (route.name === \"pipelines\") renderPipelines();\n    else if (route.name === \"editor\") enterEditor(route.id);\n    else if (route.name === \"runs\") {\n      if (route.id) {\n        openRun(route.id);\n        renderRunsList(route.id);\n        refreshRuns();\n      } else {\n        closeRunDetail();\n        renderRunsList(null);\n        refreshRuns();\n      }\n    } else if (route.name === \"engines\") renderEngines();\n    else if (route.name === \"api\") renderApi();\n  }\n\n  // ------------------------------------------------------------------ DESK\n\n  function updateStats() {\n    if (!state.loaded) return;\n    if (els.statEngines) els.statEngines.textContent = countOnline() + \"/\" + state.engines.length;\n    if (els.statPipelines) els.statPipelines.textContent = String(state.pipelines.length);\n    if (els.statRuns) els.statRuns.textContent = String(state.runs.length);\n  }\n\n  function renderDesk() {\n    if (!state.loaded) return;\n    var online = countOnline();\n    var total = state.engines.length;\n    if (els.deskSub) {\n      if (state.meta.demo) {\n        els.deskSub.textContent = \"Simulated engines are on. Every pipeline runs without a model installed.\";\n      } else if (total === 0) {\n        els.deskSub.textContent = \"0 of 0 engines online. Register a local engine under Engines to start running pipelines, or try the workbench with simulated engines.\";\n      } else {\n        els.deskSub.textContent = online + \" of \" + total + \" \" + (total === 1 ? \"engine\" : \"engines\") + \" online. Chain language, speech and image models into short pipelines, then run them from this page or from the HTTP API.\";\n      }\n    }\n    updateStats();\n    renderQuickPipelines();\n    renderDeskEngines();\n    renderDeskRecent();\n  }\n\n  function renderQuickPipelines() {\n    if (!els.quickPipelines) return;\n    var starters = state.pipelines.filter(function (p) {\n      return p.builtin;\n    });\n    if (!starters.length) starters = state.pipelines.slice(0, 6);\n    starters = starters.slice(0, 6);\n    clear(els.quickPipelines);\n    if (els.quickEmpty) els.quickEmpty.hidden = starters.length > 0;\n    if (!starters.length) return;\n    starters.forEach(function (raw) {\n      var p = normalizePipeline(raw);\n      var form = mk(\"form\", { class: \"quick-form\", attrs: { novalidate: \"novalidate\", \"aria-label\": \"Quick run for \" + (p.name || \"pipeline\") } });\n      var fields = mk(\"div\", { class: \"quick-fields\" });\n      if (!p.inputs.length) {\n        fields.appendChild(mk(\"p\", { class: \"hint\", text: \"No inputs needed.\" }));\n      }\n      p.inputs.forEach(function (inp) {\n        var fid = \"quick-\" + raw.id + \"-\" + inp.key;\n        if (inp.type === \"text\") {\n          var f = mk(\"div\", { class: \"ui-field\" });\n          var label = mk(\"label\", { class: \"field-caption\", attrs: { for: fid }, text: (inp.label || inp.key) + (inp.required ? \" *\" : \"\") });\n          if (!inp.required) label.appendChild(mk(\"span\", { class: \"optional\", text: \" optional\" }));\n          var long = String(inp.default || \"\").length > 90 || String(inp.default || \"\").indexOf(\"\\n\") >= 0 || String(inp.placeholder || \"\").length > 90;\n          var control;\n          if (long) {\n            control = mk(\"textarea\", { id: fid, class: \"quick-input\", rows: \"2\", maxlength: \"20000\", placeholder: inp.placeholder || \"\", value: inp.default || \"\", dataset: { quickKey: inp.key } });\n          } else {\n            control = mk(\"input\", { id: fid, class: \"quick-input\", type: \"text\", maxlength: \"20000\", autocomplete: \"off\", placeholder: inp.placeholder || \"\", value: inp.default || \"\", dataset: { quickKey: inp.key } });\n          }\n          if (inp.required) control.setAttribute(\"aria-required\", \"true\");\n          f.appendChild(label);\n          f.appendChild(control);\n          fields.appendChild(f);\n        } else {\n          fields.appendChild(\n            mk(\"div\", { class: \"ui-field\" }, [\n              mk(\"span\", { class: \"field-caption\", text: (inp.label || inp.key) + (inp.required ? \" *\" : \"\") }),\n              mk(\"span\", { class: \"hint quick-note\", text: inp.type === \"audio\" ? \"Audio file — upload it in the editor.\" : \"Image file — upload it in the editor.\" })\n            ])\n          );\n        }\n      });\n      form.appendChild(fields);\n      form.appendChild(\n        mk(\"div\", { class: \"quick-actions\" }, [\n          mk(\"button\", { type: \"submit\", class: \"btn btn-primary btn-small\", text: \"Run\", attrs: { \"aria-label\": \"Run \" + p.name, title: \"Opens the editor with these inputs filled in\" } }),\n          mk(\"a\", { class: \"btn btn-small\", href: \"#/pipelines/\" + encodeURIComponent(raw.id), text: \"Edit\", attrs: { \"aria-label\": \"Edit \" + p.name } })\n        ])\n      );\n      form.appendChild(mk(\"p\", { class: \"hint quick-hint\", text: \"Run opens the editor with these inputs filled in.\" }));\n      form.addEventListener(\"submit\", function (ev) {\n        ev.preventDefault();\n        var values = {};\n        var controls = form.querySelectorAll(\"[data-quick-key]\");\n        for (var i = 0; i < controls.length; i++) values[controls[i].getAttribute(\"data-quick-key\")] = controls[i].value;\n        pendingPrefill = { pipelineId: raw.id, values: values };\n        focusRunFor = raw.id;\n        location.hash = \"#/pipelines/\" + encodeURIComponent(raw.id);\n      });\n      var card = mk(\"article\", { class: \"quick-card\", dataset: { pipelineId: raw.id } }, [\n        mk(\"div\", { class: \"quick-head\" }, [\n          mk(\"h3\", { class: \"quick-title\", text: p.name || \"Untitled pipeline\" }),\n          p.description ? mk(\"p\", { class: \"quick-desc\", text: p.description }) : null,\n          mk(\"div\", { class: \"quick-flow\" }, p.steps.map(stepChip))\n        ]),\n        form\n      ]);\n      els.quickPipelines.appendChild(card);\n    });\n  }\n\n  function renderDeskEngines() {\n    if (!els.deskEngines) return;\n    clear(els.deskEngines);\n    if (!state.engines.length) {\n      els.deskEngines.appendChild(mk(\"p\", { class: \"placeholder\", text: \"No engines registered yet. Open Engines to add one or scan this machine.\" }));\n      return;\n    }\n    state.engines.forEach(function (e) {\n      var st = e.status || {};\n      var online = Boolean(st.online);\n      var row = mk(\"div\", { class: \"desk-engine-row\" });\n      row.appendChild(mk(\"span\", { class: \"led \" + (online ? \"online\" : \"offline\"), attrs: { role: \"img\", \"aria-label\": online ? \"Online\" : \"Offline\", title: online ? \"Online\" : \"Offline\" } }));\n      row.appendChild(mk(\"span\", { class: \"engine-name\", text: e.name || kindLabel(e.kind) }));\n      row.appendChild(mk(\"span\", { class: \"engine-kind\", text: kindLabel(e.kind) }));\n      var models = mk(\"span\", { class: \"engine-models\" });\n      var list = modelIdsOf(st);\n      if (list.length) {\n        list.slice(0, 4).forEach(function (id) {\n          models.appendChild(mk(\"span\", { class: \"model-chip\", text: id }));\n        });\n        if (list.length > 4) models.appendChild(mk(\"span\", { class: \"hint\", text: \"+\" + (list.length - 4) + \" more\" }));\n      } else {\n        models.appendChild(mk(\"span\", { class: \"hint\", text: online ? \"No models listed\" : \"No models reported\" }));\n      }\n      row.appendChild(models);\n      els.deskEngines.appendChild(row);\n    });\n  }\n\n  function modelIdsOf(status) {\n    var out = [];\n    var models = status && Array.isArray(status.models) ? status.models : [];\n    models.forEach(function (m) {\n      var id = m && typeof m === \"object\" ? m.id || m.name : m;\n      if (id !== undefined && id !== null && String(id)) out.push(String(id));\n    });\n    return out;\n  }\n\n  function runRow(run, isActive, extraClass) {\n    var status = hasOwn(RUN_STATUS, run.status) ? run.status : \"queued\";\n    var cls = \"run-row status-\" + status + (isActive ? \" is-active\" : \"\") + (extraClass ? \" \" + extraClass : \"\");\n    var row = mk(\"a\", { class: cls, href: \"#/runs/\" + encodeURIComponent(run.id), dataset: { runId: run.id }, attrs: { \"data-status\": status } });\n    if (isActive) row.setAttribute(\"aria-current\", \"true\");\n    var top = mk(\"div\", { class: \"run-row-top\" }, [statusBadge(run.status, \"run\"), mk(\"span\", { class: \"run-name\", text: run.pipelineName || \"Untitled pipeline\" })]);\n    var meta = mk(\"div\", { class: \"run-row-meta\" }, [agoSpan(run.createdAt)]);\n    if (typeof run.durationMs === \"number\" && isFinite(run.durationMs)) {\n      meta.appendChild(mk(\"span\", { text: \" · \" }));\n      meta.appendChild(mk(\"span\", { class: \"run-duration\", text: fmtDuration(run.durationMs) }));\n    } else if (status === \"running\" || status === \"queued\") {\n      meta.appendChild(mk(\"span\", { text: \" · \" }));\n      meta.appendChild(mk(\"span\", { class: \"run-duration\", text: \"in progress\" }));\n    }\n    var preview = run.inputPreview ? String(run.inputPreview) : \"No text input\";\n    if (run.outputPreview) preview += \" → \" + String(run.outputPreview);\n    row.appendChild(\n      mk(\"div\", { class: \"run-row-main\" }, [top, mk(\"p\", { class: \"run-preview\", text: preview }), meta])\n    );\n    return row;\n  }\n\n  function renderDeskRecent() {\n    if (!els.recentRuns) return;\n    var runs = state.runs.slice(0, 5);\n    clear(els.recentRuns);\n    if (els.recentEmpty) els.recentEmpty.hidden = runs.length > 0;\n    runs.forEach(function (r) {\n      els.recentRuns.appendChild(runRow(r, false, \"recent-run-row\"));\n    });\n  }\n\n  // ------------------------------------------------------------------ normalization helpers\n\n  function normalizeStep(raw, index) {\n    var src = raw && typeof raw === \"object\" ? raw : {};\n    var type = STEP_TYPES.indexOf(src.type) >= 0 ? src.type : \"llm\";\n    var s = {\n      id: typeof src.id === \"string\" && src.id ? src.id : \"step\" + (index + 1),\n      type: type,\n      title: str(src.title, \"\"),\n      engine: str(src.engine, \"\"),\n      model: str(src.model, \"\")\n    };\n    if (type === \"llm\") {\n      s.system = str(src.system, \"\");\n      s.prompt = str(src.prompt, \"{{prev}}\");\n      s.temperature = num(src.temperature, 0.7);\n      s.maxTokens = num(src.maxTokens, 1024);\n    } else if (type === \"stt\") {\n      s.audio = str(src.audio, \"{{prev}}\");\n      s.language = str(src.language, \"\");\n    } else if (type === \"tts\") {\n      s.text = str(src.text, \"{{prev}}\");\n      s.voice = str(src.voice, \"\");\n    } else if (type === \"image\") {\n      s.prompt = str(src.prompt, \"{{prev}}\");\n      s.negative = str(src.negative, \"\");\n      s.width = num(src.width, 768);\n      s.height = num(src.height, 512);\n      s.steps = num(src.steps, 20);\n      s.seed = num(src.seed, -1);\n      s.workflowJson = str(src.workflowJson, \"\");\n    } else if (type === \"template\") {\n      s.template = str(src.template, \"\");\n    } else if (type === \"output\") {\n      s.value = str(src.value, \"{{prev}}\");\n    }\n    return s;\n  }\n\n  function normalizePipeline(raw) {\n    var src = raw && typeof raw === \"object\" ? raw : {};\n    var inputs = Array.isArray(src.inputs)\n      ? src.inputs.map(function (it, i) {\n          var item = it && typeof it === \"object\" ? it : {};\n          var type = INPUT_TYPES.indexOf(item.type) >= 0 ? item.type : \"text\";\n          return {\n            key: str(item.key, \"input\" + (i + 1)),\n            label: str(item.label, \"\"),\n            type: type,\n            required: item.required === undefined ? true : Boolean(item.required),\n            placeholder: str(item.placeholder, \"\"),\n            default: type === \"text\" ? str(item.default, \"\") : \"\"\n          };\n        })\n      : [];\n    var steps = Array.isArray(src.steps) ? src.steps.map(normalizeStep) : [];\n    return { name: str(src.name, \"\"), description: str(src.description, \"\"), inputs: inputs, steps: steps };\n  }\n\n  function newStep(type) {\n    var s = { id: type, type: type, title: DEFAULT_STEP_TITLE[type] || \"Step\", engine: \"\", model: \"\" };\n    if (type === \"llm\") {\n      s.system = \"You are a helpful, concise assistant.\";\n      s.prompt = \"{{prev}}\";\n      s.temperature = 0.7;\n      s.maxTokens = 1024;\n    } else if (type === \"stt\") {\n      s.audio = \"{{prev}}\";\n      s.language = \"\";\n    } else if (type === \"tts\") {\n      s.text = \"{{prev}}\";\n      s.voice = \"\";\n    } else if (type === \"image\") {\n      s.prompt = \"{{prev}}\";\n      s.negative = \"\";\n      s.width = 768;\n      s.height = 512;\n      s.steps = 20;\n      s.seed = -1;\n      s.workflowJson = \"\";\n    } else if (type === \"template\") {\n      s.template = \"\";\n    } else if (type === \"output\") {\n      s.value = \"{{prev}}\";\n    }\n    return s;\n  }\n\n  function draftPipeline() {\n    var p = {\n      name: \"\",\n      description: \"\",\n      inputs: [{ key: \"topic\", label: \"Topic\", type: \"text\", required: true, placeholder: \"What should this pipeline work on?\", default: \"\" }],\n      steps: [newStep(\"llm\"), newStep(\"output\")]\n    };\n    return p;\n  }\n\n  // ------------------------------------------------------------------ PIPELINES list\n\n  function lastRunFor(pipelineId) {\n    for (var i = 0; i < state.runs.length; i++) {\n      if (state.runs[i].pipelineId === pipelineId) return state.runs[i];\n    }\n    return null;\n  }\n\n  function renderPipelines() {\n    if (!els.pipelineList || !state.loaded) return;\n    var list = state.pipelines;\n    clear(els.pipelineList);\n    if (els.pipelineEmpty) els.pipelineEmpty.hidden = list.length > 0;\n    list.forEach(function (raw) {\n      var p = normalizePipeline(raw);\n      var last = lastRunFor(raw.id);\n      var lastStatus = last ? hasOwn(RUN_STATUS, last.status) ? last.status : \"queued\" : null;\n      var metaBits = [p.steps.length + (p.steps.length === 1 ? \" step\" : \" steps\"), p.inputs.length + (p.inputs.length === 1 ? \" input\" : \" inputs\")];\n      var meta = mk(\"div\", { class: \"pipeline-meta\" }, [\n        mk(\"span\", { text: metaBits.join(\" · \") }),\n        mk(\"span\", { text: \" · \" }),\n        last ? mk(\"span\", { class: \"pipeline-last-run status-\" + lastStatus }, [mk(\"span\", { text: \"Last run: \" }), statusBadge(last.status, \"run\"), mk(\"span\", { text: \" \" }), agoSpan(last.createdAt)]) : mk(\"span\", { text: \"Never run\" })\n      ]);\n      var actions = mk(\"div\", { class: \"pipeline-actions\" }, [\n        mk(\"button\", { type: \"button\", class: \"btn btn-small\", text: \"Edit\", dataset: { action: \"edit\", pipelineId: raw.id }, attrs: { \"aria-label\": \"Edit \" + p.name } }),\n        mk(\"button\", { type: \"button\", class: \"btn btn-small btn-primary\", text: \"Run\", dataset: { action: \"run\", pipelineId: raw.id }, attrs: { \"aria-label\": \"Run \" + p.name, title: \"Open the editor at the Run panel\" } }),\n        mk(\"button\", { type: \"button\", class: \"btn btn-small\", text: \"Duplicate\", dataset: { action: \"duplicate\", pipelineId: raw.id }, attrs: { \"aria-label\": \"Duplicate \" + p.name } })\n      ]);\n      var card = mk(\"article\", { class: \"pipeline-card\" + (raw.builtin ? \" is-builtin\" : \"\"), dataset: { pipelineId: raw.id } }, [\n        mk(\"div\", { class: \"pipeline-card-head\" }, [\n          mk(\"h3\", { class: \"pipeline-name\", text: p.name || \"Untitled pipeline\" }),\n          mk(\"span\", { class: \"pipeline-badge\" + (raw.builtin ? \" is-builtin\" : \"\"), text: raw.builtin ? \"Starter\" : \"Custom\" })\n        ]),\n        mk(\"p\", { class: \"pipeline-desc\", text: p.description || \"No description yet.\" }),\n        mk(\"div\", { class: \"pipeline-flow\" }, p.steps.map(stepChip)),\n        meta,\n        actions\n      ]);\n      els.pipelineList.appendChild(card);\n    });\n  }\n\n  function uniquePipelineName(base) {\n    var names = {};\n    state.pipelines.forEach(function (p) {\n      names[p.name] = true;\n    });\n    if (!names[base]) return base;\n    for (var n = 2; n < 200; n++) {\n      var candidate = base + \" \" + n;\n      if (!names[candidate]) return candidate;\n    }\n    return base + \" \" + Date.now();\n  }\n\n  function onPipelineListClick(ev) {\n    var btn = ev.target && ev.target.closest ? ev.target.closest(\"button[data-action]\") : null;\n    if (!btn) return;\n    var action = btn.getAttribute(\"data-action\");\n    var id = btn.getAttribute(\"data-pipeline-id\");\n    if (!id) return;\n    if (action === \"edit\") {\n      location.hash = \"#/pipelines/\" + encodeURIComponent(id);\n    } else if (action === \"run\") {\n      pendingPrefill = null;\n      focusRunFor = id;\n      location.hash = \"#/pipelines/\" + encodeURIComponent(id);\n    } else if (action === \"duplicate\") {\n      if (btn.disabled) return;\n      setBtnBusy(btn, true, \"Duplicating…\");\n      apiSend(\"POST\", \"/api/pipelines/\" + encodeURIComponent(id) + \"/duplicate\").then(\n        function (data) {\n          setBtnBusy(btn, false);\n          var copy = data && data.pipeline ? data.pipeline : null;\n          toast(copy ? 'Duplicated as \"' + copy.name + '\".' : \"Pipeline duplicated.\", \"ok\");\n          loadState({ silent: true, quiet: true });\n        },\n        function (err) {\n          setBtnBusy(btn, false);\n          toast(err.message, \"error\");\n        }\n      );\n    }\n  }\n\n  function onNewPipelineClick() {\n    var btn = els.btnNewPipeline;\n    if (!btn || btn.disabled) return;\n    var payload = {\n      name: uniquePipelineName(\"New pipeline\"),\n      description: \"\",\n      inputs: [{ key: \"topic\", label: \"Topic\", type: \"text\", required: true, placeholder: \"What should this pipeline work on?\", default: \"\" }],\n      steps: [\n        {\n          id: \"ask\",\n          type: \"llm\",\n          title: \"Ask the model\",\n          engine: \"\",\n          model: \"\",\n          system: \"You are a helpful, concise assistant. Answer in plain language.\",\n          prompt: \"{{inputs.topic}}\",\n          temperature: 0.7,\n          maxTokens: 1024\n        },\n        { id: \"out\", type: \"output\", title: \"Output\", value: \"{{prev}}\" }\n      ]\n    };\n    setBtnBusy(btn, true, \"Creating…\");\n    apiSend(\"POST\", \"/api/pipelines\", payload).then(\n      function (data) {\n        setBtnBusy(btn, false);\n        var p = data && data.pipeline ? data.pipeline : null;\n        if (!p) {\n          toast(\"The server did not return the new pipeline.\", \"error\");\n          return;\n        }\n        toast('Created \"' + p.name + '\".', \"ok\");\n        loadState({ silent: true, quiet: true });\n        location.hash = \"#/pipelines/\" + encodeURIComponent(p.id);\n      },\n      function (err) {\n        setBtnBusy(btn, false);\n        toast(err.message, \"error\");\n      }\n    );\n  }\n\n  // ------------------------------------------------------------------ EDITOR: lifecycle\n\n  function hidePalette() {\n    if (els.stepPalette) els.stepPalette.hidden = true;\n    if (els.btnAddStep) els.btnAddStep.setAttribute(\"aria-expanded\", \"false\");\n  }\n\n  function togglePalette() {\n    if (!els.stepPalette) return;\n    var show = els.stepPalette.hidden;\n    if (show && editor.pipeline && editor.pipeline.steps.length >= MAX_STEPS) {\n      toast(\"A pipeline can have at most \" + MAX_STEPS + \" steps.\", \"error\");\n      return;\n    }\n    els.stepPalette.hidden = !show;\n    if (els.btnAddStep) els.btnAddStep.setAttribute(\"aria-expanded\", show ? \"true\" : \"false\");\n    if (show) {\n      var first = els.stepPalette.querySelector(\"button[data-step-type]:not([disabled])\");\n      if (first && first.focus) {\n        try {\n          first.focus();\n        } catch (e) {\n          /* ignore */\n        }\n      }\n    }\n  }\n\n  function updateAddLimits() {\n    if (!editor.pipeline) return;\n    var stepsFull = editor.pipeline.steps.length >= MAX_STEPS;\n    var inputsFull = editor.pipeline.inputs.length >= MAX_INPUTS;\n    if (els.btnAddInput) els.btnAddInput.disabled = inputsFull;\n    if (els.btnAddStep) els.btnAddStep.disabled = stepsFull;\n    if (els.stepPalette) {\n      var btns = els.stepPalette.querySelectorAll(\"button[data-step-type]\");\n      for (var i = 0; i < btns.length; i++) btns[i].disabled = stepsFull;\n    }\n  }\n\n  function updateEditorButtons() {\n    var has = Boolean(editor.pipeline);\n    var pending = editor.pending || {};\n    if (els.btnSavePipeline) {\n      els.btnSavePipeline.disabled = !has || Boolean(pending.save);\n      els.btnSavePipeline.textContent = pending.save ? \"Saving…\" : \"Save pipeline\";\n      if (pending.save) els.btnSavePipeline.setAttribute(\"aria-busy\", \"true\");\n      else els.btnSavePipeline.removeAttribute(\"aria-busy\");\n    }\n    if (els.btnDuplicatePipeline) {\n      els.btnDuplicatePipeline.disabled = !has || editor.draft || !editor.id || Boolean(pending.duplicate) || Boolean(pending.save) || Boolean(pending.delete);\n      els.btnDuplicatePipeline.textContent = pending.duplicate ? \"Duplicating…\" : \"Duplicate\";\n    }\n    if (els.btnDeletePipeline) {\n      els.btnDeletePipeline.disabled = !has || editor.draft || !editor.id || Boolean(pending.delete) || Boolean(pending.duplicate);\n      els.btnDeletePipeline.textContent = pending.delete ? \"Deleting…\" : \"Delete\";\n    }\n    if (els.btnRun) {\n      els.btnRun.disabled = !has || editor.draft || !editor.id || Boolean(pending.run);\n      els.btnRun.textContent = pending.run ? \"Starting…\" : \"Run pipeline\";\n    }\n  }\n\n  function showEditorLoading() {\n    if (els.editorTitle) els.editorTitle.textContent = \"Loading pipeline…\";\n    if (els.editorMeta) els.editorMeta.textContent = \"Pipeline editor\";\n    if (els.editorName) els.editorName.value = \"\";\n    if (els.editorDesc) els.editorDesc.value = \"\";\n    setPlaceholder(els.editorInputs, \"Loading inputs…\");\n    setPlaceholder(els.pipelineSteps, \"Loading steps…\");\n    setPlaceholder(els.runInputs, \"Loading run panel…\");\n    setPlaceholder(els.runStatus, \"Nothing has run from here yet.\");\n    if (els.btnSavePipeline) els.btnSavePipeline.disabled = true;\n    if (els.btnDuplicatePipeline) els.btnDuplicatePipeline.disabled = true;\n    if (els.btnDeletePipeline) els.btnDeletePipeline.disabled = true;\n    if (els.btnRun) els.btnRun.disabled = true;\n    if (els.btnAddInput) els.btnAddInput.disabled = true;\n    if (els.btnAddStep) els.btnAddStep.disabled = true;\n  }\n\n  function setEditorFromPipeline(p, opts) {\n    opts = opts || {};\n    editor.id = p.id || null;\n    editor.key = p.id || null;\n    editor.draft = false;\n    editor.pipeline = normalizePipeline(p);\n    editor.meta = { builtin: Boolean(p.builtin), updatedAt: p.updatedAt || null, createdAt: p.createdAt || null };\n    editor.dirty = false;\n    editor.uploadBusy = {};\n    if (!opts.keepRun) {\n      editor.lastRun = null;\n      editor.tracked = {};\n    }\n  }\n\n  function enterEditor(id) {\n    var isNew = id === \"new\";\n    var wantKey = isNew ? \"__new__\" : id;\n    if (editor.key === wantKey && editor.pipeline) {\n      renderEditorHeader();\n      updateEditorButtons();\n      consumeFocusRun(wantKey);\n      return;\n    }\n    var seq = ++editor.loadSeq;\n    editor.key = null;\n    editor.id = null;\n    editor.draft = isNew;\n    editor.pipeline = null;\n    editor.meta = { builtin: false, updatedAt: null, createdAt: null };\n    editor.dirty = false;\n    editor.prefill = {};\n    editor.uploads = {};\n    editor.uploadBusy = {};\n    editor.tracked = {};\n    editor.lastRun = null;\n    editor.pending = {};\n    if (pendingPrefill && pendingPrefill.pipelineId === id) editor.prefill = clone(pendingPrefill.values || {});\n    pendingPrefill = null;\n    hidePalette();\n    if (isNew) {\n      editor.key = \"__new__\";\n      editor.pipeline = draftPipeline();\n      renderEditor();\n      if (els.editorName) {\n        try {\n          els.editorName.focus();\n        } catch (e) {\n          /* ignore */\n        }\n      }\n      return;\n    }\n    showEditorLoading();\n    apiGet(\"/api/pipelines/\" + encodeURIComponent(id)).then(\n      function (data) {\n        if (seq !== editor.loadSeq || !currentRoute || currentRoute.name !== \"editor\" || currentRoute.id !== id) return;\n        if (!data || !data.pipeline) {\n          toast(\"The server did not return that pipeline.\", \"error\");\n          location.replace(\"#/pipelines\");\n          return;\n        }\n        setEditorFromPipeline(data.pipeline, {});\n        pruneEditorValues();\n        renderChrome();\n        renderEditor();\n        consumeFocusRun(id);\n      },\n      function (err) {\n        if (seq !== editor.loadSeq) return;\n        toast(err.message, \"error\");\n        if (currentRoute && currentRoute.name === \"editor\" && currentRoute.id === id) location.replace(\"#/pipelines\");\n      }\n    );\n  }\n\n  function consumeFocusRun(key) {\n    if (!focusRunFor || focusRunFor !== key) return;\n    focusRunFor = null;\n    var target = null;\n    var controls = els.runInputs ? els.runInputs.querySelectorAll(\"[data-run-key],[data-upload-key]\") : [];\n    if (controls.length) target = controls[0];\n    else target = els.btnRun;\n    if (target && target.focus) {\n      try {\n        target.focus();\n        if (target.select) target.select();\n      } catch (e) {\n        /* ignore */\n      }\n    }\n  }\n\n  function renderEditorHeader() {\n    if (!editor.pipeline) return;\n    var p = editor.pipeline;\n    var title = String(p.name || \"\").trim() || (editor.draft ? \"New pipeline\" : \"Untitled pipeline\");\n    if (els.editorTitle) els.editorTitle.textContent = title;\n    if (els.editorMeta) {\n      var bits = [];\n      if (editor.draft) {\n        bits.push(\"Draft — not saved yet\");\n      } else {\n        bits.push(editor.meta && editor.meta.builtin ? \"Starter pipeline\" : \"Custom pipeline\");\n        bits.push(p.steps.length + (p.steps.length === 1 ? \" step\" : \" steps\"));\n        bits.push(p.inputs.length + (p.inputs.length === 1 ? \" input\" : \" inputs\"));\n        bits.push(\"saved \" + timeAgo(editor.meta && editor.meta.updatedAt));\n      }\n      if (editor.dirty) bits.push(\"unsaved changes\");\n      els.editorMeta.textContent = bits.join(\" · \");\n    }\n  }\n\n  function markDirty() {\n    if (!editor.pipeline) return;\n    editor.dirty = true;\n    renderEditorHeader();\n    updateEditorButtons();\n    renderRunStatus();\n  }\n\n  function renderEditor() {\n    if (!editor.pipeline) return;\n    var p = editor.pipeline;\n    if (els.editorName) els.editorName.value = p.name || \"\";\n    if (els.editorDesc) els.editorDesc.value = p.description || \"\";\n    renderEditorHeader();\n    renderInputs();\n    renderSteps();\n    renderRunInputs();\n    renderRunStatus();\n    updateEditorButtons();\n    updateAddLimits();\n  }\n\n  function pruneEditorValues() {\n    var p = editor.pipeline;\n    if (!p) return;\n    var textKeys = {};\n    var fileKeys = {};\n    (p.inputs || []).forEach(function (inp) {\n      if (inp.type === \"text\") textKeys[inp.key] = true;\n      else fileKeys[inp.key] = true;\n    });\n    Object.keys(editor.prefill).forEach(function (k) {\n      if (!textKeys[k]) delete editor.prefill[k];\n    });\n    Object.keys(editor.uploads).forEach(function (k) {\n      if (!fileKeys[k]) delete editor.uploads[k];\n    });\n  }\n\n  // ------------------------------------------------------------------ EDITOR: inputs list\n\n  function uiField(caption, control, opts) {\n    opts = opts || {};\n    var wrap = mk(\"label\", { class: \"ui-field\" + (opts.wide ? \" field-wide\" : \"\") });\n    var cap = mk(\"span\", { class: \"field-caption\", text: caption });\n    if (opts.optional) cap.appendChild(mk(\"span\", { class: \"optional\", text: \" optional\" }));\n    wrap.appendChild(cap);\n    wrap.appendChild(control);\n    if (opts.hint) wrap.appendChild(mk(\"p\", { class: \"hint\", text: opts.hint }));\n    return wrap;\n  }\n\n  function sanitizeKey(raw) {\n    var v = String(raw || \"\")\n      .toLowerCase()\n      .replace(/[^a-z0-9_]/g, \"_\");\n    if (!v) return \"\";\n    if (!/^[a-z]/.test(v)) {\n      var stripped = v.replace(/^[^a-z]+/, \"\");\n      v = (v.charAt(0) === \"_\" ? \"f\" : \"f_\") + stripped;\n    }\n    return v.slice(0, 25);\n  }\n\n  function uniqueInputKey() {\n    var keys = {};\n    (editor.pipeline.inputs || []).forEach(function (it) {\n      keys[it.key] = true;\n    });\n    for (var n = 1; n < 1000; n++) {\n      var key = \"input\" + n;\n      if (!keys[key]) return key;\n    }\n    return \"input\" + Date.now();\n  }\n\n  function renderInputs() {\n    if (!els.editorInputs || !editor.pipeline) return;\n    var inputs = editor.pipeline.inputs || [];\n    clear(els.editorInputs);\n    if (!inputs.length) {\n      els.editorInputs.appendChild(mk(\"p\", { class: \"placeholder\", text: \"No inputs yet. Add one for a topic, a question or a voice memo.\" }));\n      updateAddLimits();\n      return;\n    }\n    inputs.forEach(function (inp, i) {\n      var textType = inp.type === \"text\";\n      var row = mk(\"div\", { class: \"input-row\", dataset: { inputIndex: i } });\n      var head = mk(\"div\", { class: \"input-row-head\" }, [\n        mk(\"span\", { class: \"row-num\", text: \"Input \" + (i + 1) }),\n        mk(\"div\", { class: \"input-row-actions\" }, [\n          mk(\"button\", { type: \"button\", class: \"btn btn-small btn-remove\", dataset: { action: \"remove-input\" }, text: \"Remove\", attrs: { \"aria-label\": \"Remove input \" + (i + 1) } })\n        ])\n      ]);\n      var keyField = uiField(\"Key\", mk(\"input\", { type: \"text\", class: \"field-key\", value: inp.key || \"\", maxlength: \"25\", spellcheck: \"false\", autocomplete: \"off\", autocapitalize: \"off\", dataset: { field: \"key\" }, placeholder: \"topic\" }));\n      var labelField = uiField(\"Label\", mk(\"input\", { type: \"text\", class: \"field-label\", value: inp.label || \"\", maxlength: \"40\", autocomplete: \"off\", dataset: { field: \"label\" }, placeholder: \"Shown above the field\" }));\n      var typeSel = mk(\"select\", { class: \"field-type\", dataset: { field: \"type\" } });\n      INPUT_TYPES.forEach(function (t) {\n        typeSel.appendChild(mk(\"option\", { value: t, text: t === \"text\" ? \"Text\" : t === \"audio\" ? \"Audio\" : \"Image\" }));\n      });\n      typeSel.value = inp.type;\n      var typeField = uiField(\"Type\", typeSel);\n      var reqField = mk(\"label\", { class: \"ui-field ui-check\" }, [\n        mk(\"input\", { type: \"checkbox\", class: \"field-required\", checked: Boolean(inp.required), dataset: { field: \"required\" } }),\n        mk(\"span\", { class: \"field-caption\", text: \"Required\" })\n      ]);\n      var phField = uiField(\n        \"Placeholder\",\n        mk(\"input\", { type: \"text\", class: \"field-placeholder\", value: inp.placeholder || \"\", maxlength: \"120\", autocomplete: \"off\", dataset: { field: \"placeholder\" }, placeholder: \"Hint shown inside the field\", disabled: !textType })\n      );\n      var defField = uiField(\n        \"Default value\",\n        mk(\"textarea\", { class: \"field-default\", rows: \"2\", maxlength: \"4000\", dataset: { field: \"default\" }, placeholder: \"Optional — filled in before the first run\", value: inp.default || \"\", disabled: !textType }),\n        { wide: true }\n      );\n      row.appendChild(head);\n      row.appendChild(mk(\"div\", { class: \"input-row-grid\" }, [keyField, labelField, typeField, reqField, phField, defField]));\n      row.appendChild(mk(\"p\", { class: \"hint\", text: \"Read by steps as {{inputs.\" + (inp.key || \"key\") + \"}} · keys use a–z, 0–9 and _ · placeholder and default apply to text inputs.\" }));\n      els.editorInputs.appendChild(row);\n    });\n    updateAddLimits();\n  }\n\n  function addInputRow() {\n    if (!editor.pipeline) return;\n    var inputs = editor.pipeline.inputs;\n    if (inputs.length >= MAX_INPUTS) {\n      toast(\"A pipeline can have at most \" + MAX_INPUTS + \" inputs.\", \"error\");\n      return;\n    }\n    inputs.push({ key: uniqueInputKey(), label: \"Input \" + (inputs.length + 1), type: \"text\", required: true, placeholder: \"\", default: \"\" });\n    markDirty();\n    renderInputs();\n    renderRunInputs();\n    var field = els.editorInputs.querySelector('.input-row[data-input-index=\"' + (inputs.length - 1) + '\"] .field-key');\n    if (field) {\n      try {\n        field.focus();\n        field.select();\n      } catch (e) {\n        /* ignore */\n      }\n    }\n  }\n\n  function clearInvalid(target) {\n    if (target && target.classList) {\n      target.classList.remove(\"is-invalid\");\n      target.removeAttribute(\"aria-invalid\");\n    }\n  }\n\n  function onInputRowInput(ev) {\n    var t = ev.target;\n    if (!editor.pipeline || !t) return;\n    clearInvalid(t);\n    var field = t.getAttribute(\"data-field\");\n    if (!field) return;\n    var row = t.closest ? t.closest(\".input-row\") : null;\n    if (!row) return;\n    var idx = Number(row.getAttribute(\"data-input-index\"));\n    var inp = editor.pipeline.inputs[idx];\n    if (!inp) return;\n    if (field === \"key\") {\n      var clean = sanitizeKey(t.value);\n      if (t.value !== clean) t.value = clean;\n      inp.key = clean;\n    } else if (field === \"label\") inp.label = t.value;\n    else if (field === \"placeholder\") inp.placeholder = t.value;\n    else if (field === \"default\") inp.default = t.value;\n    markDirty();\n  }\n\n  function onInputRowChange(ev) {\n    var t = ev.target;\n    if (!editor.pipeline || !t) return;\n    var field = t.getAttribute(\"data-field\");\n    if (!field) return;\n    var row = t.closest ? t.closest(\".input-row\") : null;\n    if (!row) return;\n    var idx = Number(row.getAttribute(\"data-input-index\"));\n    var inp = editor.pipeline.inputs[idx];\n    if (!inp) return;\n    if (field === \"type\") {\n      inp.type = INPUT_TYPES.indexOf(t.value) >= 0 ? t.value : \"text\";\n      if (inp.type !== \"text\") inp.default = \"\";\n      pruneEditorValues();\n      markDirty();\n      renderInputs();\n      renderRunInputs();\n      renderRunStatus();\n    } else if (field === \"required\") {\n      inp.required = Boolean(t.checked);\n      markDirty();\n      renderRunInputs();\n    } else if (field === \"key\") {\n      inp.key = sanitizeKey(t.value);\n      t.value = inp.key;\n      pruneEditorValues();\n      markDirty();\n      renderRunInputs();\n    } else if (field === \"label\" || field === \"placeholder\" || field === \"default\") {\n      onInputRowInput(ev);\n      renderRunInputs();\n    }\n  }\n\n  function onInputRowClick(ev) {\n    var btn = ev.target && ev.target.closest ? ev.target.closest('button[data-action=\"remove-input\"]') : null;\n    if (!btn || !editor.pipeline) return;\n    var row = btn.closest(\".input-row\");\n    if (!row) return;\n    var idx = Number(row.getAttribute(\"data-input-index\"));\n    if (!isFinite(idx) || idx < 0 || idx >= editor.pipeline.inputs.length) return;\n    editor.pipeline.inputs.splice(idx, 1);\n    pruneEditorValues();\n    markDirty();\n    renderInputs();\n    renderRunInputs();\n    renderRunStatus();\n  }\n\n  // ------------------------------------------------------------------ EDITOR: steps\n\n  function numInputValue(v) {\n    return v === \"\" || v === undefined || v === null ? \"\" : String(v);\n  }\n\n  function engineOptionsFor(step) {\n    var cap = TYPE_INFO[step.type] ? TYPE_INFO[step.type].cap : null;\n    var opts = [];\n    if (state.meta.demo) {\n      if (step.engine && step.engine !== \"demo\") opts.push({ value: \"\", label: \"Auto\" });\n      opts.push({ value: \"demo\", label: \"Demo (simulated)\" });\n      if (step.engine && step.engine !== \"demo\") opts.push({ value: step.engine, label: kindLabel(step.engine) + \" (\" + step.engine + \")\" });\n      return opts;\n    }\n    opts.push({ value: \"\", label: \"Auto — first enabled engine\" });\n    Object.keys(KINDS).forEach(function (k) {\n      if (capsOfKind(k).indexOf(cap) >= 0) opts.push({ value: k, label: k === \"demo\" ? \"Demo (simulated)\" : kindLabel(k) + \" (\" + k + \")\" });\n    });\n    if (step.engine && hasOwn(KINDS, step.engine) && capsOfKind(step.engine).indexOf(cap) >= 0) {\n      var exists = false;\n      opts.forEach(function (o) {\n        if (o.value === step.engine) exists = true;\n      });\n      if (!exists) opts.push({ value: step.engine, label: kindLabel(step.engine) + \" (\" + step.engine + \")\" });\n    }\n    return opts;\n  }\n\n  function modelSuggestionsFor(step) {\n    var cap = TYPE_INFO[step.type] ? TYPE_INFO[step.type].cap : null;\n    var out = [];\n    if (!cap) return out;\n    var seen = {};\n    function add(id) {\n      if (!id) return;\n      var v = String(id);\n      if (v && !seen[v]) {\n        seen[v] = true;\n        out.push(v);\n      }\n    }\n    if (state.meta.demo) add(DEMO_MODEL[cap]);\n    state.engines.forEach(function (e) {\n      if (!e || e.enabled === false) return;\n      var caps = capsOfKind(e.kind);\n      if (step.engine) {\n        if (e.kind !== step.engine) return;\n      } else if (caps.indexOf(cap) < 0) return;\n      if (e.kind === \"demo\") {\n        add(DEMO_MODEL[cap]);\n        return;\n      }\n      if (e.config && e.config.defaultModel) add(e.config.defaultModel);\n      modelIdsOf(e.status).forEach(add);\n    });\n    return out;\n  }\n\n  function engineNoteFor(step) {\n    var info = TYPE_INFO[step.type];\n    if (!info || !info.cap || state.meta.demo) return \"\";\n    var cap = info.cap;\n    var online = state.engines.filter(function (e) {\n      return e && e.enabled !== false && e.status && e.status.online && capsOfKind(e.kind).indexOf(cap) >= 0 && (!step.engine || e.kind === step.engine);\n    });\n    if (online.length) return \"\";\n    if (step.engine) return \"No online \" + kindLabel(step.engine) + \" engine is registered — this step will fail until one is added under Engines.\";\n    return \"No online engine can handle \" + cap + \" steps yet. Add one under Engines, or start jackfield with --demo.\";\n  }\n\n  function buildStepFields(step, i, card) {\n    var grid = mk(\"div\", { class: \"step-grid\" });\n    var type = step.type;\n    var info = TYPE_INFO[type] || TYPE_INFO.template;\n\n    if (info.cap) {\n      var opts = engineOptionsFor(step);\n      var selected = state.meta.demo ? (step.engine && step.engine !== \"demo\" ? step.engine : \"demo\") : step.engine || \"\";\n      var sel = mk(\"select\", { class: \"field-engine\", dataset: { step: i, field: \"engine\" } });\n      opts.forEach(function (o) {\n        sel.appendChild(mk(\"option\", { value: o.value, text: o.label }));\n      });\n      var exists = false;\n      for (var k = 0; k < sel.options.length; k++) {\n        if (sel.options[k].value === selected) exists = true;\n      }\n      if (!exists) sel.appendChild(mk(\"option\", { value: selected, text: selected ? kindLabel(selected) : \"Auto\" }));\n      sel.value = selected;\n      grid.appendChild(uiField(\"Engine\", sel, { hint: state.meta.demo ? \"Demo is simulated; no model is needed.\" : \"Auto picks the first enabled engine with the right capability.\" }));\n\n      var suggestions = modelSuggestionsFor(step);\n      var listId = \"model-list-\" + i;\n      var modelInput = mk(\"input\", {\n        type: \"text\",\n        class: \"field-model\",\n        value: step.model || \"\",\n        maxlength: \"80\",\n        autocomplete: \"off\",\n        spellcheck: \"false\",\n        placeholder: suggestions.length ? \"Auto — \" + suggestions[0] : \"Auto — engine default\",\n        list: listId,\n        dataset: { step: i, field: \"model\" }\n      });\n      var dl = mk(\"datalist\", { id: listId });\n      suggestions.forEach(function (m) {\n        dl.appendChild(mk(\"option\", { value: m }));\n      });\n      grid.appendChild(uiField(\"Model\", modelInput, { hint: \"Leave empty for the engine default, or type a model id.\" }));\n      card.appendChild(dl);\n    }\n\n    if (type === \"llm\") {\n      grid.appendChild(\n        uiField(\"System prompt\", mk(\"textarea\", { class: \"field-system\", rows: \"2\", maxlength: \"8000\", placeholder: \"Optional. Sets the tone or rules for the model.\", dataset: { step: i, field: \"system\" }, value: step.system || \"\" }), { wide: true })\n      );\n      grid.appendChild(\n        uiField(\"Prompt\", mk(\"textarea\", { class: \"field-prompt\", rows: \"2\", maxlength: \"8000\", placeholder: \"{{inputs.question}} or {{prev}}\", dataset: { step: i, field: \"prompt\" }, value: step.prompt || \"\" }), {\n          wide: true,\n          hint: \"Templates: {{inputs.key}}, {{prev}}, {{steps.id}}.\"\n        })\n      );\n      grid.appendChild(\n        uiField(\"Temperature\", mk(\"input\", { type: \"number\", class: \"field-temperature\", min: \"0\", max: \"2\", step: \"0.1\", value: numInputValue(step.temperature), dataset: { step: i, field: \"temperature\", num: \"float\" } }))\n      );\n      grid.appendChild(\n        uiField(\"Max tokens\", mk(\"input\", { type: \"number\", class: \"field-max-tokens\", min: \"16\", max: \"32768\", step: \"1\", value: numInputValue(step.maxTokens), dataset: { step: i, field: \"maxTokens\", num: \"int\" } }))\n      );\n    } else if (type === \"stt\") {\n      grid.appendChild(\n        uiField(\"Audio template\", mk(\"input\", { type: \"text\", class: \"field-audio mono\", value: step.audio || \"\", maxlength: \"400\", spellcheck: \"false\", autocomplete: \"off\", placeholder: \"{{inputs.memo}} or {{prev}}\", dataset: { step: i, field: \"audio\" } }), {\n          hint: \"An uploaded {{inputs.key}} or the previous step's artifact.\"\n        })\n      );\n      grid.appendChild(\n        uiField(\"Language\", mk(\"input\", { type: \"text\", class: \"field-language\", value: step.language || \"\", maxlength: \"16\", autocomplete: \"off\", placeholder: \"auto\", dataset: { step: i, field: \"language\" } }), { hint: \"Optional code such as en or de.\" })\n      );\n    } else if (type === \"tts\") {\n      grid.appendChild(\n        uiField(\"Text template\", mk(\"textarea\", { class: \"field-text\", rows: \"2\", maxlength: \"8000\", placeholder: \"{{prev}}\", dataset: { step: i, field: \"text\" }, value: step.text || \"\" }), {\n          wide: true,\n          hint: \"The words to read aloud: {{prev}}, {{steps.id}} or {{inputs.key}}.\"\n        })\n      );\n      grid.appendChild(\n        uiField(\"Voice\", mk(\"input\", { type: \"text\", class: \"field-voice\", value: step.voice || \"\", maxlength: \"80\", autocomplete: \"off\", placeholder: \"Engine default (often alloy)\", dataset: { step: i, field: \"voice\" } }))\n      );\n    } else if (type === \"image\") {\n      grid.appendChild(\n        uiField(\"Prompt\", mk(\"textarea\", { class: \"field-prompt\", rows: \"2\", maxlength: \"8000\", placeholder: \"{{inputs.idea}} or {{prev}}\", dataset: { step: i, field: \"prompt\" }, value: step.prompt || \"\" }), { wide: true })\n      );\n      grid.appendChild(\n        uiField(\"Negative prompt\", mk(\"textarea\", { class: \"field-negative\", rows: \"2\", maxlength: \"4000\", placeholder: \"What to leave out (optional)\", dataset: { step: i, field: \"negative\" }, value: step.negative || \"\" }), { wide: true })\n      );\n      grid.appendChild(\n        uiField(\"Width\", mk(\"input\", { type: \"number\", class: \"field-width\", min: \"64\", max: \"4096\", step: \"1\", value: numInputValue(step.width), dataset: { step: i, field: \"width\", num: \"int\" } }))\n      );\n      grid.appendChild(\n        uiField(\"Height\", mk(\"input\", { type: \"number\", class: \"field-height\", min: \"64\", max: \"4096\", step: \"1\", value: numInputValue(step.height), dataset: { step: i, field: \"height\", num: \"int\" } }))\n      );\n      grid.appendChild(\n        uiField(\"Steps\", mk(\"input\", { type: \"number\", class: \"field-steps\", min: \"1\", max: \"150\", step: \"1\", value: numInputValue(step.steps), dataset: { step: i, field: \"steps\", num: \"int\" } }))\n      );\n      grid.appendChild(\n        uiField(\"Seed\", mk(\"input\", { type: \"number\", class: \"field-seed\", min: \"-1\", max: \"2147483647\", step: \"1\", value: numInputValue(step.seed), dataset: { step: i, field: \"seed\", num: \"int\" } }), { hint: \"-1 picks a fresh seed each run.\" })\n      );\n      var showWorkflow = step.engine === \"comfyui\" || Boolean(step.workflowJson && String(step.workflowJson).trim());\n      if (showWorkflow) {\n        var details = mk(\"details\", { class: \"step-workflow field-wide\" });\n        if (step.workflowJson && String(step.workflowJson).trim()) details.setAttribute(\"open\", \"\");\n        details.appendChild(mk(\"summary\", { text: \"ComfyUI workflow JSON (optional)\" }));\n        details.appendChild(\n          mk(\"textarea\", {\n            class: \"field-workflow-json mono\",\n            rows: \"5\",\n            maxlength: \"60000\",\n            spellcheck: \"false\",\n            autocomplete: \"off\",\n            placeholder: \"Paste an API-format ComfyUI workflow. Tokens: {{PROMPT}}, {{NEGATIVE}}, {{WIDTH}}, {{HEIGHT}}, {{SEED}}, {{STEPS}}.\",\n            dataset: { step: i, field: \"workflowJson\" },\n            value: step.workflowJson || \"\"\n          })\n        );\n        details.appendChild(mk(\"p\", { class: \"hint\", text: \"Used when this step runs on ComfyUI. Leave empty to use the workflow saved in the engine's settings.\" }));\n        grid.appendChild(details);\n      }\n    } else if (type === \"template\") {\n      grid.appendChild(\n        uiField(\"Template\", mk(\"textarea\", { class: \"field-template mono\", rows: \"4\", maxlength: \"8000\", spellcheck: \"false\", placeholder: \"Summary:\\n{{prev}}\", dataset: { step: i, field: \"template\" }, value: step.template || \"\" }), {\n          wide: true,\n          hint: \"Plain text plus {{inputs.key}}, {{prev}} or {{steps.id}}. No engine is called.\"\n        })\n      );\n    } else if (type === \"output\") {\n      grid.appendChild(\n        uiField(\"Value template\", mk(\"textarea\", { class: \"field-value mono\", rows: \"2\", maxlength: \"8000\", spellcheck: \"false\", placeholder: \"{{prev}}\", dataset: { step: i, field: \"value\" }, value: step.value || \"{{prev}}\" }), {\n          wide: true,\n          hint: \"What the run returns: {{prev}}, {{inputs.key}}, {{steps.id}}, or a step's audio or image.\"\n        })\n      );\n    }\n    return grid;\n  }\n\n  function buildStepCard(step, i, total) {\n    var info = TYPE_INFO[step.type] || TYPE_INFO.template;\n    var card = mk(\"section\", { class: \"step-card type-\" + step.type, dataset: { stepIndex: i, type: step.type }, attrs: { \"data-type\": step.type, \"aria-label\": \"Step \" + (i + 1) + \": \" + (step.title || info.full) } });\n    var head = mk(\"div\", { class: \"step-card-head\" }, [\n      mk(\"span\", { class: \"step-num\", text: \"Step \" + (i + 1) }),\n      mk(\"input\", { type: \"text\", class: \"step-title\", value: step.title || \"\", maxlength: \"60\", autocomplete: \"off\", placeholder: DEFAULT_STEP_TITLE[step.type] || \"Step title\", dataset: { step: i, field: \"title\" }, attrs: { \"aria-label\": \"Step \" + (i + 1) + \" title\" } }),\n      typeBadge(step.type),\n      mk(\"span\", { class: \"step-id mono\", text: step.id, attrs: { title: \"Step id — reference its result as {{steps.\" + step.id + \"}}\" } }),\n      mk(\"div\", { class: \"step-actions\" }, [\n        mk(\"button\", { type: \"button\", class: \"btn btn-small btn-icon step-up\", text: \"↑\", dataset: { action: \"up\", step: i }, disabled: i === 0, attrs: { \"aria-label\": \"Move step \" + (i + 1) + \" up\", title: \"Move up\" } }),\n        mk(\"button\", { type: \"button\", class: \"btn btn-small btn-icon step-down\", text: \"↓\", dataset: { action: \"down\", step: i }, disabled: i === total - 1, attrs: { \"aria-label\": \"Move step \" + (i + 1) + \" down\", title: \"Move down\" } }),\n        mk(\"button\", { type: \"button\", class: \"btn btn-small btn-icon btn-remove step-remove\", text: \"✕\", dataset: { action: \"remove\", step: i }, attrs: { \"aria-label\": \"Remove step \" + (i + 1), title: \"Remove step\" } })\n      ])\n    ]);\n    card.appendChild(head);\n    card.appendChild(buildStepFields(step, i, card));\n    var note = engineNoteFor(step);\n    if (note) card.appendChild(mk(\"p\", { class: \"step-note hint\", text: note }));\n    return card;\n  }\n\n  function renderSteps() {\n    if (!els.pipelineSteps || !editor.pipeline) return;\n    var steps = editor.pipeline.steps;\n    clear(els.pipelineSteps);\n    if (!steps.length) {\n      els.pipelineSteps.appendChild(mk(\"p\", { class: \"placeholder\", text: \"No steps yet. Use the palette above or press “Add step” to start the chain.\" }));\n      updateAddLimits();\n      return;\n    }\n    steps.forEach(function (step, i) {\n      if (i > 0) {\n        var prev = steps[i - 1];\n        var prevInfo = TYPE_INFO[prev.type] || TYPE_INFO.template;\n        els.pipelineSteps.appendChild(cableEl(prevInfo.colour));\n      }\n      els.pipelineSteps.appendChild(buildStepCard(step, i, steps.length));\n    });\n    updateAddLimits();\n  }\n\n  function focusStepControl(idx, field) {\n    if (!els.pipelineSteps) return;\n    var selector = '.step-card[data-step-index=\"' + idx + '\"] ';\n    selector += field === \"title\" || !field ? \".step-title\" : '[data-field=\"' + field + '\"]';\n    var node = els.pipelineSteps.querySelector(selector);\n    if (node && node.focus) {\n      try {\n        node.focus();\n        if (node.select && field === \"title\") node.select();\n      } catch (e) {\n        /* ignore */\n      }\n    }\n  }\n\n  function focusStepAction(idx, action) {\n    if (!els.pipelineSteps) return;\n    var card = els.pipelineSteps.querySelector('.step-card[data-step-index=\"' + idx + '\"]');\n    if (!card) return;\n    var btn = card.querySelector('button[data-action=\"' + action + '\"]');\n    if (!btn || btn.disabled) btn = card.querySelector(\"button[data-action]:not([disabled])\") || card.querySelector(\".step-title\");\n    if (btn && btn.focus) {\n      try {\n        btn.focus();\n      } catch (e) {\n        /* ignore */\n      }\n    }\n  }\n\n  function addStep(type) {\n    if (!editor.pipeline) return;\n    var steps = editor.pipeline.steps;\n    if (STEP_TYPES.indexOf(type) < 0) return;\n    if (steps.length >= MAX_STEPS) {\n      toast(\"A pipeline can have at most \" + MAX_STEPS + \" steps.\", \"error\");\n      return;\n    }\n    var existing = {};\n    steps.forEach(function (s) {\n      existing[s.id] = true;\n    });\n    var id = type;\n    var n = 2;\n    while (existing[id]) {\n      id = type + n;\n      n += 1;\n    }\n    var step = newStep(type);\n    step.id = id;\n    steps.push(step);\n    var idx = steps.length - 1;\n    markDirty();\n    renderSteps();\n    renderRunStatus();\n    focusStepControl(idx, \"title\");\n    var card = els.pipelineSteps.querySelector('.step-card[data-step-index=\"' + idx + '\"]');\n    if (card && card.scrollIntoView) {\n      try {\n        card.scrollIntoView({ block: \"nearest\" });\n      } catch (e) {\n        /* ignore */\n      }\n    }\n  }\n\n  function onPaletteClick(ev) {\n    var btn = ev.target && ev.target.closest ? ev.target.closest(\"button[data-step-type]\") : null;\n    if (!btn || btn.disabled) return;\n    var type = btn.getAttribute(\"data-step-type\");\n    hidePalette();\n    addStep(type);\n  }\n\n  function onStepInput(ev) {\n    var t = ev.target;\n    if (!editor.pipeline || !t) return;\n    clearInvalid(t);\n    var field = t.getAttribute(\"data-field\");\n    if (!field) return;\n    var card = t.closest ? t.closest(\".step-card\") : null;\n    if (!card) return;\n    var idx = Number(card.getAttribute(\"data-step-index\"));\n    var step = editor.pipeline.steps[idx];\n    if (!step) return;\n    if (t.hasAttribute(\"data-num\")) {\n      var raw = String(t.value).trim();\n      if (raw === \"\") step[field] = \"\";\n      else {\n        var n = Number(raw);\n        step[field] = isFinite(n) ? n : \"\";\n      }\n    } else {\n      step[field] = t.value;\n    }\n    markDirty();\n  }\n\n  function onStepChange(ev) {\n    var t = ev.target;\n    if (!editor.pipeline || !t) return;\n    var field = t.getAttribute(\"data-field\");\n    if (!field) return;\n    var card = t.closest ? t.closest(\".step-card\") : null;\n    if (!card) return;\n    var idx = Number(card.getAttribute(\"data-step-index\"));\n    var step = editor.pipeline.steps[idx];\n    if (!step) return;\n    if (field === \"engine\") {\n      var v = t.value;\n      if (state.meta.demo) step.engine = v === \"demo\" ? \"\" : v;\n      else step.engine = v;\n      markDirty();\n      renderSteps();\n      renderRunStatus();\n    } else {\n      onStepInput(ev);\n    }\n  }\n\n  function onStepClick(ev) {\n    var btn = ev.target && ev.target.closest ? ev.target.closest(\"button[data-action]\") : null;\n    if (!btn || !editor.pipeline) return;\n    var card = btn.closest(\".step-card\");\n    if (!card) return;\n    var idx = Number(card.getAttribute(\"data-step-index\"));\n    var steps = editor.pipeline.steps;\n    if (!isFinite(idx) || idx < 0 || idx >= steps.length) return;\n    var action = btn.getAttribute(\"data-action\");\n    if (action === \"up\" && idx > 0) {\n      var a = steps[idx - 1];\n      steps[idx - 1] = steps[idx];\n      steps[idx] = a;\n      markDirty();\n      renderSteps();\n      renderRunStatus();\n      focusStepAction(idx - 1, \"up\");\n    } else if (action === \"down\" && idx < steps.length - 1) {\n      var b = steps[idx + 1];\n      steps[idx + 1] = steps[idx];\n      steps[idx] = b;\n      markDirty();\n      renderSteps();\n      renderRunStatus();\n      focusStepAction(idx + 1, \"down\");\n    } else if (action === \"remove\") {\n      steps.splice(idx, 1);\n      markDirty();\n      renderSteps();\n      renderRunStatus();\n      var next = Math.min(idx, steps.length - 1);\n      if (next >= 0) focusStepAction(next, \"up\");\n    }\n  }\n\n  // ------------------------------------------------------------------ EDITOR: run panel\n\n  function guessMime(name) {\n    var s = String(name || \"\").toLowerCase();\n    var dot = s.lastIndexOf(\".\");\n    if (dot < 0) return \"\";\n    var ext = s.slice(dot + 1);\n    return hasOwn(MIME_BY_EXT, ext) ? MIME_BY_EXT[ext] : \"\";\n  }\n\n  function isAllowedMime(type, kind) {\n    var t = String(type || \"\").toLowerCase().split(\";\")[0].trim();\n    if (!t) return true;\n    if (kind === \"audio\") return /^audio\\//.test(t);\n    return IMAGE_MIMES.indexOf(t) >= 0;\n  }\n\n  function findRunControl(key) {\n    if (!els.runInputs) return null;\n    var nodes = els.runInputs.querySelectorAll(\"[data-run-key],[data-upload-key]\");\n    for (var i = 0; i < nodes.length; i++) {\n      if (nodes[i].getAttribute(\"data-run-key\") === key || nodes[i].getAttribute(\"data-upload-key\") === key) return nodes[i];\n    }\n    return null;\n  }\n\n  function renderRunInputs() {\n    if (!els.runInputs) return;\n    var p = editor.pipeline;\n    if (!p) {\n      setPlaceholder(els.runInputs, \"Loading run panel…\");\n      return;\n    }\n    if (editor.draft || !editor.id) {\n      setPlaceholder(els.runInputs, \"Save the pipeline first. Its inputs appear here when it is ready to run.\");\n      return;\n    }\n    var inputs = p.inputs || [];\n    clear(els.runInputs);\n    if (!inputs.length) {\n      els.runInputs.appendChild(mk(\"p\", { class: \"placeholder\", text: \"This pipeline has no inputs. Press “Run pipeline” to start it.\" }));\n      return;\n    }\n    inputs.forEach(function (inp, i) {\n      var fid = \"run-input-\" + i;\n      var field = mk(\"div\", { class: \"run-field ui-field\", dataset: { runField: inp.key } });\n      var fileId = \"run-upload-\" + i;\n      var label = mk(\"label\", { class: \"field-caption\", attrs: { for: inp.type === \"text\" ? fid : fileId } });\n      label.appendChild(document.createTextNode((inp.label || inp.key) + \" \"));\n      if (inp.required) label.appendChild(mk(\"span\", { class: \"req\", text: \"*\", attrs: { title: \"Required\", \"aria-hidden\": \"true\" } }));\n      else label.appendChild(mk(\"span\", { class: \"optional\", text: \"optional\" }));\n      field.appendChild(label);\n      if (inp.type === \"text\") {\n        var value = hasOwn(editor.prefill, inp.key) ? editor.prefill[inp.key] : inp.default || \"\";\n        var long =\n          String(inp.default || \"\").indexOf(\"\\n\") >= 0 ||\n          String(value).indexOf(\"\\n\") >= 0 ||\n          String(inp.default || \"\").length > 90 ||\n          String(inp.placeholder || \"\").length > 90;\n        var control;\n        if (long) {\n          control = mk(\"textarea\", { id: fid, class: \"run-input\", rows: \"3\", maxlength: \"20000\", placeholder: inp.placeholder || \"\", value: value, dataset: { runKey: inp.key } });\n        } else {\n          control = mk(\"input\", { id: fid, type: \"text\", class: \"run-input\", maxlength: \"20000\", autocomplete: \"off\", placeholder: inp.placeholder || \"\", value: value, dataset: { runKey: inp.key } });\n        }\n        if (inp.required) control.setAttribute(\"aria-required\", \"true\");\n        field.appendChild(control);\n      } else {\n        var up = editor.uploads[inp.key];\n        var busy = Boolean(editor.uploadBusy[inp.key]);\n        var file = mk(\"input\", {\n          id: fileId,\n          type: \"file\",\n          class: \"upload-input\",\n          accept: inp.type === \"audio\" ? \"audio/*\" : IMAGE_MIMES.join(\",\"),\n          dataset: { uploadKey: inp.key },\n          disabled: busy\n        });\n        if (inp.required) file.setAttribute(\"aria-required\", \"true\");\n        var box = mk(\"div\", { class: \"upload-box\" });\n        box.appendChild(file);\n        box.appendChild(mk(\"p\", { class: \"upload-status\", text: up ? up.name + \" · \" + fmtKB(up.bytes) + \" uploaded\" : busy ? \"Uploading…\" : \"No file yet.\", dataset: { uploadStatus: inp.key } }));\n        if (up) {\n          var artUrl = \"/api/artifacts/\" + encodeURIComponent(up.id);\n          if (inp.type === \"audio\") {\n            box.appendChild(mk(\"audio\", { class: \"audio-preview\", attrs: { controls: true, preload: \"metadata\", src: artUrl } }));\n          } else {\n            box.appendChild(mk(\"img\", { class: \"image-preview\", attrs: { src: artUrl, alt: \"Uploaded image \" + up.name } }));\n          }\n          box.appendChild(mk(\"p\", { class: \"hint\", text: \"Pick another file to replace it.\" }));\n        }\n        box.appendChild(mk(\"p\", { class: \"hint\", text: (inp.type === \"audio\" ? \"Audio file\" : \"Image: PNG, JPEG, WebP, GIF or SVG\") + \" · up to 20 MB.\" }));\n        field.appendChild(box);\n      }\n      els.runInputs.appendChild(field);\n    });\n    if (editor.dirty) els.runInputs.appendChild(mk(\"p\", { class: \"hint run-dirty-note\", text: \"Unsaved changes — save the pipeline before running.\" }));\n  }\n\n  function updateUploadStatus(key, text) {\n    if (!els.runInputs) return;\n    var nodes = els.runInputs.querySelectorAll(\"[data-upload-status]\");\n    for (var i = 0; i < nodes.length; i++) {\n      if (nodes[i].getAttribute(\"data-upload-status\") === key) nodes[i].textContent = text;\n    }\n  }\n\n  function onRunInputsInput(ev) {\n    var t = ev.target;\n    if (!t) return;\n    clearInvalid(t);\n    var key = t.getAttribute(\"data-run-key\");\n    if (key === null) return;\n    editor.prefill[key] = t.value;\n  }\n\n  function onRunInputsChange(ev) {\n    var t = ev.target;\n    if (!t || t.type !== \"file\" || !t.hasAttribute(\"data-upload-key\")) return;\n    handleFilePicked(t);\n  }\n\n  function handleFilePicked(input) {\n    if (!editor.pipeline) return;\n    var key = input.getAttribute(\"data-upload-key\");\n    var file = input.files && input.files[0];\n    if (!file) return;\n    if (editor.uploadBusy[key]) {\n      toast(\"An upload is still in progress for this input.\", \"error\");\n      return;\n    }\n    var inp = null;\n    (editor.pipeline.inputs || []).forEach(function (it) {\n      if (it.key === key) inp = it;\n    });\n    if (!inp) return;\n    if (file.size > MAX_UPLOAD_BYTES) {\n      toast(\"That file is larger than the 20 MB upload limit.\", \"error\");\n      input.value = \"\";\n      return;\n    }\n    if (file.size === 0) {\n      toast(\"That file is empty.\", \"error\");\n      input.value = \"\";\n      return;\n    }\n    var type = String(file.type || \"\").toLowerCase();\n    if (!type || type === \"application/octet-stream\") {\n      var guessed = guessMime(file.name);\n      if (guessed) type = guessed;\n    }\n    if (type && !isAllowedMime(type, inp.type)) {\n      toast(\"Unsupported file type (\" + type + \"). Use \" + (inp.type === \"audio\" ? \"an audio file\" : \"a PNG, JPEG, WebP, GIF or SVG image\") + \".\", \"error\");\n      input.value = \"\";\n      return;\n    }\n    var editorKey = editor.key;\n    editor.uploadBusy[key] = true;\n    input.disabled = true;\n    updateUploadStatus(key, \"Uploading \" + (file.name || \"file\") + \"…\");\n    request(\"POST\", \"/api/uploads?name=\" + encodeURIComponent(file.name || \"upload\"), undefined, { rawBody: file, contentType: type || \"application/octet-stream\" }).then(\n      function (data) {\n        editor.uploadBusy[key] = false;\n        if (editor.key !== editorKey) {\n          toast(\"Uploaded \" + (file.name || \"file\") + \".\", \"ok\");\n          return;\n        }\n        var art = data && data.artifact ? data.artifact : null;\n        if (!art || !art.id) {\n          toast(\"The upload did not return an artifact.\", \"error\");\n          renderRunInputs();\n          return;\n        }\n        editor.uploads[key] = { id: art.id, name: art.name || file.name || \"upload\", bytes: typeof art.bytes === \"number\" ? art.bytes : file.size, mime: art.mime || type };\n        toast(\"Uploaded \" + editor.uploads[key].name + \".\", \"ok\");\n        renderRunInputs();\n      },\n      function (err) {\n        editor.uploadBusy[key] = false;\n        toast(err.message, \"error\");\n        if (editor.key === editorKey) renderRunInputs();\n      }\n    );\n  }\n\n  function hasBusyUpload() {\n    var keys = Object.keys(editor.uploadBusy || {});\n    for (var i = 0; i < keys.length; i++) if (editor.uploadBusy[keys[i]]) return true;\n    return false;\n  }\n\n  function renderRunStatus(errorMessage) {\n    if (!els.runStatus) return;\n    clear(els.runStatus);\n    var run = editor.lastRun;\n    var hasRun = Boolean(run && run.id);\n    if (hasRun) {\n      var steps = Array.isArray(run.steps) ? run.steps : [];\n      var finished = 0;\n      steps.forEach(function (s) {\n        if (s && (s.status === \"done\" || s.status === \"failed\" || s.status === \"cancelled\" || s.status === \"skipped\")) finished += 1;\n      });\n      var status = hasOwn(RUN_STATUS, run.status) ? run.status : \"queued\";\n      var summary = mk(\"div\", { class: \"run-summary run-summary-compact status-\" + status });\n      summary.appendChild(mk(\"div\", { class: \"run-summary-head\" }, [statusBadge(run.status, \"run\"), mk(\"span\", { class: \"run-summary-title\", text: \"Run \" + run.id })]));\n      var bits = [finished + \" of \" + steps.length + (steps.length === 1 ? \" step\" : \" steps\") + \" finished\"];\n      if (typeof run.durationMs === \"number\" && isFinite(run.durationMs)) bits.push(fmtDuration(run.durationMs));\n      summary.appendChild(mk(\"p\", { class: \"run-summary-meta hint\", text: bits.join(\" · \") }));\n      summary.appendChild(mk(\"div\", { class: \"run-actions\" }, [mk(\"a\", { class: \"btn btn-small\", href: \"#/runs/\" + encodeURIComponent(run.id), text: \"Open run\" })]));\n      els.runStatus.appendChild(summary);\n    }\n    var dirtyNote = editor.dirty && editor.pipeline && !editor.draft;\n    if (!hasRun && !dirtyNote) els.runStatus.appendChild(mk(\"p\", { class: \"placeholder\", text: \"Nothing has run from here yet.\" }));\n    if (dirtyNote) els.runStatus.appendChild(mk(\"p\", { class: \"hint run-dirty-note\", text: \"Unsaved changes — save the pipeline before running.\" }));\n    if (errorMessage) els.runStatus.appendChild(mk(\"p\", { class: \"form-error\", text: String(errorMessage), attrs: { role: \"alert\" } }));\n  }\n\n  function onRunSubmit(ev) {\n    ev.preventDefault();\n    if (!editor.pipeline || !state.loaded) return;\n    if (editor.draft || !editor.id) {\n      toast(\"Save the pipeline first — its inputs appear here when it is ready to run.\", \"error\");\n      return;\n    }\n    if (editor.pending.run) return;\n    if (editor.dirty) {\n      var dirtyMsg = \"You have unsaved changes. Save the pipeline before running.\";\n      toast(dirtyMsg, \"error\");\n      renderRunStatus(dirtyMsg);\n      return;\n    }\n    if (hasBusyUpload()) {\n      toast(\"Wait for the upload to finish before running.\", \"error\");\n      return;\n    }\n    var inputs = {};\n    var problem = null;\n    var list = editor.pipeline.inputs || [];\n    for (var i = 0; i < list.length && !problem; i++) {\n      var inp = list[i];\n      var label = inp.label || inp.key;\n      if (inp.type === \"text\") {\n        var node = findRunControl(inp.key);\n        var value = node ? node.value : hasOwn(editor.prefill, inp.key) ? editor.prefill[inp.key] : inp.default || \"\";\n        if (inp.required && !String(value).trim()) {\n          problem = { message: '\"' + label + '\" is required.', node: node };\n          break;\n        }\n        inputs[inp.key] = value;\n      } else {\n        var up = editor.uploads[inp.key];\n        if (inp.required && !up) {\n          problem = { message: '\"' + label + '\" is required: upload a' + (inp.type === \"audio\" ? \"n audio file\" : \"n image\") + \" first.\", node: findRunControl(inp.key) };\n          break;\n        }\n        inputs[inp.key] = up ? up.id : \"\";\n      }\n    }\n    if (problem) {\n      toast(problem.message, \"error\");\n      renderRunStatus(problem.message);\n      if (problem.node && problem.node.focus) {\n        try {\n          problem.node.focus();\n        } catch (e) {\n          /* ignore */\n        }\n      }\n      return;\n    }\n    editor.pending.run = true;\n    updateEditorButtons();\n    var key = editor.key;\n    apiSend(\"POST\", \"/api/runs\", { pipelineId: editor.id, inputs: inputs }).then(\n      function (data) {\n        editor.pending.run = false;\n        if (editor.key === key) updateEditorButtons();\n        var run = data && data.run ? data.run : null;\n        if (run && run.id) {\n          editor.tracked[run.id] = true;\n          if (editor.key === key) editor.lastRun = run;\n          runCache[run.id] = run;\n          runCacheOrder.push(run.id);\n          upsertRunSummary(summarizeRun(run));\n          if (editor.key === key) renderRunStatus();\n          toast(\"Run started.\", \"ok\");\n          location.hash = \"#/runs/\" + encodeURIComponent(run.id);\n        } else {\n          toast(\"The server did not return a run.\", \"error\");\n        }\n      },\n      function (err) {\n        editor.pending.run = false;\n        if (editor.key === key) {\n          updateEditorButtons();\n          renderRunStatus(err.message);\n        }\n        toast(err.message, \"error\");\n      }\n    );\n  }\n\n  // ------------------------------------------------------------------ EDITOR: save, duplicate, delete\n\n  function failProblem(message, problem) {\n    return { ok: false, message: message, problem: problem || null };\n  }\n\n  function stepText(s, field, def, max, label, where, j, out) {\n    var v = s[field] === undefined || s[field] === null ? def : String(s[field]);\n    if (v.length > max) return failProblem(where + \": \" + label + \" must be at most \" + max + \" characters.\", { kind: \"step\", index: j, field: field });\n    out[field] = v;\n    return null;\n  }\n\n  function stepNumber(s, field, def, min, max, integer, label, where, j, out) {\n    var raw = s[field];\n    var n = raw === \"\" || raw === undefined || raw === null ? def : Number(raw);\n    if (!isFinite(n)) return failProblem(where + \": \" + label + \" must be a number.\", { kind: \"step\", index: j, field: field });\n    if (integer && !Number.isInteger(n)) return failProblem(where + \": \" + label + \" must be a whole number.\", { kind: \"step\", index: j, field: field });\n    if (n < min || n > max) return failProblem(where + \": \" + label + \" must be between \" + min + \" and \" + max + \".\", { kind: \"step\", index: j, field: field });\n    out[field] = n;\n    return null;\n  }\n\n  function collectPipeline() {\n    var p = editor.pipeline;\n    if (!p) return failProblem(\"There is no pipeline to save.\", null);\n    var name = String(p.name || \"\").replace(/\\s+/g, \" \").trim();\n    if (!name) return failProblem(\"Give the pipeline a name before saving.\", { kind: \"name\" });\n    if (name.length > 80) return failProblem(\"The pipeline name must be at most 80 characters.\", { kind: \"name\" });\n    var description = String(p.description || \"\").trim();\n    if (description.length > 300) return failProblem(\"The description must be at most 300 characters.\", { kind: \"desc\" });\n\n    var inputs = p.inputs || [];\n    if (inputs.length > MAX_INPUTS) return failProblem(\"A pipeline can have at most \" + MAX_INPUTS + \" inputs.\", { kind: \"add-input\" });\n    var seenKeys = {};\n    var outInputs = [];\n    for (var i = 0; i < inputs.length; i++) {\n      var it = inputs[i] || {};\n      var key = String(it.key || \"\");\n      if (!/^[a-z][a-z0-9_]{0,24}$/.test(key)) return failProblem(\"Input \" + (i + 1) + \": key must start with a letter and use only a–z, 0–9 and _ (max 25 characters).\", { kind: \"input\", index: i, field: \"key\" });\n      if (seenKeys[key]) return failProblem('Input key \"' + key + '\" is used twice.', { kind: \"input\", index: i, field: \"key\" });\n      seenKeys[key] = true;\n      var type = INPUT_TYPES.indexOf(it.type) >= 0 ? it.type : \"text\";\n      var label = String(it.label || \"\").trim();\n      if (label.length > 40) return failProblem(\"Input \" + (i + 1) + \": label must be at most 40 characters.\", { kind: \"input\", index: i, field: \"label\" });\n      if (!label) label = key;\n      var placeholder = String(it.placeholder || \"\");\n      if (placeholder.length > 120) return failProblem(\"Input \" + (i + 1) + \": placeholder must be at most 120 characters.\", { kind: \"input\", index: i, field: \"placeholder\" });\n      var def = type === \"text\" ? String(it.default || \"\") : \"\";\n      if (def.length > 4000) return failProblem('Input \"' + key + '\": default value must be at most 4000 characters.', { kind: \"input\", index: i, field: \"default\" });\n      outInputs.push({ key: key, label: label, type: type, required: Boolean(it.required), placeholder: placeholder, default: def });\n    }\n\n    var steps = p.steps || [];\n    if (steps.length < 1) return failProblem(\"Add at least one step before saving.\", { kind: \"steps\" });\n    if (steps.length > MAX_STEPS) return failProblem(\"A pipeline can have at most \" + MAX_STEPS + \" steps.\", { kind: \"steps\" });\n    var seenIds = {};\n    var outSteps = [];\n    for (var j = 0; j < steps.length; j++) {\n      var s = steps[j] || {};\n      var where = \"Step \" + (j + 1);\n      var sid = String(s.id || \"\");\n      if (!/^[a-z][a-z0-9_]{0,24}$/.test(sid)) return failProblem(where + \": id must start with a letter and use only a–z, 0–9 and _.\", { kind: \"step\", index: j, field: \"\" });\n      if (seenIds[sid]) return failProblem(where + ': id \"' + sid + '\" is used twice.', { kind: \"step\", index: j, field: \"\" });\n      seenIds[sid] = true;\n      if (STEP_TYPES.indexOf(s.type) < 0) return failProblem(where + \": choose a valid step type.\", { kind: \"step\", index: j, field: \"\" });\n      var title = String(s.title || \"\").trim();\n      if (title.length > 60) return failProblem(where + \": title must be at most 60 characters.\", { kind: \"step\", index: j, field: \"title\" });\n      if (!title) title = DEFAULT_STEP_TITLE[s.type] || \"Step\";\n      var info = TYPE_INFO[s.type];\n      var engine = info.cap ? String(s.engine || \"\") : \"\";\n      if (engine && !hasOwn(KINDS, engine)) engine = \"\";\n      if (engine && engine !== \"demo\" && info.cap && capsOfKind(engine).indexOf(info.cap) < 0) engine = \"\";\n      var model = info.cap ? String(s.model || \"\").trim() : \"\";\n      if (model.length > 80) return failProblem(where + \": model must be at most 80 characters.\", { kind: \"step\", index: j, field: \"model\" });\n      var out = { id: sid, type: s.type, title: title, engine: engine, model: model };\n      var problem = null;\n      if (s.type === \"llm\") {\n        problem =\n          stepText(s, \"system\", \"\", 8000, \"System prompt\", where, j, out) ||\n          stepText(s, \"prompt\", \"{{prev}}\", 8000, \"Prompt\", where, j, out) ||\n          stepNumber(s, \"temperature\", 0.7, 0, 2, false, \"Temperature\", where, j, out) ||\n          stepNumber(s, \"maxTokens\", 1024, 16, 32768, true, \"Max tokens\", where, j, out);\n      } else if (s.type === \"stt\") {\n        problem = stepText(s, \"audio\", \"{{prev}}\", 400, \"Audio template\", where, j, out) || stepText(s, \"language\", \"\", 16, \"Language\", where, j, out);\n      } else if (s.type === \"tts\") {\n        problem = stepText(s, \"text\", \"{{prev}}\", 8000, \"Text template\", where, j, out) || stepText(s, \"voice\", \"\", 80, \"Voice\", where, j, out);\n      } else if (s.type === \"image\") {\n        problem =\n          stepText(s, \"prompt\", \"{{prev}}\", 8000, \"Prompt\", where, j, out) ||\n          stepText(s, \"negative\", \"\", 4000, \"Negative prompt\", where, j, out) ||\n          stepNumber(s, \"width\", 768, 64, 4096, true, \"Width\", where, j, out) ||\n          stepNumber(s, \"height\", 512, 64, 4096, true, \"Height\", where, j, out) ||\n          stepNumber(s, \"steps\", 20, 1, 150, true, \"Steps\", where, j, out) ||\n          stepNumber(s, \"seed\", -1, -1, 2147483647, true, \"Seed\", where, j, out) ||\n          stepText(s, \"workflowJson\", \"\", 60000, \"Workflow JSON\", where, j, out);\n      } else if (s.type === \"template\") {\n        problem = stepText(s, \"template\", \"\", 8000, \"Template\", where, j, out);\n      } else if (s.type === \"output\") {\n        problem = stepText(s, \"value\", \"{{prev}}\", 8000, \"Value template\", where, j, out);\n      }\n      if (problem) return problem;\n      outSteps.push(out);\n    }\n    var working = false;\n    for (var w = 0; w < outSteps.length; w++) if (outSteps[w].type !== \"template\") working = true;\n    if (!working) return failProblem(\"A pipeline needs at least one working step (LLM, speech to text, text to speech, image or output).\", { kind: \"steps\" });\n    return { ok: true, payload: { name: name, description: description, inputs: outInputs, steps: outSteps } };\n  }\n\n  function focusProblem(problem) {\n    if (!problem) return;\n    var node = null;\n    if (problem.kind === \"name\") node = els.editorName;\n    else if (problem.kind === \"desc\") node = els.editorDesc;\n    else if (problem.kind === \"input\") {\n      var row = els.editorInputs.querySelector('.input-row[data-input-index=\"' + problem.index + '\"]');\n      node = row ? row.querySelector('[data-field=\"' + problem.field + '\"]') : null;\n    } else if (problem.kind === \"step\") {\n      var card = els.pipelineSteps.querySelector('.step-card[data-step-index=\"' + problem.index + '\"]');\n      if (card) {\n        if (problem.field) node = card.querySelector('[data-field=\"' + problem.field + '\"]');\n        if (!node) node = card.querySelector(\".step-title\");\n      }\n    } else if (problem.kind === \"steps\" || problem.kind === \"add-input\") {\n      node = els.btnAddStep;\n    }\n    if (node && node.focus) {\n      try {\n        node.focus();\n        if (node.select) node.select();\n        node.classList.add(\"is-invalid\");\n        node.setAttribute(\"aria-invalid\", \"true\");\n      } catch (e) {\n        /* ignore */\n      }\n    }\n  }\n\n  function onEditorMetaInput(ev) {\n    if (!editor.pipeline) return;\n    var t = ev.target;\n    if (t === els.editorName) editor.pipeline.name = t.value;\n    else if (t === els.editorDesc) editor.pipeline.description = t.value;\n    markDirty();\n  }\n\n  function onSaveClick() {\n    if (!editor.pipeline || editor.pending.save) return;\n    var res = collectPipeline();\n    if (!res.ok) {\n      toast(res.message, \"error\");\n      focusProblem(res.problem);\n      return;\n    }\n    var wasNew = !editor.id || editor.draft;\n    var key = editor.key;\n    var id = editor.id;\n    editor.pending.save = true;\n    updateEditorButtons();\n    var req = wasNew ? apiSend(\"POST\", \"/api/pipelines\", res.payload) : apiSend(\"PUT\", \"/api/pipelines/\" + encodeURIComponent(id), res.payload);\n    req.then(\n      function (data) {\n        editor.pending.save = false;\n        var saved = data && data.pipeline ? data.pipeline : null;\n        if (!saved) {\n          toast(\"The server did not return the saved pipeline.\", \"error\");\n          if (editor.key === key) updateEditorButtons();\n          return;\n        }\n        if (editor.key === key || (wasNew && editor.key === \"__new__\")) {\n          setEditorFromPipeline(saved, { keepRun: true });\n          pruneEditorValues();\n          if (wasNew) {\n            try {\n              history.replaceState(null, \"\", \"#/pipelines/\" + encodeURIComponent(saved.id));\n            } catch (e) {\n              /* ignore */\n            }\n            currentRoute = { name: \"editor\", id: saved.id };\n            renderChrome();\n          }\n          renderEditor();\n        }\n        toast(wasNew ? 'Created \"' + saved.name + '\".' : \"Pipeline saved.\", \"ok\");\n        loadState({ silent: true, quiet: true });\n      },\n      function (err) {\n        editor.pending.save = false;\n        if (editor.key === key) {\n          updateEditorButtons();\n          renderRunStatus(err.message);\n        }\n        toast(err.message, \"error\");\n      }\n    );\n  }\n\n  function onDuplicateEditorClick() {\n    if (!editor.pipeline || editor.draft || !editor.id || editor.pending.duplicate) return;\n    if (editor.dirty && !window.confirm(\"Your unsaved changes are not part of the copy. Duplicate the saved version?\")) return;\n    var id = editor.id;\n    editor.pending.duplicate = true;\n    updateEditorButtons();\n    apiSend(\"POST\", \"/api/pipelines/\" + encodeURIComponent(id) + \"/duplicate\").then(\n      function (data) {\n        editor.pending.duplicate = false;\n        updateEditorButtons();\n        var copy = data && data.pipeline ? data.pipeline : null;\n        if (!copy) {\n          toast(\"The server did not return the copy.\", \"error\");\n          return;\n        }\n        toast('Duplicated as \"' + copy.name + '\".', \"ok\");\n        loadState({ silent: true, quiet: true });\n        location.hash = \"#/pipelines/\" + encodeURIComponent(copy.id);\n      },\n      function (err) {\n        editor.pending.duplicate = false;\n        updateEditorButtons();\n        toast(err.message, \"error\");\n      }\n    );\n  }\n\n  function onDeleteEditorClick() {\n    if (!editor.pipeline || editor.draft || !editor.id || editor.pending.delete) return;\n    var id = editor.id;\n    var key = editor.key;\n    var name = editor.pipeline.name || \"this pipeline\";\n    if (!window.confirm('Delete \"' + name + '\"? This cannot be undone.')) return;\n    editor.pending.delete = true;\n    updateEditorButtons();\n    apiSend(\"DELETE\", \"/api/pipelines/\" + encodeURIComponent(id)).then(\n      function () {\n        toast('Deleted \"' + name + '\".', \"ok\");\n        if (editor.key === key) {\n          editor.key = null;\n          editor.id = null;\n          editor.pipeline = null;\n          editor.draft = false;\n          editor.pending = {};\n        }\n        loadState({ silent: true, quiet: true });\n        if (currentRoute && currentRoute.name === \"editor\" && currentRoute.id === id) location.hash = \"#/pipelines\";\n      },\n      function (err) {\n        editor.pending.delete = false;\n        if (editor.key === key) updateEditorButtons();\n        toast(err.message, \"error\");\n      }\n    );\n  }\n\n  // ------------------------------------------------------------------ RUNS\n\n  function upsertRunSummary(summary) {\n    if (!summary || !summary.id) return;\n    var idx = -1;\n    for (var i = 0; i < state.runs.length; i++) {\n      if (state.runs[i].id === summary.id) {\n        idx = i;\n        break;\n      }\n    }\n    if (idx >= 0) state.runs[idx] = summary;\n    else state.runs.unshift(summary);\n    if (state.runs.length > MAX_RUNS_SHOWN) state.runs.length = MAX_RUNS_SHOWN;\n  }\n\n  function summarizeRun(run) {\n    var inputs = run && run.inputs && typeof run.inputs === \"object\" ? run.inputs : {};\n    var keys = Object.keys(inputs);\n    var inputPreview = \"\";\n    for (var i = 0; i < keys.length && !inputPreview; i++) {\n      var v = inputs[keys[i]];\n      if (typeof v === \"string\" && v.trim() && !/^art_[a-z0-9]+$/.test(v)) inputPreview = v.replace(/\\s+/g, \" \").trim().slice(0, 80);\n    }\n    if (!inputPreview) {\n      for (var j = 0; j < keys.length && !inputPreview; j++) {\n        var u = inputs[keys[j]];\n        if (typeof u === \"string\" && /^art_[a-z0-9]+$/.test(u)) inputPreview = \"uploaded file\";\n      }\n    }\n    var o = run && run.output ? run.output : null;\n    var outputKind = o && o.kind ? o.kind : null;\n    var outputPreview = \"\";\n    if (o && o.kind === \"text\") outputPreview = String(o.text || \"\").replace(/\\s+/g, \" \").trim().slice(0, 80);\n    else if (o && (o.kind === \"audio\" || o.kind === \"image\")) outputPreview = String(o.name || o.kind);\n    return {\n      id: run.id,\n      pipelineId: run.pipelineId,\n      pipelineName: run.pipelineName,\n      status: run.status,\n      createdAt: run.createdAt,\n      startedAt: run.startedAt || null,\n      endedAt: run.endedAt || null,\n      durationMs: typeof run.durationMs === \"number\" ? run.durationMs : null,\n      inputPreview: inputPreview,\n      outputKind: outputKind,\n      outputPreview: outputPreview\n    };\n  }\n\n  function cacheRun(run) {\n    if (!run || !run.id) return;\n    if (!hasOwn(runCache, run.id)) runCacheOrder.push(run.id);\n    runCache[run.id] = run;\n    while (runCacheOrder.length > 40) {\n      var evicted = false;\n      for (var i = 0; i < runCacheOrder.length && !evicted; i++) {\n        var id = runCacheOrder[i];\n        if (id === run.id || id === detailState.id) continue;\n        runCacheOrder.splice(i, 1);\n        delete runCache[id];\n        evicted = true;\n      }\n      if (!evicted) break;\n    }\n  }\n\n  function onRunEvent(run) {\n    cacheRun(run);\n    upsertRunSummary(summarizeRun(run));\n    var route = currentRoute || { name: \"desk\" };\n    if (route.name === \"desk\") {\n      updateStats();\n      renderDeskRecent();\n    } else if (route.name === \"runs\") {\n      renderRunsList(route.id || null);\n      if (route.id === run.id) {\n        detailState.id = run.id;\n        if (els.runDetail) els.runDetail.hidden = false;\n        if (els.runDetailEmpty) els.runDetailEmpty.hidden = true;\n        renderRunDetail(run);\n      }\n    } else if (route.name === \"editor\") {\n      if (editor.tracked && editor.tracked[run.id]) {\n        editor.lastRun = run;\n        renderRunStatus();\n      }\n    } else if (route.name === \"pipelines\") {\n      if (els.pipelineList && !els.pipelineList.querySelector('[aria-busy=\"true\"]')) renderPipelines();\n    }\n  }\n\n  function refreshRuns() {\n    apiGet(\"/api/runs?limit=50\").then(\n      function (data) {\n        if (!data || !Array.isArray(data.runs)) return;\n        var map = {};\n        data.runs.forEach(function (r) {\n          if (r && r.id) map[r.id] = r;\n        });\n        var extras = state.runs.filter(function (r) {\n          return r && r.id && !hasOwn(map, r.id);\n        });\n        var merged = extras.concat(data.runs);\n        merged.sort(function (a, b) {\n          var da = parseDate(a.createdAt);\n          var db = parseDate(b.createdAt);\n          var va = da ? da.getTime() : 0;\n          var vb = db ? db.getTime() : 0;\n          if (vb !== va) return vb - va;\n          return String(b.id).localeCompare(String(a.id));\n        });\n        state.runs = merged.slice(0, MAX_RUNS_SHOWN);\n        var route = currentRoute || { name: \"desk\" };\n        if (route.name === \"runs\") renderRunsList(route.id || null);\n        else if (route.name === \"desk\") {\n          renderDeskRecent();\n          updateStats();\n        }\n      },\n      function () {\n        /* keep what we already have */\n      }\n    );\n  }\n\n  function renderRunsList(activeId) {\n    if (!els.runsList || !state.loaded) return;\n    clear(els.runsList);\n    var runs = state.runs;\n    if (els.runsEmpty) els.runsEmpty.hidden = runs.length > 0;\n    runs.forEach(function (r) {\n      els.runsList.appendChild(runRow(r, activeId === r.id, null));\n    });\n  }\n\n  function closeRunDetail() {\n    detailState.id = null;\n    detailState.token += 1;\n    detailState.cancelBusy = false;\n    if (els.runDetail) {\n      els.runDetail.hidden = true;\n      clear(els.runDetail);\n    }\n    if (els.runDetailEmpty) els.runDetailEmpty.hidden = false;\n  }\n\n  function showRunDetailError(title, body) {\n    if (!els.runDetail) return;\n    els.runDetail.hidden = false;\n    if (els.runDetailEmpty) els.runDetailEmpty.hidden = true;\n    els.runDetail.replaceChildren(\n      mk(\"div\", { class: \"empty\" }, [mk(\"p\", { class: \"empty-title\", text: title }), mk(\"p\", { class: \"empty-body\", text: body }), mk(\"a\", { class: \"btn btn-small\", href: \"#/runs\", text: \"Back to runs\" })])\n    );\n  }\n\n  function openRun(id) {\n    detailState.id = id;\n    detailState.token += 1;\n    detailState.cancelBusy = false;\n    var token = detailState.token;\n    if (els.runDetail) els.runDetail.hidden = false;\n    if (els.runDetailEmpty) els.runDetailEmpty.hidden = true;\n    var cached = hasOwn(runCache, id) ? runCache[id] : null;\n    if (cached) renderRunDetail(cached);\n    else setPlaceholder(els.runDetail, \"Loading run…\");\n    apiGet(\"/api/runs/\" + encodeURIComponent(id)).then(\n      function (data) {\n        if (token !== detailState.token) return;\n        var run = data && data.run ? data.run : null;\n        if (!run || !run.id) {\n          showRunDetailError(\"Could not load this run\", \"The server did not return the run.\");\n          return;\n        }\n        cacheRun(run);\n        upsertRunSummary(summarizeRun(run));\n        if (currentRoute && currentRoute.name === \"runs\" && currentRoute.id === id) {\n          renderRunsList(id);\n          if (!cached || JSON.stringify(cached) !== JSON.stringify(run)) renderRunDetail(run);\n        }\n      },\n      function (err) {\n        if (token !== detailState.token) return;\n        if (!cached) showRunDetailError(err.status === 404 ? \"Run not found\" : \"Could not load this run\", err.message);\n        else if (!err.network) toast(err.message, \"error\");\n      }\n    );\n  }\n\n  function artifactUrl(id) {\n    return \"/api/artifacts/\" + encodeURIComponent(id);\n  }\n\n  function buildTextBlock(text, className) {\n    var wrap = mk(\"div\", { class: className || \"timeline-output\" });\n    var value = String(text === undefined || text === null ? \"\" : text);\n    wrap.appendChild(mk(\"pre\", { class: \"timeline-text\", text: value || \"(empty)\" }));\n    wrap.appendChild(\n      mk(\"div\", { class: \"output-actions\" }, [\n        mk(\"button\", {\n          type: \"button\",\n          class: \"btn btn-small\",\n          text: \"Copy\",\n          attrs: { \"aria-label\": \"Copy this text\" },\n          on: {\n            click: function () {\n              copyText(value, \"Text copied.\");\n            }\n          }\n        })\n      ])\n    );\n    return wrap;\n  }\n\n  function buildArtifactBlock(out) {\n    var kind = out && out.kind === \"audio\" ? \"audio\" : \"image\";\n    var wrap = mk(\"div\", { class: \"timeline-output artifact-output\" });\n    if (!out || !out.artifactId) {\n      wrap.appendChild(mk(\"p\", { class: \"hint\", text: \"No artifact was saved for this output.\" }));\n      return wrap;\n    }\n    var url = artifactUrl(out.artifactId);\n    var name = out.name || (kind === \"audio\" ? \"audio\" : \"image\");\n    if (kind === \"audio\") {\n      wrap.appendChild(mk(\"audio\", { class: \"output-audio audio-player\", attrs: { controls: true, preload: \"metadata\", src: url } }));\n    } else {\n      wrap.appendChild(mk(\"img\", { class: \"output-image\", attrs: { src: url, alt: out.name ? \"Image output \" + out.name : \"Image output\", loading: \"lazy\", decoding: \"async\" } }));\n    }\n    var actions = mk(\"div\", { class: \"artifact-actions\" }, [\n      mk(\"a\", { class: \"btn btn-small\", href: url + \"?download=1\", text: \"Download\", attrs: { download: name, title: \"Save \" + name } })\n    ]);\n    if (kind === \"image\") actions.appendChild(mk(\"a\", { class: \"btn btn-small\", href: url, text: \"Open image\", attrs: { target: \"_blank\", rel: \"noopener noreferrer\" } }));\n    if (out.width && out.height) {\n      var dims = out.width + \" × \" + out.height;\n      if (out.seed !== undefined && out.seed !== null) dims += \" · seed \" + out.seed;\n      actions.appendChild(mk(\"span\", { class: \"hint\", text: dims }));\n    }\n    wrap.appendChild(actions);\n    return wrap;\n  }\n\n  function buildTimelineStep(step, i) {\n    var src = step && typeof step === \"object\" ? step : {};\n    var type = STEP_TYPES.indexOf(src.type) >= 0 ? src.type : \"output\";\n    var info = TYPE_INFO[type];\n    var st = hasOwn(STEP_STATUS, src.status) ? src.status : \"pending\";\n    var card = mk(\"article\", {\n      class: \"timeline-step run-step status-\" + st + \" type-\" + type,\n      dataset: { stepId: str(src.id, \"\"), status: st },\n      attrs: { \"data-status\": st, \"data-type\": type }\n    });\n    var dot = mk(\"span\", { class: \"timeline-dot\", text: STEP_GLYPH[st] || \"○\", attrs: { \"aria-hidden\": \"true\", title: statusText(st, \"step\") } });\n    var meta = mk(\"span\", { class: \"timeline-meta\" });\n    if (info.cap) meta.appendChild(mk(\"span\", { class: \"timeline-engine\", text: engineUsedText(src), attrs: { title: \"Engine and model used\" } }));\n    if (typeof src.durationMs === \"number\" && isFinite(src.durationMs)) meta.appendChild(mk(\"span\", { class: \"timeline-duration\", text: fmtDuration(src.durationMs) }));\n    meta.appendChild(statusBadge(src.status, \"step\"));\n    var titleText = i + 1 + \". \" + (src.title || info.full);\n    card.appendChild(mk(\"div\", { class: \"timeline-head\" }, [dot, mk(\"h4\", { class: \"timeline-title\", text: titleText }), typeBadge(type), meta]));\n\n    var body = mk(\"div\", { class: \"timeline-body\" });\n    if (src.error) body.appendChild(mk(\"p\", { class: \"timeline-error\", text: \"Error: \" + src.error, attrs: { role: \"alert\" } }));\n    var out = src.output && typeof src.output === \"object\" ? src.output : null;\n    var shown = false;\n    if (out) {\n      if (out.kind === \"audio\" || out.kind === \"image\") {\n        body.appendChild(buildArtifactBlock(out));\n        shown = true;\n        if (typeof out.text === \"string\" && out.text) {\n          body.appendChild(mk(\"p\", { class: \"hint\", text: out.kind === \"audio\" ? \"Spoken text\" : \"Text\" }));\n          body.appendChild(buildTextBlock(out.text, \"timeline-output timeline-text-block\"));\n        }\n      } else if (typeof out.text === \"string\") {\n        body.appendChild(buildTextBlock(out.text, \"timeline-output\"));\n        shown = true;\n      } else if (out.kind === \"text\") {\n        body.appendChild(buildTextBlock(\"\", \"timeline-output\"));\n        shown = true;\n      }\n    }\n    if (!shown) {\n      var msg = \"\";\n      if (st === \"pending\") msg = \"Waiting to run.\";\n      else if (st === \"running\") msg = \"Running…\";\n      else if (st === \"skipped\") msg = \"Skipped because an earlier step did not finish.\";\n      else if (st === \"cancelled\") msg = \"Cancelled.\";\n      else if (st === \"failed\") msg = \"No output.\";\n      else if (st === \"done\" && !src.error) msg = \"Finished without text or media output.\";\n      if (msg) body.appendChild(mk(\"p\", { class: \"timeline-state hint\", text: msg }));\n    }\n    card.appendChild(body);\n    return card;\n  }\n\n  function buildFinalOutput(output) {\n    var out = output && typeof output === \"object\" ? output : null;\n    var panel = mk(\"section\", { class: \"output-panel\" });\n    var kind = out && (out.kind === \"audio\" || out.kind === \"image\") ? out.kind : \"text\";\n    panel.appendChild(\n      mk(\"header\", { class: \"output-head\" }, [mk(\"h4\", { text: \"Final output\" }), mk(\"span\", { class: \"type-badge output-kind\", text: kind === \"audio\" ? \"Audio\" : kind === \"image\" ? \"Image\" : \"Text\" })])\n    );\n    if (!out) {\n      panel.appendChild(mk(\"p\", { class: \"hint\", text: \"No output.\" }));\n      return panel;\n    }\n    if (out.kind === \"audio\" || out.kind === \"image\") {\n      panel.appendChild(buildArtifactBlock(out));\n      if (typeof out.text === \"string\" && out.text) panel.appendChild(buildTextBlock(out.text, \"output-text-block\"));\n    } else {\n      var text = String(out.text === undefined || out.text === null ? \"\" : out.text);\n      panel.appendChild(mk(\"pre\", { class: \"output-text\", text: text || \"(empty)\" }));\n      panel.appendChild(\n        mk(\"div\", { class: \"output-actions artifact-actions\" }, [\n          mk(\"button\", {\n            type: \"button\",\n            class: \"btn btn-small\",\n            text: \"Copy text\",\n            on: {\n              click: function () {\n                copyText(text, \"Output copied.\");\n              }\n            }\n          })\n        ])\n      );\n    }\n    return panel;\n  }\n\n  function renderRunDetail(run) {\n    if (!els.runDetail || !run || typeof run !== \"object\") return;\n    els.runDetail.hidden = false;\n    if (els.runDetailEmpty) els.runDetailEmpty.hidden = true;\n    els.runDetail.replaceChildren();\n    var status = hasOwn(RUN_STATUS, run.status) ? run.status : \"queued\";\n    var steps = Array.isArray(run.steps) ? run.steps : [];\n\n    var summary = mk(\"div\", { class: \"run-summary status-\" + status, dataset: { runId: run.id, status: status }, attrs: { \"data-status\": status } });\n    var title = mk(\"h3\", { class: \"run-summary-title\" });\n    if (run.pipelineId && findPipeline(run.pipelineId)) {\n      title.appendChild(mk(\"a\", { href: \"#/pipelines/\" + encodeURIComponent(run.pipelineId), text: run.pipelineName || \"Untitled pipeline\", attrs: { title: \"Open the pipeline in the editor\" } }));\n    } else {\n      title.textContent = run.pipelineName || \"Untitled pipeline\";\n    }\n    summary.appendChild(mk(\"div\", { class: \"run-summary-head\" }, [title, statusBadge(run.status, \"run\")]));\n    var meta = mk(\"div\", { class: \"run-summary-meta\" });\n    meta.appendChild(mk(\"code\", { class: \"run-id\", text: run.id || \"\" }));\n    meta.appendChild(mk(\"span\", { text: \" · created \" }));\n    meta.appendChild(agoSpan(run.createdAt));\n    if (run.startedAt) {\n      meta.appendChild(mk(\"span\", { text: \" · started \" }));\n      meta.appendChild(agoSpan(run.startedAt));\n    }\n    meta.appendChild(mk(\"span\", { text: \" · \" + steps.length + (steps.length === 1 ? \" step\" : \" steps\") }));\n    if (typeof run.durationMs === \"number\" && isFinite(run.durationMs)) meta.appendChild(mk(\"span\", { text: \" · took \" + fmtDuration(run.durationMs) }));\n    else if (status === \"running\" || status === \"queued\") meta.appendChild(mk(\"span\", { text: \" · in progress\" }));\n    summary.appendChild(meta);\n\n    var actions = mk(\"div\", { class: \"run-actions\" });\n    actions.appendChild(mk(\"button\", { type: \"button\", class: \"btn btn-small\", text: \"Run again\", attrs: { title: \"Open this pipeline in the editor\" }, on: { click: function () { runAgain(run); } } }));\n    actions.appendChild(\n      mk(\"button\", {\n        type: \"button\",\n        class: \"btn btn-small\",\n        text: \"Copy JSON\",\n        attrs: { title: \"Copy the full run as JSON\" },\n        on: {\n          click: function () {\n            copyText(JSON.stringify(run, null, 2), \"Run JSON copied.\");\n          }\n        }\n      })\n    );\n    if (status === \"queued\" || status === \"running\") {\n      actions.appendChild(\n        mk(\"button\", {\n          type: \"button\",\n          class: \"btn btn-small btn-danger\",\n          text: detailState.cancelBusy ? \"Cancelling…\" : \"Cancel run\",\n          disabled: detailState.cancelBusy,\n          attrs: { \"aria-busy\": detailState.cancelBusy ? \"true\" : \"false\", title: \"Stop this run at the next step boundary\" },\n          on: {\n            click: function () {\n              cancelRun(run.id);\n            }\n          }\n        })\n      );\n    }\n    summary.appendChild(actions);\n    els.runDetail.appendChild(summary);\n\n    if (run.error) {\n      els.runDetail.appendChild(mk(\"div\", { class: \"run-error timeline-error\", attrs: { role: \"alert\" } }, [mk(\"strong\", { text: \"Error: \" }), document.createTextNode(String(run.error))]));\n    } else if (status === \"cancelled\") {\n      els.runDetail.appendChild(mk(\"p\", { class: \"run-note hint\", text: \"This run was cancelled before it finished.\" }));\n    }\n\n    var timeline = mk(\"div\", { class: \"run-timeline\" });\n    if (!steps.length) {\n      timeline.appendChild(mk(\"p\", { class: \"placeholder\", text: status === \"queued\" ? \"Waiting in the queue…\" : \"This run has no recorded steps.\" }));\n    }\n    steps.forEach(function (step, i) {\n      if (i > 0) {\n        var prev = steps[i - 1] || {};\n        var prevInfo = TYPE_INFO[prev.type] || TYPE_INFO.template;\n        timeline.appendChild(cableEl(prevInfo.colour));\n      }\n      timeline.appendChild(buildTimelineStep(step, i));\n    });\n    els.runDetail.appendChild(timeline);\n\n    if (run.output) els.runDetail.appendChild(buildFinalOutput(run.output));\n    else if (status === \"succeeded\") {\n      els.runDetail.appendChild(\n        mk(\"section\", { class: \"output-panel\" }, [mk(\"header\", { class: \"output-head\" }, mk(\"h4\", { text: \"Final output\" })), mk(\"p\", { class: \"hint\", text: \"This run finished without an output.\" })])\n      );\n    }\n  }\n\n  function runAgain(run) {\n    if (!run || !run.pipelineId) return;\n    var p = findPipeline(run.pipelineId);\n    var values = {};\n    if (p && run.inputs && typeof run.inputs === \"object\") {\n      (p.inputs || []).forEach(function (inp) {\n        if (inp.type === \"text\" && typeof run.inputs[inp.key] === \"string\") values[inp.key] = run.inputs[inp.key];\n      });\n    }\n    pendingPrefill = { pipelineId: run.pipelineId, values: values };\n    focusRunFor = run.pipelineId;\n    location.hash = \"#/pipelines/\" + encodeURIComponent(run.pipelineId);\n  }\n\n  function cancelRun(runId) {\n    if (detailState.cancelBusy || !runId) return;\n    detailState.cancelBusy = true;\n    if (hasOwn(runCache, runId) && detailState.id === runId) renderRunDetail(runCache[runId]);\n    apiSend(\"POST\", \"/api/runs/\" + encodeURIComponent(runId) + \"/cancel\").then(\n      function (data) {\n        detailState.cancelBusy = false;\n        var fresh = data && data.run ? data.run : null;\n        if (fresh && fresh.id) {\n          cacheRun(fresh);\n          upsertRunSummary(summarizeRun(fresh));\n        }\n        var stopped = fresh && fresh.status === \"cancelled\";\n        toast(stopped ? \"Run cancelled.\" : \"Stopping the run…\", stopped ? \"ok\" : undefined);\n        if (detailState.id === runId && fresh) renderRunDetail(fresh);\n        if (currentRoute && currentRoute.name === \"runs\") renderRunsList(currentRoute.id || null);\n      },\n      function (err) {\n        detailState.cancelBusy = false;\n        toast(err.message, \"error\");\n        if (detailState.id === runId && hasOwn(runCache, runId)) renderRunDetail(runCache[runId]);\n        if (err.status === 409) {\n          apiGet(\"/api/runs/\" + encodeURIComponent(runId)).then(\n            function (d) {\n              if (d && d.run) {\n                cacheRun(d.run);\n                upsertRunSummary(summarizeRun(d.run));\n                if (detailState.id === runId) renderRunDetail(d.run);\n                if (currentRoute && currentRoute.name === \"runs\") renderRunsList(currentRoute.id || null);\n              }\n            },\n            function () {\n              /* ignore */\n            }\n          );\n        }\n      }\n    );\n  }\n\n  // ------------------------------------------------------------------ ENGINES\n\n  function replaceEngineLocally(id, fresh, status) {\n    for (var i = 0; i < state.engines.length; i++) {\n      if (state.engines[i].id === id) {\n        var merged = Object.assign({}, state.engines[i], fresh || {});\n        merged.id = id;\n        if (status) merged.status = status;\n        else if (fresh && fresh.status) merged.status = fresh.status;\n        state.engines[i] = merged;\n        return;\n      }\n    }\n  }\n\n  function updateDiscoverHint() {\n    if (!els.discoverHint) return;\n    if (state.loaded && state.meta.demo) {\n      els.discoverHint.textContent = \"Simulated mode is on, so localhost discovery is switched off. Start jackfield without --demo to scan for real engines on their usual ports.\";\n    }\n  }\n\n  function renderEngines() {\n    if (!els.engineList || !state.loaded) return;\n    clear(els.engineList);\n    var list = state.engines;\n    if (els.engineEmpty) els.engineEmpty.hidden = list.length > 0;\n    updateDiscoverHint();\n    list.forEach(function (e) {\n      var st = e.status && typeof e.status === \"object\" ? e.status : { online: false, models: [], checkedAt: null, error: null };\n      var online = Boolean(st.online);\n      var enabled = e.enabled !== false;\n      var name = e.name || kindLabel(e.kind);\n      var card = mk(\"article\", {\n        class: \"engine-card \" + (online ? \"is-online\" : \"is-offline\") + (enabled ? \"\" : \" is-disabled\"),\n        dataset: { engineId: e.id, kind: e.kind }\n      });\n      var actions = mk(\"div\", { class: \"engine-actions\" }, [\n        mk(\"button\", { type: \"button\", class: \"btn btn-small\", text: \"Refresh\", dataset: { action: \"refresh-engine\" }, attrs: { \"aria-label\": \"Refresh \" + name } }),\n        mk(\"button\", { type: \"button\", class: \"btn btn-small\", text: enabled ? \"Disable\" : \"Enable\", dataset: { action: \"toggle-engine\" }, attrs: { \"aria-label\": (enabled ? \"Disable \" : \"Enable \") + name } }),\n        mk(\"button\", { type: \"button\", class: \"btn btn-small btn-danger\", text: \"Delete\", dataset: { action: \"delete-engine\" }, attrs: { \"aria-label\": \"Delete \" + name } })\n      ]);\n      card.appendChild(\n        mk(\"div\", { class: \"engine-card-head\" }, [\n          mk(\"span\", { class: \"led \" + (online ? \"online\" : \"offline\"), attrs: { role: \"img\", \"aria-label\": online ? \"Online\" : \"Offline\" } }),\n          mk(\"h3\", { class: \"engine-name\", text: name }),\n          mk(\"span\", { class: \"engine-kind\", text: kindLabel(e.kind) + \" · \" + e.kind }),\n          mk(\"span\", { class: \"status-text\", text: online ? \"Online\" : \"Offline\" }),\n          actions\n        ])\n      );\n      card.appendChild(mk(\"p\", { class: \"engine-url mono\", text: e.url ? e.url : \"No address needed — simulated inside jackfield.\" }));\n      var models = mk(\"div\", { class: \"engine-models\" });\n      var ids = modelIdsOf(st);\n      if (ids.length) {\n        ids.forEach(function (id) {\n          models.appendChild(mk(\"span\", { class: \"model-chip\", text: id }));\n        });\n      } else {\n        models.appendChild(mk(\"span\", { class: \"hint\", text: online ? \"No models reported.\" : \"No models — the engine did not answer.\" }));\n      }\n      card.appendChild(models);\n      card.appendChild(mk(\"p\", { class: \"hint engine-enabled\", text: enabled ? \"Enabled — runs may pick this engine for \" + capsOfKind(e.kind).join(\", \") + \" steps.\" : \"Disabled — runs skip this engine.\" }));\n      if (e.config && e.config.defaultModel) card.appendChild(mk(\"p\", { class: \"hint engine-default\", text: \"Default model: \" + e.config.defaultModel }));\n      if (st.checkedAt) card.appendChild(mk(\"p\", { class: \"hint engine-checked\" }, [document.createTextNode(\"Last checked \"), agoSpan(st.checkedAt)]));\n      else card.appendChild(mk(\"p\", { class: \"hint engine-checked\", text: \"Not checked yet.\" }));\n      if (!online && st.error) card.appendChild(mk(\"p\", { class: \"engine-error\", text: \"Last error: \" + st.error }));\n      els.engineList.appendChild(card);\n    });\n  }\n\n  function onEngineListClick(ev) {\n    var btn = ev.target && ev.target.closest ? ev.target.closest(\"button[data-action]\") : null;\n    if (!btn || btn.disabled) return;\n    var card = btn.closest(\".engine-card\");\n    if (!card) return;\n    var id = card.getAttribute(\"data-engine-id\");\n    var engine = null;\n    state.engines.forEach(function (e) {\n      if (e.id === id) engine = e;\n    });\n    if (!engine) return;\n    var action = btn.getAttribute(\"data-action\");\n    if (action === \"refresh-engine\") doEngineRefresh(engine, btn);\n    else if (action === \"toggle-engine\") doEngineToggle(engine, btn);\n    else if (action === \"delete-engine\") doEngineDelete(engine, btn);\n  }\n\n  function doEngineRefresh(engine, btn) {\n    btn.disabled = true;\n    btn.textContent = \"Checking…\";\n    btn.setAttribute(\"aria-busy\", \"true\");\n    var name = engine.name || kindLabel(engine.kind);\n    apiSend(\"POST\", \"/api/engines/\" + encodeURIComponent(engine.id) + \"/refresh\").then(\n      function (data) {\n        var fresh = data && data.engine ? data.engine : null;\n        var status = data && data.status ? data.status : fresh && fresh.status ? fresh.status : null;\n        replaceEngineLocally(engine.id, fresh, status);\n        var online = Boolean(status && status.online);\n        toast(name + (online ? \" is online.\" : \" is offline\" + (status && status.error ? \": \" + status.error : \".\")), online ? \"ok\" : \"error\");\n        renderChrome();\n        if (currentRoute && currentRoute.name === \"engines\") renderEngines();\n        else if (currentRoute && currentRoute.name === \"desk\") renderDesk();\n      },\n      function (err) {\n        btn.disabled = false;\n        btn.textContent = \"Refresh\";\n        btn.removeAttribute(\"aria-busy\");\n        toast(err.message, \"error\");\n      }\n    );\n  }\n\n  function doEngineToggle(engine, btn) {\n    var enable = engine.enabled === false;\n    var name = engine.name || kindLabel(engine.kind);\n    btn.disabled = true;\n    btn.textContent = enable ? \"Enabling…\" : \"Disabling…\";\n    btn.setAttribute(\"aria-busy\", \"true\");\n    apiSend(\"PATCH\", \"/api/engines/\" + encodeURIComponent(engine.id), { enabled: enable }).then(\n      function (data) {\n        var fresh = data && data.engine ? data.engine : null;\n        var status = data && data.status ? data.status : fresh && fresh.status ? fresh.status : null;\n        replaceEngineLocally(engine.id, fresh, status);\n        if (fresh && fresh.enabled !== undefined) {\n          for (var i = 0; i < state.engines.length; i++) if (state.engines[i].id === engine.id) state.engines[i].enabled = Boolean(fresh.enabled);\n        } else {\n          for (var j = 0; j < state.engines.length; j++) if (state.engines[j].id === engine.id) state.engines[j].enabled = enable;\n        }\n        toast(name + (enable ? \" enabled.\" : \" disabled.\"), \"ok\");\n        renderChrome();\n        if (currentRoute && currentRoute.name === \"engines\") renderEngines();\n      },\n      function (err) {\n        toast(err.message, \"error\");\n        if (currentRoute && currentRoute.name === \"engines\") renderEngines();\n      }\n    );\n  }\n\n  function doEngineDelete(engine, btn) {\n    var name = engine.name || kindLabel(engine.kind);\n    if (!window.confirm('Remove \"' + name + '\"? Pipelines that rely on it will fail until another engine of that kind is added.')) return;\n    btn.disabled = true;\n    btn.textContent = \"Removing…\";\n    btn.setAttribute(\"aria-busy\", \"true\");\n    apiSend(\"DELETE\", \"/api/engines/\" + encodeURIComponent(engine.id)).then(\n      function () {\n        state.engines = state.engines.filter(function (e) {\n          return e.id !== engine.id;\n        });\n        toast('Removed \"' + name + '\".', \"ok\");\n        renderChrome();\n        if (currentRoute && currentRoute.name === \"engines\") renderEngines();\n        else if (currentRoute && currentRoute.name === \"desk\") renderDesk();\n        loadState({ silent: true, quiet: true });\n      },\n      function (err) {\n        btn.disabled = false;\n        btn.textContent = \"Delete\";\n        btn.removeAttribute(\"aria-busy\");\n        toast(err.message, \"error\");\n      }\n    );\n  }\n\n  function onDiscoverClick() {\n    if (!els.btnDiscover || els.btnDiscover.disabled) return;\n    setBtnBusy(els.btnDiscover, true, \"Scanning…\");\n    apiSend(\"POST\", \"/api/engines/discover\", { add: true }).then(\n      function (data) {\n        setBtnBusy(els.btnDiscover, false);\n        renderDiscoverResult(data);\n        var found = data && Array.isArray(data.found) ? data.found : [];\n        if (data && data.notice) {\n          toast(String(data.notice), undefined);\n        } else if (!found.length) {\n          toast(\"No local engines answered on the usual ports.\", undefined);\n        } else {\n          var added = typeof data.added === \"number\" ? data.added : null;\n          toast(\"Found \" + found.length + (found.length === 1 ? \" engine\" : \" engines\") + (added !== null ? \" — added \" + added + \" new.\" : \".\"), \"ok\");\n        }\n        loadState({ silent: true, quiet: true });\n      },\n      function (err) {\n        setBtnBusy(els.btnDiscover, false);\n        toast(err.message, \"error\");\n      }\n    );\n  }\n\n  function renderDiscoverResult(data) {\n    if (!els.discoverResult) return;\n    clear(els.discoverResult);\n    if (!data || typeof data !== \"object\") {\n      els.discoverResult.appendChild(mk(\"p\", { class: \"placeholder\", text: \"The scan did not return a result.\" }));\n      return;\n    }\n    var found = Array.isArray(data.found) ? data.found : [];\n    if (data.notice) els.discoverResult.appendChild(mk(\"p\", { class: \"discover-notice\", text: String(data.notice) }));\n    if (!found.length) {\n      if (!data.notice) {\n        els.discoverResult.appendChild(mk(\"p\", { class: \"placeholder\", text: \"No local engines answered on the usual ports. Start one (Ollama, ComfyUI, whisper.cpp, Kokoro…) or add it by address below.\" }));\n      }\n      return;\n    }\n    var added = typeof data.added === \"number\" ? data.added : null;\n    var summary = \"Probed \" + (data.probed !== undefined ? data.probed + \" addresses\" : \"localhost\") + \" — found \" + found.length + (added !== null ? \", added \" + added + \" new.\" : \".\");\n    els.discoverResult.appendChild(mk(\"p\", { class: \"discover-summary hint\", text: summary }));\n    var list = mk(\"div\", { class: \"discover-list\" });\n    found.forEach(function (f) {\n      var item = mk(\"div\", { class: \"discover-item\" });\n      var registered = Boolean(f.registered);\n      var top = mk(\"div\", { class: \"discover-item-head\" }, [\n        mk(\"span\", { class: \"discover-name\", text: f.name || kindLabel(f.kind) }),\n        mk(\"span\", { class: \"discover-kind hint\", text: kindLabel(f.kind) + \" · \" + f.kind }),\n        mk(\"span\", { class: \"status-badge \" + (registered ? \"status-succeeded\" : \"status-queued\"), text: registered ? \"Registered\" : \"Not registered\" })\n      ]);\n      item.appendChild(top);\n      item.appendChild(mk(\"div\", { class: \"discover-url mono\", text: f.url || \"\" }));\n      var chips = mk(\"div\", { class: \"engine-models\" });\n      var ids = modelIdsOf({ models: f.models || [] });\n      if (ids.length) {\n        ids.slice(0, 8).forEach(function (id) {\n          chips.appendChild(mk(\"span\", { class: \"model-chip\", text: id }));\n        });\n        if (ids.length > 8) chips.appendChild(mk(\"span\", { class: \"hint\", text: \"+\" + (ids.length - 8) + \" more\" }));\n      } else {\n        chips.appendChild(mk(\"span\", { class: \"hint\", text: \"No models listed\" }));\n      }\n      item.appendChild(chips);\n      list.appendChild(item);\n    });\n    els.discoverResult.appendChild(list);\n  }\n\n  function clearEngineFormErrors() {\n    if (!els.formEngine) return;\n    var errs = els.formEngine.querySelectorAll(\".field-error\");\n    for (var i = 0; i < errs.length; i++) if (errs[i].parentNode) errs[i].parentNode.removeChild(errs[i]);\n    var bad = els.formEngine.querySelectorAll(\"[aria-invalid='true']\");\n    for (var j = 0; j < bad.length; j++) {\n      bad[j].removeAttribute(\"aria-invalid\");\n      bad[j].classList.remove(\"is-invalid\");\n    }\n  }\n\n  function showEngineFormError(control, message) {\n    toast(message, \"error\");\n    if (!control) return;\n    control.setAttribute(\"aria-invalid\", \"true\");\n    control.classList.add(\"is-invalid\");\n    var host = control.parentNode || els.formEngine;\n    var existing = host.querySelector ? host.querySelector(\".field-error\") : null;\n    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);\n    host.appendChild(mk(\"p\", { class: \"field-error\", text: message, attrs: { role: \"alert\" } }));\n    try {\n      control.focus();\n    } catch (e) {\n      /* ignore */\n    }\n  }\n\n  function syncEngineUrlForKind(userChanged) {\n    if (!els.engKind || !els.engUrl) return;\n    var kind = els.engKind.value;\n    var info = KINDS[kind] || KINDS.ollama;\n    var current = els.engUrl.value.trim();\n    var isDefault = false;\n    Object.keys(KINDS).forEach(function (k) {\n      if (KINDS[k].defaultUrl && KINDS[k].defaultUrl === current) isDefault = true;\n    });\n    if (!current || (userChanged && isDefault)) els.engUrl.value = info.defaultUrl || \"\";\n    els.engUrl.placeholder = info.defaultUrl || \"Not needed for the simulated demo engine\";\n  }\n\n  function onEngineSubmit(ev) {\n    ev.preventDefault();\n    if (!els.formEngine || !els.engSubmit || els.engSubmit.disabled) return;\n    clearEngineFormErrors();\n    var kind = els.engKind ? els.engKind.value : \"ollama\";\n    if (!hasOwn(KINDS, kind)) kind = \"ollama\";\n    var info = KINDS[kind];\n    var name = els.engName ? els.engName.value.trim() : \"\";\n    if (name.length > 60) {\n      showEngineFormError(els.engName, \"Name must be at most 60 characters.\");\n      return;\n    }\n    var url = els.engUrl ? els.engUrl.value.trim() : \"\";\n    if (kind !== \"demo\") {\n      if (!url) {\n        showEngineFormError(els.engUrl, \"Address is required, for example \" + (info.defaultUrl || \"http://127.0.0.1:11434\") + \".\");\n        return;\n      }\n      if (!/^https?:\\/\\//i.test(url)) {\n        showEngineFormError(els.engUrl, \"The address must start with http:// or https://.\");\n        return;\n      }\n    }\n    var rawConfig = els.engConfig ? els.engConfig.value.trim() : \"\";\n    var config = {};\n    if (rawConfig) {\n      try {\n        config = JSON.parse(rawConfig);\n      } catch (e) {\n        showEngineFormError(els.engConfig, 'Settings must be valid JSON, for example {\"defaultModel\": \"llama3.2\"}.');\n        return;\n      }\n      if (config === null || typeof config !== \"object\" || Array.isArray(config)) {\n        showEngineFormError(els.engConfig, 'Settings must be a JSON object, for example {\"defaultModel\": \"llama3.2\"}.');\n        return;\n      }\n    }\n    var body = { kind: kind, name: name, url: kind === \"demo\" ? \"\" : url, config: config };\n    setBtnBusy(els.engSubmit, true, \"Adding…\");\n    apiSend(\"POST\", \"/api/engines\", body).then(\n      function (data) {\n        setBtnBusy(els.engSubmit, false);\n        var engine = data && data.engine ? data.engine : null;\n        var status = data && data.status ? data.status : engine && engine.status ? engine.status : null;\n        var online = Boolean(status && status.online);\n        var label = engine ? engine.name : name || info.option;\n        var message = 'Added \"' + label + '\" — ' + (online ? \"online.\" : \"offline\" + (status && status.error ? \": \" + status.error : \".\"));\n        toast(message, online ? \"ok\" : \"error\");\n        els.formEngine.reset();\n        if (els.engConfig) els.engConfig.value = \"{}\";\n        syncEngineUrlForKind(false);\n        clearEngineFormErrors();\n        loadState({ silent: true, quiet: true });\n      },\n      function (err) {\n        setBtnBusy(els.engSubmit, false);\n        showEngineFormError(kind === \"demo\" ? null : els.engUrl, err.message);\n      }\n    );\n  }\n\n  function initEngineForm() {\n    if (els.engKind) {\n      els.engKind.replaceChildren();\n      Object.keys(KINDS).forEach(function (k) {\n        els.engKind.appendChild(mk(\"option\", { value: k, text: KINDS[k].option }));\n      });\n      els.engKind.value = \"ollama\";\n      els.engKind.addEventListener(\"change\", function () {\n        clearEngineFormErrors();\n        syncEngineUrlForKind(true);\n      });\n    }\n    if (els.engConfig) els.engConfig.value = \"{}\";\n    syncEngineUrlForKind(false);\n    if (els.formEngine) {\n      els.formEngine.addEventListener(\"submit\", onEngineSubmit);\n      els.formEngine.addEventListener(\"input\", function (ev) {\n        if (ev.target && ev.target.getAttribute && ev.target.getAttribute(\"aria-invalid\") === \"true\") {\n          ev.target.removeAttribute(\"aria-invalid\");\n          ev.target.classList.remove(\"is-invalid\");\n        }\n      });\n    }\n  }\n\n  // ------------------------------------------------------------------ API reference\n\n  function originBase() {\n    try {\n      if (location.origin && location.origin !== \"null\") return location.origin;\n    } catch (e) {\n      /* ignore */\n    }\n    return \"http://127.0.0.1:4340\";\n  }\n\n  function apiCard(id, title, hint, children) {\n    var head = mk(\"header\", { class: \"panel-head\" }, mk(\"div\", null, [mk(\"h2\", { id: id, text: title }), hint ? mk(\"p\", { class: \"hint\", text: hint }) : null]));\n    var section = mk(\"section\", { class: \"panel card\", attrs: { \"aria-labelledby\": id } });\n    section.appendChild(head);\n    (children || []).forEach(function (c) {\n      if (c) section.appendChild(c);\n    });\n    return section;\n  }\n\n  function apiTable(headers, rows) {\n    var table = mk(\"table\", { class: \"api-table\" });\n    table.appendChild(mk(\"thead\", null, mk(\"tr\", null, headers.map(function (h) { return mk(\"th\", { text: h, attrs: { scope: \"col\" } }); }))));\n    var tbody = mk(\"tbody\");\n    rows.forEach(function (row) {\n      var tr = mk(\"tr\");\n      row.forEach(function (cell) {\n        if (cell && typeof cell === \"object\") {\n          var td = mk(\"td\");\n          if (Array.isArray(cell.items)) {\n            cell.items.forEach(function (it, idx) {\n              if (idx > 0) td.appendChild(document.createTextNode(\" \"));\n              td.appendChild(mk(\"code\", { text: String(it) }));\n            });\n          } else {\n            td.appendChild(mk(\"code\", { text: String(cell.code === undefined ? \"\" : cell.code) }));\n          }\n          tr.appendChild(td);\n        } else {\n          tr.appendChild(mk(\"td\", { text: String(cell) }));\n        }\n      });\n      tbody.appendChild(tr);\n    });\n    table.appendChild(tbody);\n    return mk(\"div\", { class: \"table-wrap\" }, table);\n  }\n\n  function exampleForPipeline() {\n    var pipelines = state.pipelines || [];\n    var pick = null;\n    var pickInput = null;\n    for (var i = 0; i < pipelines.length && !pick; i++) {\n      var inputs = Array.isArray(pipelines[i].inputs) ? pipelines[i].inputs : [];\n      for (var j = 0; j < inputs.length; j++) {\n        if (inputs[j].type === \"text\" && /^[a-z][a-z0-9_]{0,24}$/.test(String(inputs[j].key || \"\"))) {\n          pick = pipelines[i];\n          pickInput = inputs[j];\n          break;\n        }\n      }\n    }\n    if (!pick && pipelines.length) pick = pipelines[0];\n    return { pipelineId: pick && /^[a-z0-9_]+$/i.test(String(pick.id || \"\")) ? pick.id : \"pip_…\", key: pickInput ? pickInput.key : \"question\" };\n  }\n\n  function renderApi() {\n    if (!els.apiContent) return;\n    var base = originBase();\n    var ex = exampleForPipeline();\n    clear(els.apiContent);\n\n    var basics = apiCard(\"api-basics-heading\", \"Base URL\", \"Every route below is relative to the address this page was opened from.\", [\n      mk(\"p\", null, [\n        document.createTextNode(\"Base URL: \"),\n        mk(\"code\", { class: \"api-base-url\", text: base }),\n        document.createTextNode(\". Requests and replies are JSON unless noted. Errors come back as \"),\n        mk(\"code\", { text: '{\"error\": \"…\"}' }),\n        document.createTextNode(\" with a matching status code.\")\n      ]),\n      mk(\"p\", {\n        class: \"hint\",\n        text: \"If the server was started with a token or bound beyond localhost, send it as X-Jackfield-Token, as Authorization: Bearer <token>, or open the page once with ?token=… to receive the jf_token cookie. Uploads take a raw body with the file's own content type (20 MB at most); artifacts are served back as files.\"\n      })\n    ]);\n    els.apiContent.appendChild(basics);\n\n    var endpoints = [\n      [{ items: [\"GET\"] }, { code: \"/api/healthz\" }, \"Liveness check: name and version.\"],\n      [{ items: [\"GET\"] }, { code: \"/api/state\" }, \"Mode, engines with their status, pipelines and recent runs in one reply.\"],\n      [{ items: [\"GET\", \"POST\"] }, { code: \"/api/pipelines\" }, \"List pipelines, or create one from {name, description, inputs, steps}.\"],\n      [{ items: [\"GET\", \"PUT\", \"DELETE\"] }, { code: \"/api/pipelines/:id\" }, \"Read, replace or remove a pipeline.\"],\n      [{ items: [\"POST\"] }, { code: \"/api/pipelines/:id/duplicate\" }, \"Copy a pipeline so a starter can be changed without losing the original.\"],\n      [{ items: [\"POST\"] }, { code: \"/api/runs\" }, \"Start a run with {pipelineId, inputs}. Answers 202 with the queued run.\"],\n      [{ items: [\"GET\"] }, { code: \"/api/runs\" }, \"List recent runs, newest first. Accepts limit and pipelineId.\"],\n      [{ items: [\"GET\", \"DELETE\"] }, { code: \"/api/runs/:id\" }, \"Read a run with every step and output, or delete it together with its artifacts.\"],\n      [{ items: [\"POST\"] }, { code: \"/api/runs/:id/cancel\" }, \"Stop a queued or running run.\"],\n      [{ items: [\"GET\"] }, { code: \"/api/stream\" }, \"Server-sent events: hello on connect, then run whenever a run changes.\"],\n      [{ items: [\"GET\", \"POST\"] }, { code: \"/api/engines\" }, \"List registered engines, or register one with {kind, name, url, config}.\"],\n      [{ items: [\"GET\", \"PATCH\", \"DELETE\"] }, { code: \"/api/engines/:id\" }, \"Read an engine (checking it again), change it, or remove it.\"],\n      [{ items: [\"POST\"] }, { code: \"/api/engines/:id/refresh\" }, \"Check an engine again without changing anything.\"],\n      [{ items: [\"POST\"] }, { code: \"/api/engines/discover\" }, \"Probe this machine for engines on their usual ports. Pass {add: true} to register what it finds.\"],\n      [{ items: [\"POST\"] }, { code: \"/api/uploads?name=…\" }, \"Upload audio or an image (20 MB at most) and get an artifact id to pass as an audio or image input.\"],\n      [{ items: [\"GET\"] }, { code: \"/api/artifacts/:id\" }, \"Play or download a generated file. Add ?download=1 to save it.\"]\n    ];\n    els.apiContent.appendChild(apiCard(\"api-endpoints-heading\", \"Endpoints\", \"Main routes. Uploads take a raw body with the file's own content type; artifacts are served back as files.\", [apiTable([\"Method\", \"Path\", \"What it does\"], endpoints)]));\n\n    var curl = [\n      \"# Start a run (202 Accepted; the reply carries the run id)\",\n      'curl -s -X POST \"' + base + '/api/runs\" \\\\',\n      '  -H \"Content-Type: application/json\" \\\\',\n      '  -d \\'{\"pipelineId\":\"' + ex.pipelineId + '\",\"inputs\":{\"' + ex.key + '\":\"Why is the sky blue?\"}}\\'',\n      \"\",\n      \"# Poll the run until status is succeeded, failed or cancelled\",\n      'curl -s \"' + base + '/api/runs/run_…\"',\n      \"\",\n      \"# Upload a file, then pass the returned artifact id as an audio or image input\",\n      'curl -s -X POST \"' + base + '/api/uploads?name=memo.wav\" \\\\',\n      '  -H \"Content-Type: audio/wav\" \\\\',\n      \"  --data-binary @memo.wav\",\n      \"\",\n      \"# Watch run events as they happen (server-sent events: hello, then run)\",\n      'curl -sN \"' + base + '/api/stream\"'\n    ].join(\"\\n\");\n    var exampleNote =\n      ex.pipelineId === \"pip_…\"\n        ? \"Replace pip_… with an id from GET /api/pipelines and run_… with the id returned by POST /api/runs.\"\n        : \"The run example uses the pipeline \" + ex.pipelineId + \" from this instance. Replace run_… with the id returned by POST /api/runs.\";\n    els.apiContent.appendChild(\n      apiCard(\"api-example-heading\", \"curl examples\", \"Written for bash or zsh. In PowerShell use curl.exe and put JSON on one line.\", [\n        mk(\"pre\", { class: \"code-block\" }, mk(\"code\", { text: curl })),\n        mk(\"p\", { class: \"hint\", text: exampleNote })\n      ])\n    );\n\n    var flags = [\n      [{ code: \"--demo\" }, \"—\", \"Use the simulated engines; no real engine is contacted.\"],\n      [{ code: \"--port <n>\" }, { code: \"JACKFIELD_PORT\" }, \"HTTP port (default 4340; 0 picks a free port).\"],\n      [{ code: \"--host <addr>\" }, { code: \"JACKFIELD_HOST\" }, \"Bind address (default 127.0.0.1; a non-loopback address needs a token).\"],\n      [{ code: \"--token <secret>\" }, { code: \"JACKFIELD_TOKEN\" }, \"Shared secret enforced on every request.\"],\n      [{ code: \"--data <dir>\" }, { code: \"JACKFIELD_DATA\" }, \"Data directory for the SQLite file and artifacts.\"]\n    ];\n    els.apiContent.appendChild(apiCard(\"api-cli-heading\", \"CLI flags\", \"Also available: --open, --no-open, --help and --version.\", [apiTable([\"Flag\", \"Env\", \"Meaning\"], flags)]));\n\n    els.apiContent.appendChild(\n      apiCard(\"api-spec-heading\", \"Specifications\", null, [\n        mk(\"p\", null, [\n          document.createTextNode(\"The full contract — data shapes, validation limits, runner behaviour, engine adapters and this API — lives in \"),\n          mk(\"code\", { text: \"docs/SPEC.md\" }),\n          document.createTextNode(\" in the repository. Engine notes are in docs/ENGINES.md and the simulated engines are described in docs/DEMO.md.\")\n        ])\n      ])\n    );\n  }\n\n  // ------------------------------------------------------------------ boot\n\n  function cacheEls() {\n    var ids = {\n      toast: \"toast\",\n      connBanner: \"conn-banner\",\n      nav: \"nav\",\n      modeChip: \"mode-chip\",\n      enginePill: \"engine-pill\",\n      deskSub: \"desk-sub\",\n      statEngines: \"stat-engines\",\n      statPipelines: \"stat-pipelines\",\n      statRuns: \"stat-runs\",\n      quickPipelines: \"quick-pipelines\",\n      quickEmpty: \"quick-empty\",\n      deskEngines: \"desk-engines\",\n      recentRuns: \"recent-runs\",\n      recentEmpty: \"recent-empty\",\n      pipelineList: \"pipeline-list\",\n      pipelineEmpty: \"pipeline-empty\",\n      btnNewPipeline: \"btn-new-pipeline\",\n      editorTitle: \"editor-title\",\n      editorMeta: \"editor-meta\",\n      editorName: \"editor-name\",\n      editorDesc: \"editor-desc\",\n      editorInputs: \"editor-inputs\",\n      btnAddInput: \"btn-add-input\",\n      pipelineSteps: \"pipeline-steps\",\n      stepPalette: \"step-palette\",\n      btnAddStep: \"btn-add-step\",\n      btnSavePipeline: \"btn-save-pipeline\",\n      btnDuplicatePipeline: \"btn-duplicate-pipeline\",\n      btnDeletePipeline: \"btn-delete-pipeline\",\n      runForm: \"run-form\",\n      runInputs: \"run-inputs\",\n      btnRun: \"btn-run\",\n      runStatus: \"run-status\",\n      editorRunHint: \"editor-run-hint\",\n      runsList: \"runs-list\",\n      runsEmpty: \"runs-empty\",\n      runDetail: \"run-detail\",\n      runDetailEmpty: \"run-detail-empty\",\n      engineList: \"engine-list\",\n      engineEmpty: \"engine-empty\",\n      btnDiscover: \"btn-discover\",\n      discoverResult: \"discover-result\",\n      discoverHint: \"discover-hint\",\n      formEngine: \"form-engine\",\n      engKind: \"eng-kind\",\n      engName: \"eng-name\",\n      engUrl: \"eng-url\",\n      engConfig: \"eng-config\",\n      engSubmit: \"eng-submit\",\n      apiContent: \"api-content\"\n    };\n    Object.keys(ids).forEach(function (key) {\n      els[key] = document.getElementById(ids[key]);\n    });\n  }\n\n  function bindStatic() {\n    if (els.btnNewPipeline) els.btnNewPipeline.addEventListener(\"click\", onNewPipelineClick);\n    if (els.pipelineList) els.pipelineList.addEventListener(\"click\", onPipelineListClick);\n    if (els.editorInputs) {\n      els.editorInputs.addEventListener(\"input\", onInputRowInput);\n      els.editorInputs.addEventListener(\"change\", onInputRowChange);\n      els.editorInputs.addEventListener(\"click\", onInputRowClick);\n    }\n    if (els.btnAddInput) els.btnAddInput.addEventListener(\"click\", addInputRow);\n    if (els.pipelineSteps) {\n      els.pipelineSteps.addEventListener(\"input\", onStepInput);\n      els.pipelineSteps.addEventListener(\"change\", onStepChange);\n      els.pipelineSteps.addEventListener(\"click\", onStepClick);\n    }\n    if (els.btnAddStep) {\n      els.btnAddStep.setAttribute(\"aria-controls\", \"step-palette\");\n      els.btnAddStep.setAttribute(\"aria-expanded\", \"false\");\n      els.btnAddStep.addEventListener(\"click\", togglePalette);\n    }\n    if (els.stepPalette) els.stepPalette.addEventListener(\"click\", onPaletteClick);\n    if (els.editorName) els.editorName.addEventListener(\"input\", onEditorMetaInput);\n    if (els.editorDesc) els.editorDesc.addEventListener(\"input\", onEditorMetaInput);\n    if (els.btnSavePipeline) els.btnSavePipeline.addEventListener(\"click\", onSaveClick);\n    if (els.btnDuplicatePipeline) els.btnDuplicatePipeline.addEventListener(\"click\", onDuplicateEditorClick);\n    if (els.btnDeletePipeline) els.btnDeletePipeline.addEventListener(\"click\", onDeleteEditorClick);\n    if (els.runForm) els.runForm.addEventListener(\"submit\", onRunSubmit);\n    if (els.runInputs) {\n      els.runInputs.addEventListener(\"input\", onRunInputsInput);\n      els.runInputs.addEventListener(\"change\", onRunInputsChange);\n    }\n    if (els.engineList) els.engineList.addEventListener(\"click\", onEngineListClick);\n    if (els.btnDiscover) els.btnDiscover.addEventListener(\"click\", onDiscoverClick);\n    window.addEventListener(\"hashchange\", function () {\n      handleRoute(false);\n    });\n  }\n\n  function updateAgo() {\n    var nodes = document.querySelectorAll(\"[data-ago]\");\n    for (var i = 0; i < nodes.length; i++) {\n      var iso = nodes[i].getAttribute(\"data-ago\");\n      if (iso) nodes[i].textContent = timeAgo(iso);\n    }\n  }\n\n  function init() {\n    cacheEls();\n    bindStatic();\n    initEngineForm();\n    hidePalette();\n    handleRoute(true);\n    loadState({ silent: true, quiet: true });\n    connectStream();\n    setInterval(updateAgo, 30000);\n  }\n\n  // A small hook for debugging and checks; all UI state stays in this closure.\n  window.jackfieldUi = {\n    version: \"0.1.0\",\n    escapeHtml: escapeHtml,\n    escapeAttr: escapeAttr,\n    refresh: function () {\n      return loadState({ silent: true, quiet: true });\n    }\n  };\n\n  if (document.readyState === \"loading\") document.addEventListener(\"DOMContentLoaded\", init);\n  else init();\n})();\n","icon":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" width=\"64\" height=\"64\" role=\"img\" aria-label=\"jackfield\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n  <title>jackfield</title>\n  <!-- patch cable: ink S-curve with a short cream glint along its middle -->\n  <path d=\"M15 50 C15 34 49 30 49 14\" fill=\"none\" stroke=\"#1C1B18\" stroke-width=\"5.4\" stroke-linecap=\"round\"/>\n  <path d=\"M15 50 C15 34 49 30 49 14\" fill=\"none\" stroke=\"#EFEAE1\" stroke-width=\"1.7\" stroke-linecap=\"round\" pathLength=\"100\" stroke-dasharray=\"11 200\" stroke-dashoffset=\"-44\"/>\n  <!-- plugs: signal orange seated in the low-left socket, teal in the high-right socket -->\n  <circle cx=\"15\" cy=\"50\" r=\"10.5\" fill=\"#E4572E\" stroke=\"#1C1B18\" stroke-width=\"2.8\"/>\n  <circle cx=\"49\" cy=\"14\" r=\"10.5\" fill=\"#1E7F78\" stroke=\"#1C1B18\" stroke-width=\"2.8\"/>\n  <!-- cream glints on the plug sleeves -->\n  <path d=\"M7.6 48.05 A7.7 7.7 0 0 1 11.2 43.25\" fill=\"none\" stroke=\"#EFEAE1\" stroke-width=\"1.8\" stroke-linecap=\"round\"/>\n  <path d=\"M41.6 12.05 A7.7 7.7 0 0 1 45.2 7.25\" fill=\"none\" stroke=\"#EFEAE1\" stroke-width=\"1.8\" stroke-linecap=\"round\"/>\n  <!-- round jack faces: cream well with an ink pin hole -->\n  <circle cx=\"15\" cy=\"50\" r=\"4.6\" fill=\"#EFEAE1\"/>\n  <circle cx=\"15\" cy=\"50\" r=\"2.5\" fill=\"#1C1B18\"/>\n  <circle cx=\"49\" cy=\"14\" r=\"4.6\" fill=\"#EFEAE1\"/>\n  <circle cx=\"49\" cy=\"14\" r=\"2.5\" fill=\"#1C1B18\"/>\n</svg>\n"};
 
 };
 
