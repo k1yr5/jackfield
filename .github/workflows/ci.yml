@@ -135,6 +135,7 @@ jobs:
           need(installer, /chmod 0755 "\$tmp"/, 'install.sh: installed file mode 0755');
           need(installer, /mktemp "\$\{target\}\.tmp\.XXXXXX"/, 'install.sh: unpredictable temp file via mktemp');
           need(installer, /--retry 3 --retry-delay 1/, 'install.sh: curl retries transient failures');
+          need(installer, /--speed-limit 1024 --speed-time 30/, 'install.sh: curl aborts stalled transfers');
           need(installer, /--tries=3 --timeout=30/, 'install.sh: GNU wget retries transient failures');
 
           if (problems.length > 0) {
@@ -219,6 +220,7 @@ jobs:
           test -z "$(find "$tmp/out" -name '*.tmp.*' -print)"
           grep -qF -- '--retry 3 --retry-delay 1' "$tmp/curl.log"
           grep -qF -- '--connect-timeout 15' "$tmp/curl.log"
+          grep -qF -- '--speed-limit 1024 --speed-time 30' "$tmp/curl.log"
           grep -qF -- '-fsSL' "$tmp/curl.log"
           grep -qF 'https://raw.githubusercontent.com/k1yr5/jackfield/main/jackfield.js' "$tmp/curl.log"
           # The download is written to an unpredictable mktemp file beside the destination, not

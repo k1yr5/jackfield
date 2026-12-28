@@ -214,8 +214,10 @@ fi
 say "Downloading $url"
 if command -v curl >/dev/null 2>&1; then
 	# --retry covers transient 5xx/429 responses and timeouts; 404/403 still fail immediately.
+	# --speed-limit/--speed-time abort a transfer that stalls mid-body (below 1 KB/s for 30 s),
+	# matching the read timeout GNU wget gets from --timeout=30.
 	curl --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 \
-		--retry 3 --retry-delay 1 -fsSL "$url" -o "$tmp" || fail "download failed: $url"
+		--speed-limit 1024 --speed-time 30 --retry 3 --retry-delay 1 -fsSL "$url" -o "$tmp" || fail "download failed: $url"
 elif command -v wget >/dev/null 2>&1; then
 	# GNU wget can refuse plain-HTTP redirects; BusyBox wget does not have that option and has no
 	# --tries flag, so only GNU wget gets the retry options. Options come before the URL so strict
