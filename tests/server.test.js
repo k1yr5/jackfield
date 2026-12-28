@@ -193,6 +193,64 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.equal(typeof unknownDup.json.error, "string");
   });
 
+  test("pipelines: PUT merges partial updates and unknown fields are dropped at every level", async () => {
+    const created = await post(srv.base, "/api/pipelines", {
+      ...samplePipeline({ name: "Partial bench" }),
+      id: "pip_00000000ff",
+      owner: "mallory",
+      createdAt: "1999-01-01T00:00:00.000Z",
+    });
+    assert.equal(created.status, 201, created.text);
+    const p = created.json.pipeline;
+    try {
+      assert.notEqual(p.id, "pip_00000000ff", "client-supplied ids are ignored");
+      assert.equal(p.owner, undefined);
+      assert.notEqual(p.createdAt, "1999-01-01T00:00:00.000Z");
+
+      const full = await post(srv.base, "/api/pipelines", {
+        name: "Shapes bench",
+        description: "",
+        inputs: [{ key: "topic", label: "Topic", type: "text", required: true, junk: "x", onclick: "alert(1)" }],
+        steps: [
+          { id: "note", type: "template", template: "{{inputs.topic}}", prompt: "ignored", width: 4096, junk: true, onclick: "alert(1)" },
+          { id: "result", type: "output", value: "{{prev}}", script: "<script>" },
+        ],
+        junk: { nested: true },
+      });
+      assert.equal(full.status, 201, full.text);
+      const shaped = full.json.pipeline;
+      assert.deepEqual(Object.keys(shaped.inputs[0]).sort(), ["default", "key", "label", "placeholder", "required", "type"]);
+      assert.deepEqual(Object.keys(shaped.steps[0]).sort(), ["engine", "id", "model", "template", "title", "type"]);
+      assert.deepEqual(Object.keys(shaped.steps[1]).sort(), ["engine", "id", "model", "title", "type", "value"]);
+      assert.equal(shaped.junk, undefined);
+      await del(srv.base, `/api/pipelines/${shaped.id}`);
+
+      // PUT with only a name keeps inputs, steps and description.
+      const renamed = await put(srv.base, `/api/pipelines/${p.id}`, { name: "Partial bench renamed", builtin: true, junk: 1 });
+      assert.equal(renamed.status, 200, renamed.text);
+      assert.equal(renamed.json.pipeline.name, "Partial bench renamed");
+      assert.equal(renamed.json.pipeline.builtin, false);
+      assert.deepEqual(renamed.json.pipeline.steps, p.steps);
+      assert.deepEqual(renamed.json.pipeline.inputs, p.inputs);
+      assert.equal(renamed.json.pipeline.description, p.description);
+      assert.equal(renamed.json.pipeline.createdAt, p.createdAt);
+      assert.equal(renamed.json.pipeline.junk, undefined);
+
+      // PUT with steps only keeps the stored name.
+      const restep = await put(srv.base, `/api/pipelines/${p.id}`, {
+        steps: [
+          { id: "note", type: "template", template: "Hi {{inputs.topic}}" },
+          { id: "result", type: "output", value: "{{prev}}" },
+        ],
+      });
+      assert.equal(restep.status, 200, restep.text);
+      assert.equal(restep.json.pipeline.name, "Partial bench renamed");
+      assert.equal(restep.json.pipeline.steps[0].template, "Hi {{inputs.topic}}");
+    } finally {
+      await del(srv.base, `/api/pipelines/${p.id}`);
+    }
+  });
+
   test("pipelines: validation rejects bad input with 400", async () => {
     const cases = [
       ["bad step type", samplePipeline({ steps: [{ id: "a", type: "laser", prompt: "x" }] })],
@@ -1030,6 +1088,30 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.ok(!after.json.runs.some((r) => r.id === ctx.llmRunId));
     ctx.llmRunId = null;
     ctx.imageRunId = null;
+  });
+
+  test("GET /api/state lists persisted runs as summaries, not full run objects", async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const res = await get(srv.base, "/api/state");
+    assert.equal(res.status, 200);
+    assert.ok(Array.isArray(res.json.runs));
+    assert.ok(res.json.runs.length >= 1, "finished runs should show up in state");
+    assert.ok(res.json.runs.length <= 20, "state should cap the run list at 20");
+    for (const r of res.json.runs) {
+      assert.equal(typeof r.id, "string");
+      assert.equal(typeof r.pipelineId, "string");
+      assert.equal(typeof r.pipelineName, "string");
+      assert.equal(typeof r.status, "string");
+      assert.equal(typeof r.inputPreview, "string");
+      assert.ok(r.inputPreview.length <= 80);
+      assert.ok(r.outputKind === null || typeof r.outputKind === "string");
+      assert.equal(typeof r.outputPreview, "string");
+      assert.ok(r.outputPreview.length <= 80);
+      assert.equal(r.steps, undefined, "state.runs entries must be RunSummary objects");
+      assert.equal(r.inputs, undefined);
+    }
+    const times = res.json.runs.map((r) => Date.parse(r.createdAt));
+    for (let i = 1; i < times.length; i++) assert.ok(times[i - 1] >= times[i], "state.runs should be newest first");
   });
 
   // ---------- SSE ----------
