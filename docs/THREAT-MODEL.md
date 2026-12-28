@@ -8,8 +8,8 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `fac69a7`, eighteenth review pass; deltas re-checked at
-`274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (commit `76b5187`, nineteenth review pass; deltas re-checked at
+`fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -374,6 +374,53 @@ DOM or command surface; no new exposure. `daa0e91` is CI only (weekly `schedule`
 `ci.yml`; a wget stub on a restricted PATH exercises the installer's wget branch with GNU and
 BusyBox help text); no new secrets, permissions, actions or download source.
 
+Re-checked at `11db72d` (nineteenth pass; commits `739721a`..`76b5187`, plus late `11db72d`):
+**no open finding.**
+- `src/engines/audio.js` (`b7f1afd`): `timeoutFor` now clamps positive values (per-call or
+  `engine.config.timeoutMs`) to `MAX_TIMEOUT_MS = 2147483647` and exports the constant, matching
+  `ollama.js` / `openai.js`. Before, `AbortSignal.timeout` turned 2^31..2^32-1 ms into a 1 ms
+  timer and threw `RangeError` above that, which `http.js` reported as an unreachable engine.
+  `tests/engines-audio.test.js` covers 2^31-1, 2^32, 1e15, 1e300, `"9007199254740991"` and the
+  non-finite values for `transcribe` / `speak` / `listModels`; 57/57 tests pass for
+  `engines-audio`, `http-caps` and `artifacts-serve` at HEAD. `SR-017` now only covers the
+  ComfyUI/A1111 `resolveTimeout` helpers and the central clamp in `http.js:49` (programmatic-only,
+  INFO, accepted for 0.1.x).
+- `scripts/build.mjs` (`e4fdce4`): `--check` now exits 1 when a required UI source
+  (`index.html`, `app.css`, `app.js`, `icon.svg`) is missing or empty, in addition to the stale
+  comparison. Build-time check only; no runtime code, network or input.
+- `src/ui/index.html` (`739721a`, `76b5187`): the runs-list column is a `<section>` labelled by a
+  new `sr-only` `h2`, and the editor side column is a plain `<div>` instead of an `<aside>`
+  (nested complementary landmarks). Static markup only, no id removed, no script or data;
+  `src/ui/bundle.js` / `jackfield.js` rebuilt in sync (`50cb08b`). `05dc82c` is an illustration
+  PNG and a `CREDITS.md` line.
+- `src/engines/ollama.js` (`11db72d`): `apiBase` now also drops a trailing `/v1`,
+  `/v1/chat/completions` or `/v1/models` (whole segment, case-insensitive) from the configured
+  engine URL in a loop, so `http://host:11434/v1` reaches `/api/tags` and `/api/chat` instead of
+  `/v1/api/tags`. The regex is end-anchored with no nested quantifiers (linear), only strips a
+  suffix of the already-validated `engine.url` path and cannot change host, port or scheme; the
+  `http(s)://` check runs again after stripping. Edge (not a security issue): a bare hostname
+  literally named `v1` with no port (`http://v1`) collapses to `http:` and fails with the clear
+  "must start with http:// or https://" error before any request is made; adding a port or path
+  avoids it.
+- Re-verified at `76b5187` (unchanged since the eighteenth pass unless noted): `src/server.js`
+  token gate before routing (`:923-932`), `constantTimeEquals` (`:129`), HMAC-derived cookie
+  (`:890`), GET/HEAD-only `?token=` with same-path `Location` (`:900`, `:933-942`), Host guard
+  in token-less mode (`:878-886`, `:923-926`), artifact allow-list + `ARTIFACT_CSP` sandbox +
+  `nosniff` + same-origin CORP (`:37`, `:825-842`), upload `Content-Length` pre-check and
+  streaming cap (`:807-813`), SSE cap (`MAX_SSE_CLIENTS = 24`, `:19`, `:481`), `MAX_RUNS_KEPT =
+  300` (`:26`, `:760-761`), `maxConnections = 256` (`:968`); `src/engines/http.js` unchanged
+  since `77c4c18` (`redirect: "error"` at `:52`, 50 ms floor at `:49`, `readCapped` caps);
+  discovery in `src/engines/registry.js:230-237` still probes only the fixed `127.0.0.1` list;
+  `src/ui/app.js` unchanged since `6861d72`, sink scan returns zero matches; only raw `fetch(`
+  outside `http.js` is the comment at `audio.js:77`; `node scripts/build.mjs --check`: OK
+  (17 modules).
+
+Addendum (same nineteenth pass, late deltas `6d1258f`, `b44988d` landed while pushing; this commit
+is rebased on top): `6d1258f` tightens `src/store.js` `listRuns({ limit })` so only real numbers
+and non-empty numeric strings are treated as a limit (booleans, arrays and objects that `Number()`
+would coerce, e.g. `true` → 1, now fall back to 50), with tests in `b44988d`; `jackfield.js`
+rebuilt. Parameterized SQL and the 1..500 clamp are unchanged; tightening only, no new exposure.
+
 ## 1. What jackfield is (and is not)
 
 jackfield is a single-user, local-first HTTP workbench on Node.js >= 22.5 with zero npm
@@ -731,7 +778,7 @@ dependencies to pull in at build time:
 | Hostile engine picks artifact mime (`text/html`, `image/svg+xml`) | Artifact CSP `sandbox` + `nosniff` + serve-side allow-list; ComfyUI sniffs raster bytes, TTS rejects non-audio types and unsniffed text replies (`fac69a7`), runner folds mimes onto canonical sets | In place (SR-003 fixed in `9f1e5bc`; SR-013 fixed in `1e29f6d`, `00c8ca8`, `25afea8`) |
 | Hostile engine returns huge chat/transcript text or model names | Runner caps text output at 100,000 chars and engine-returned model names at 80 chars, clamps image numbers, before storing/broadcasting | In place (`src/runner.js`; SR-014 fixed in `0bac8b2`) |
 | Hostile engine returns odd JSON shapes (nested content-part arrays) | OpenAI reply parsing tolerates nested arrays and `{ value }` text parts; `collectParts` walks them with an explicit stack, so malformed nesting ends in the normal "without text content" error | In place (`src/engines/openai.js`; `SR-016` fixed in `d3e3bcb`, verified in the fifteenth pass) |
-| Operator sets a huge engine timeout (e.g. `config.timeoutMs: 1e12`) | Validator limits it to 250–600000 ms (`src/engines/registry.js:159-160`); runner passes no step timeout; ollama/openai additionally clamp to the 32-bit timer limit (`3168d3e`) | In place for the HTTP API; audio/image adapters rely on the validator (`SR-017`, INFO, programmatic-only; central clamp in `http.js:49` suggested) |
+| Operator sets a huge engine timeout (e.g. `config.timeoutMs: 1e12`) | Validator limits it to 250–600000 ms (`src/engines/registry.js:159-160`); runner passes no step timeout; ollama/openai (`3168d3e`) and audio (`b7f1afd`) additionally clamp to the 32-bit timer limit (`MAX_TIMEOUT_MS = 2147483647`) | In place for the HTTP API; ComfyUI/A1111 `resolveTimeout` helpers rely on the validator (`SR-017`, INFO, programmatic-only; central clamp in `http.js:49` suggested) |
 | SSRF beyond configured engines | Discovery probes are fixed loopback ports only; engine URLs only set by token holder | In place (`src/engines/registry.js`) |
 | Resource exhaustion (SSE, connections, body, history, generated artifacts) | 24 SSE clients, 256 connections, 20 s/30 s timeouts, 512 KB JSON body, 300 run history cap, 4 MB per-client SSE queue guard, 64 MB `saveBuffer` cap, 100k-char step text cap | In place (`src/server.js`, `src/artifacts.js`, `src/runner.js`, `src/engines/http.js` streaming caps `77c4c18`) |
 | Brute force of token | 144-bit token, no lockout needed; local-first | By design |
