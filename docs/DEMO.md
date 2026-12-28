@@ -197,7 +197,17 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    `rent` and `buy a car`, "Should I buy or rent a car?" judges `buy` and `rent`, "Should we
    hire a designer or an agency, please?" judges `designer` and `agency`, "Torn between
    renovating the kitchen and moving house?" judges `renovating the kitchen` and `moving
-   house`, and "React vs Vue for a small app?" judges `react` and `vue`. When
+   house`, and "React vs Vue for a small app?" judges `react` and `vue`. Trade-off and
+   pros-and-cons questions that name two sides are comparisons too: "What are the trade-offs
+   between SQLite and PostgreSQL for a small internal tool?" judges `sqlite` and `postgresql`,
+   "What are the pros and cons of Rust vs Go?" judges `rust` and `go`, "What are the advantages
+   and disadvantages of a monolith and microservices?" judges `monolith` and `microservices`, and
+   "Trade-offs between buying and renting a house?" judges `buying` and `renting a house`.
+   Framing words (`trade-offs`, `tradeoff`, `pros`, `cons`, `advantages`, `disadvantages`,
+   `benefits`, `drawbacks`, `between`, `difference`, `versus`) never appear in the opening line,
+   and an open-ended question about a single subject ("What are the trade-offs of working from
+   home?", "What are the pros and cons of remote work?") stays factual or advice because there
+   are no two named sides to weigh. When
    the question does not name two clean sides, the first two keywords stand in. The third
    bullet names the first keyword that is not part of either side, or `The trade-offs` when
    every keyword is already covered; verbs that name the act of deciding (`choose`, `pick`,

@@ -2463,6 +2463,78 @@ test("chat factual questions keep factual fallback wording when keywords run out
   assert.ok(advice.text.includes("- The trade-offs: keep the real constraints"));
 });
 
+test("chat reads trade-off and pros-and-cons questions as comparisons between the named options", async () => {
+  const cases = [
+    [
+      "What are the trade-offs between SQLite and PostgreSQL for a small internal tool?",
+      [
+        "Your question touches on sqlite, postgresql, small, and internal, ",
+        "judge sqlite and postgresql against the same few criteria",
+        "- Sqlite: note what it is best at",
+        "- Postgresql: ask the same two questions",
+      ],
+    ],
+    [
+      "What are the pros and cons of Rust vs Go?",
+      [
+        "judge rust and go against the same few criteria",
+        "- Rust: note what it is best at",
+        "- Go: ask the same two questions",
+        "- The trade-offs: decide which of those differences",
+      ],
+    ],
+    [
+      "What are the advantages and disadvantages of a monolith and microservices?",
+      [
+        "Your question touches on monolith and microservices, ",
+        "judge monolith and microservices against the same few criteria",
+        "- Monolith: note what it is best at",
+        "- Microservices: ask the same two questions",
+        "- The trade-offs: decide which of those differences",
+      ],
+    ],
+    [
+      "Trade-offs between buying and renting a house?",
+      [
+        "Your question touches on buying, renting, and house, ",
+        "judge buying and renting a house against the same few criteria",
+        "- Buying: note what it is best at",
+        "- Renting a house: ask the same two questions",
+      ],
+    ],
+    [
+      "Compare the benefits and drawbacks of a heat pump or a gas boiler, please.",
+      [
+        "judge heat pump and gas boiler against the same few criteria",
+      ],
+    ],
+  ];
+  for (const [prompt, expected] of cases) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Your question touches on /, prompt);
+    assert.ok(res.text.includes("Since this is a comparison"), prompt);
+    for (const piece of expected) assert.ok(res.text.includes(piece), `${prompt} -> ${piece}\n${res.text}`);
+    const opening = res.text.split("\n")[0];
+    assert.ok(!/\b(?:trade-?offs?|pros|cons|advantages?|disadvantages?|benefits?|drawbacks?)\b/i.test(opening), `framing words are not subjects: ${opening}`);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+
+  // Open-ended questions about trade-offs or pros and cons of a single subject stay advice/factual,
+  // not comparisons: there are no two named sides to weigh.
+  for (const prompt of [
+    "What are the trade-offs of working from home?",
+    "What are the pros and cons of remote work?",
+    "Should I weigh the pros and cons before choosing a laptop?",
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.ok(!res.text.includes("Since this is a comparison"), `${prompt}\n${res.text}`);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+  }
+  const single = await demo.chat({ prompt: "What are the trade-offs of working from home?" });
+  assert.ok(!/\btrade-?offs?\b/i.test(single.text.split("\n")[0]), "trade-offs is framing, not a topic keyword");
+});
+
 test("chat reads choice questions as comparisons between the named options", async () => {
   const cases = [
     [

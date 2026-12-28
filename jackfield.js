@@ -988,6 +988,8 @@ const STOP_WORDS = new Set(
     "based using use used better best good great thing things stuff really quite much many lot " +
     "lots okay ok hi hello hey over understand understands say says said something anything " +
     "between difference differences differ versus vs way ways keep keeps keeping little turn turns turning " +
+    "trade-off trade-offs tradeoff tradeoffs pros cons " +
+    "advantage advantages disadvantage disadvantages benefit benefits drawback drawbacks " +
     "new actually basically simply bit sort kind main key near walk through while " +
     "right now latest current currently today tomorrow yesterday tonight " +
     "someone anyone everyone sentences sentence words word paragraph paragraphs one two three " +
@@ -1744,6 +1746,7 @@ const OPTION_OR =
 const COMPARISON_QUESTION = new RegExp(
   [
     "\\b(?:difference between|differences?|differ|compare|comparison|versus|vs\\.?|better than|worse than|which is (?:better|faster|cheaper|safer|easier|more))\\b",
+    "\\b(?:trade-?offs?|pros?\\s+and\\s+cons?|advantages?\\s+and\\s+disadvantages?|benefits?\\s+and\\s+drawbacks?)\\s+(?:between|of|for|in|with)\\s+.+?\\s+(?:and|vs\\.?|versus|or)\\s+.+",
     "\\bis\\s+(?:it|this|that)\\s+better\\s+to\\b[^?\\n]*\\bor\\b",
     "\\bwhat(?:'s|\\s+is)\\s+better\\b[^?\\n]*\\bor\\b",
     "\\b(?:choos(?:e|ing)|decid(?:e|ing)|pick(?:ing)?|select(?:ing)?|opt(?:ing)?|torn)\\s+between\\b",
@@ -1850,6 +1853,7 @@ function comparisonSides(prompt) {
     /\bhow\s+(?:does|do|is|are)\s+(.+?)\s+(?:differ|different)\s+from\s+(.+)$/,
     /\bhow\s+(?:does|do)\s+(.+?)\s+compare\s+(?:to|with|against)\s+(.+)$/,
     /\b(?:differences?|differ|comparison|compare|contrast)\s+(?:between|of|among)\s+(.+?)\s+(?:and|vs\.?|versus)\s+(.+)$/,
+    /\b(?:trade-?offs?|pros?\s+and\s+cons?|advantages?\s+and\s+disadvantages?|benefits?\s+and\s+drawbacks?)\s+(?:between|of|for|in|with)\s+(.+?)\s+(?:and|vs\.?|versus|or)\s+(.+)$/,
     /\bcompare\s+(.+?)\s+(?:and|vs\.?|versus|with|to)\s+(.+)$/,
     /\bwhich\s+(?:is|are|one\s+is|of\s+these\s+is)\s+(?:\w+\s+)?better\s*[:,]?\s*(?:for\s+.+?,\s*)?(.+?)\s+(?:or|vs\.?|versus)\s+(.+)$/,
     /\bwhat(?:'s|\s+is)\s+better\s*[:,]?\s*(?:for\s+.+?,\s*)?(.+?)\s+(?:or|vs\.?|versus)\s+(.+)$/,
