@@ -4292,4 +4292,70 @@ describe("jackfield server (live mode with a local OpenAI-compatible stub)", { s
       replyContent = JSON.stringify({ reply: "STUB-JSON-OK: cables seated." });
     }
   });
+
+  test("config.responseFormat keeps extra pass-through keys, a schema under the 70 KB config cap is forwarded as-is, and an oversized config is refused before it is stored", { timeout: 20000 }, async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const engines = (await get(srv.base, "/api/engines")).json.engines;
+    const engine = engines.find((e) => e.name === "Stub OpenAI");
+    assert.ok(engine, "the stub engine from the earlier tests should still be registered");
+    const pipelines = (await get(srv.base, "/api/pipelines")).json.pipelines;
+    const pipeline = pipelines.find((p) => p.name === "Live OpenAI structured question");
+    assert.ok(pipeline, "the live OpenAI pipeline from the earlier tests should still exist");
+
+    // Extra keys on the option and on json_schema are passed through on purpose; the stored config
+    // keeps them too (and stores the type exactly as supplied).
+    const padded = { ...JSON_SCHEMA_FORMAT.json_schema, strict: false, description: "p".repeat(60000) };
+    const passthrough = {
+      type: "JSON_SCHEMA",
+      json_schema: { ...padded, extra_note: { keep: [1, 2, 3] } },
+      vendor_flag: { keep: true },
+    };
+    const saved = await patch(srv.base, `/api/engines/${engine.id}`, { config: { defaultModel: STUB_MODEL, timeoutMs: 5000, responseFormat: passthrough } });
+    assert.equal(saved.status, 200, saved.text.slice(0, 240));
+    assert.deepEqual(saved.json.engine.config.responseFormat, passthrough, "the stored config keeps the option and its extra keys unchanged");
+    const storedSize = JSON.stringify(saved.json.engine.config).length;
+    assert.ok(storedSize > 60000 && storedSize <= 70000, `the bounded schema should fit the config cap (got ${storedSize})`);
+
+    chatRequests.length = 0;
+    replyContent = JSON.stringify({ reply: "pass-through" });
+    try {
+      const run = await runOpenAiPipeline(pipeline, "Does the whole schema reach the engine?");
+      assert.equal(run.status, "succeeded", `pass-through run failed: ${run.error}`);
+      assert.equal(run.output.text, replyContent);
+      assert.equal(chatRequests.length, 1);
+      const sentFormat = chatRequests[0].body.response_format;
+      assert.deepEqual(sentFormat, { ...passthrough, type: "json_schema" }, "every key is forwarded as-is; only the type is normalised");
+      assert.equal(sentFormat.json_schema.description.length, 60000);
+      assert.deepEqual(sentFormat.vendor_flag, { keep: true });
+      assert.deepEqual(sentFormat.json_schema.extra_note, { keep: [1, 2, 3] });
+    } finally {
+      replyContent = JSON.stringify({ reply: "STUB-JSON-OK: cables seated." });
+    }
+
+    // Over the 70 KB cap: refused with 400 on PATCH and POST, and nothing is stored or changed.
+    const huge = {
+      defaultModel: STUB_MODEL,
+      timeoutMs: 5000,
+      responseFormat: { ...passthrough, json_schema: { ...padded, description: "q".repeat(70000) } },
+    };
+    assert.ok(JSON.stringify(huge).length > 70000);
+    chatRequests.length = 0;
+    const refusedPatch = await patch(srv.base, `/api/engines/${engine.id}`, { config: huge });
+    assert.equal(refusedPatch.status, 400, refusedPatch.text.slice(0, 240));
+    assert.match(refusedPatch.json.error, /70 KB/);
+    const afterEngines = (await get(srv.base, "/api/engines")).json.engines;
+    assert.equal(afterEngines.length, engines.length, "a refused PATCH must not add an engine");
+    assert.deepEqual(afterEngines.find((e) => e.id === engine.id).config.responseFormat, passthrough, "the stored option is untouched by a refused PATCH");
+
+    const refusedPost = await post(srv.base, "/api/engines", { kind: "openai", name: "Oversized config", url: stubUrl, config: huge });
+    assert.equal(refusedPost.status, 400, refusedPost.text.slice(0, 240));
+    assert.match(refusedPost.json.error, /70 KB/);
+    const finalEngines = (await get(srv.base, "/api/engines")).json.engines;
+    assert.deepEqual(finalEngines.map((e) => e.id), afterEngines.map((e) => e.id), "a refused POST must not store an engine");
+    assert.equal(chatRequests.length, 0, "no chat request should be sent for a refused config");
+
+    // Leave the stub engine on a small documented config.
+    const restored = await patch(srv.base, `/api/engines/${engine.id}`, { config: { defaultModel: STUB_MODEL, responseFormat: { type: "json_object" } } });
+    assert.equal(restored.status, 200, restored.text.slice(0, 240));
+  });
 });
