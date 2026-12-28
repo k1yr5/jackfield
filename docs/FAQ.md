@@ -269,9 +269,12 @@ was started with; very old whisper.cpp builds
 that only expose `/inference` are not supported. For TTS, a server that answers with an HTML,
 JSON or plain-text error page instead of audio makes the step fail with the server's message.
 That holds even when the server forgets to set `Content-Type` or sends `application/octet-stream`:
-a 200 reply that is entirely printable text and carries no audio header is rejected, either as
-`replied with text instead of audio` (no type declared) or naming the declared type. A real WAV,
-MP3, Ogg or FLAC file is unaffected.
+a 200 reply of four bytes or more that is entirely printable text and carries no audio header is
+rejected, either as `replied with text instead of audio` (no type declared) or naming the declared
+type. With an unrecognised `audio/*` label, even a short printable body such as `{}` or `no` is
+rejected; so is a known container type such as `audio/wav` whose body is printable text rather
+than audio. A one-to-three byte body with no type or a generic binary type is kept as `audio/wav`,
+since it may be a tiny raw clip. A real WAV, MP3, Ogg or FLAC file is unaffected.
 
 ### The API returns 401, 415 or 413
 

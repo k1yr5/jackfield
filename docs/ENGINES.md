@@ -284,14 +284,23 @@ reason, so an address where nothing is listening no longer shows as online.
     `audio/wave` become `audio/wav`, `audio/mp3` becomes `audio/mpeg`, `application/ogg` becomes
     `audio/ogg`, `audio/x-flac` becomes `audio/flac`, `audio/m4a`/`audio/x-m4a` become
     `audio/mp4`, `audio/l16` becomes `audio/pcm`).
-  - A missing type, `application/octet-stream`, or any other `audio/*` subtype is sniffed from
-    the first bytes (WAV, Ogg, FLAC, WebM, MP4, MP3/ID3); if the bytes are not recognisable the
-    artifact is recorded as `audio/wav`.
+  - A missing type, `application/octet-stream` (or `binary/octet-stream`), or an unrecognised
+    `audio/*` subtype is sniffed from the first bytes (WAV, Ogg, FLAC, WebM, MP4, MP3/ID3).
+    What happens when nothing in the bytes looks like an audio container depends on the
+    declaration:
+    - With no type or a generic binary type, the body is rejected as text when it is at least
+      four bytes of plain printable text; a one-to-three byte body is treated as a tiny raw
+      clip, recorded as `audio/wav` and not checked for text.
+    - With an unrecognised `audio/*` label, every printable body counts as text, however short:
+      `{}`, `no` or `ok` sent as `audio/x-custom` is rejected, never saved.
+  - A reply whose declared type is a known audio container (such as `audio/wav` or `audio/mpeg`)
+    is kept when the bytes carry any audio header, even a different container's; if they carry
+    no audio header and are entirely printable text, the reply is rejected as text. `audio/pcm`
+    is always trusted as declared because raw PCM can legitimately look like printable bytes.
   - A reply that explicitly declares something else, such as `text/html`, `application/json` or
-    `image/*`, is rejected as an error even when the status code is 200. So is a reply whose type
-    is missing or `application/octet-stream` when nothing in the first bytes looks like an audio
-    container and the body is plain printable text (a JSON error, an HTML/XML error page or a
-    line of prose from the server). The step fails with
+    `image/*`, is rejected as an error even when the status code is 200. So is any reply rejected
+    by the text check above (a JSON error, an HTML/XML error page, a legacy-encoded page or a
+    line of prose from the server). The step then fails with
     `speak: the engine replied with text/html instead of audio: …` (the declared type appears
     there; when the reply had no `Content-Type` at all it says `with text instead of audio`,
     and `application/octet-stream` is named as such). A short text preview is included and
