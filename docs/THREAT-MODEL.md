@@ -20,13 +20,14 @@ percent-encoding answers 404, not 500), `SR-011` (the audio adapter routes every
 `localFetch` fallbacks were removed in `51585b1`; every request in both adapters now goes
 through `http.js`). Open findings: `SR-002` (engine response caps in `http.js` are enforced only
 after the whole body is buffered; all adapters inherit this), `SR-003` (artifact responses
-reflect the stored `Content-Type` inline), `SR-007` (data dir modes), `SR-008` (`saveBuffer` has
-no size cap), `SR-009` (packaging token windows), `SR-013` (engine-declared mime accepted into
-artifact storage, also via `runner.js`) and `SR-014` (runner stores and broadcasts engine text
-output and engine-returned model names without a length cap). `src/ui/app.js` is not on `main`
-yet (the UI bundle has no script), so every UI-side claim in §4.4 about rendering is unverified
-and is listed in §7 (SR-010). Details and line references are in the review notes
-(`security-findings.md`).
+reflect the stored `Content-Type` inline), `SR-008` (`saveBuffer` has no size cap), `SR-009`
+(packaging token windows), `SR-013` (engine-declared mime accepted into artifact storage, also
+via `runner.js`) and `SR-014` (runner stores and broadcasts engine text output and
+engine-returned model names without a length cap). `SR-007` (data dir modes) was fixed in
+`09cd715` after this pass: data/artifact directories are created `0700` and artifact files
+`0600` on POSIX. `src/ui/app.js` is not on `main` yet (the UI bundle has no script), so every
+UI-side claim in §4.4 about rendering is unverified and is listed in §7 (SR-010). Details and
+line references are in the review notes (`security-findings.md`).
 
 ## 1. What jackfield is (and is not)
 
@@ -267,7 +268,9 @@ engine names, prompts and workflow JSON are never interpreted by a shell.
   can read the directory can read every prompt, upload and output.
 - Recommended: run under a dedicated user with a data directory mode `0700` (the systemd unit
   uses `UMask=0077`; the container runs as the unprivileged `node` user with `/data` as the only
-  writable path). New artifact directories should be created `0700` (see review notes).
+  writable path). New artifact directories are created `0700` and stored artifact files `0600`
+  on POSIX (`mode` option; no-op on Windows), so with the plain CLI other local users cannot
+  read the artifacts even under umask `022` (SR-007, fixed in `09cd715`).
 - SQLite is opened with `foreign_keys = ON` and parameterized statements; JSON columns are
   serialized, not interpolated into SQL.
 - Backups, disk images, swap and crash dumps are outside jackfield's control and may retain
@@ -292,7 +295,7 @@ engine names, prompts and workflow JSON are never interpreted by a shell.
 | SSRF beyond configured engines | Discovery probes are fixed loopback ports only; engine URLs only set by token holder | In place (`src/engines/registry.js`) |
 | Resource exhaustion (SSE, connections, body, history) | 24 SSE clients, 256 connections, 20 s/30 s timeouts, 512 KB JSON body, 300 run history cap, 4 MB per-client SSE queue guard | In place (`src/server.js`); per-run output size pending SR-014 |
 | Brute force of token | 144-bit token, no lockout needed; local-first | By design |
-| Other local users reading data | Dedicated user, `0700` data dir, `UMask=0077` in systemd unit, container non-root | Packaging in place; data/artifact directory modes pending (SR-007) |
+| Other local users reading data | Dedicated user, `0700` data/artifact dirs, `0600` artifact files and database, `UMask=0077` in systemd unit, container non-root | In place (SR-007 fixed in `09cd715`) |
 | Token in process list / logs | Prefer `JACKFIELD_TOKEN` env or env file; unit file uses `EnvironmentFile`; banner never echoes | In place (`packaging/jackfield.service`, `src/cli.js`) |
 | Prompt leakage into stored errors | Short error strings (≤ 400 chars, no stack), rendered as text | In place (`http.js` caps engine error echoes; `runner.js` `formatError` verified) |
 
