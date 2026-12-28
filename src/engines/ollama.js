@@ -43,7 +43,10 @@ const STRIP_SUFFIXES = [
   ["api", "generate"],
   ["v1"],
   ["v1", "chat", "completions"],
+  ["v1", "completions"],
   ["v1", "models"],
+  ["v1", "embeddings"],
+  ["v1", "responses"],
 ];
 
 function stripEndpointSuffix(path) {
@@ -81,8 +84,11 @@ function stripEndpointSuffix(path) {
 // (.../api) is dropped the same way, so http://host:11434/api still reaches /api/tags instead
 // of /api/api/tags; only a whole trailing segment counts, so /llama/my-api stays intact. The same goes
 // for the OpenAI-compatible address Ollama documents for other clients: a trailing /v1 (or
-// /v1/chat/completions, /v1/models) on an Ollama engine URL is dropped too, so a URL like
-// http://host:11434/v1 still reaches the native /api endpoints instead of /v1/api/tags.
+// /v1/chat/completions, /v1/completions, /v1/models, /v1/embeddings, /v1/responses) on an Ollama
+// engine URL is dropped too, so a URL like http://host:11434/v1 (or any endpoint URL from
+// Ollama's OpenAI-compatibility docs) still reaches the native /api endpoints instead of
+// /v1/api/tags. A /v1/<endpoint> pair is only dropped directly after /v1, so lookalike path
+// prefixes such as /llama/completions or /llama/embeddings are kept.
 // Suffixes are stripped from the path only, never from the host name: a host called "v1"
 // (http://v1) is a valid address, not a trailing /v1 segment.
 function apiBase(engine) {

@@ -1975,6 +1975,57 @@ test("ollama suffix stripping handles chained endpoint suffixes, never eats the 
   );
 });
 
+test("ollama tolerates pasted OpenAI-compatible /v1 endpoint URLs (completions, embeddings, responses) and keeps lookalike prefixes", async () => {
+  const okTags = new Set([
+    "/api/tags",
+    "/llama/api/tags",
+    "/llama/completions/api/tags",
+    "/llama/embeddings/api/tags",
+    "/llama/responses/api/tags",
+  ]);
+  const okChat = new Set([
+    "/api/chat",
+    "/llama/api/chat",
+    "/llama/completions/api/chat",
+    "/llama/embeddings/api/chat",
+    "/llama/responses/api/chat",
+  ]);
+  await withServer(
+    (req, res, record) => {
+      if (okTags.has(record.url)) return sendJson(res, 200, { models: [{ name: "m1" }] });
+      if (okChat.has(record.url)) return sendJson(res, 200, { message: { content: "ok" } });
+      return sendJson(res, 404, { error: "wrong path" });
+    },
+    async (origin, requests) => {
+      const cases = [
+        [`${origin}/v1/completions`, "/api/tags", "/api/chat"],
+        [`${origin}/v1/embeddings`, "/api/tags", "/api/chat"],
+        [`${origin}/v1/responses`, "/api/tags", "/api/chat"],
+        [`${origin}/V1/Embeddings/?copied=1#x`, "/api/tags", "/api/chat"],
+        [`${origin}/llama/v1/completions`, "/llama/api/tags", "/llama/api/chat"],
+        [`${origin}/llama/v1/embeddings/`, "/llama/api/tags", "/llama/api/chat"],
+        [`${origin}/llama/v1/responses`, "/llama/api/tags", "/llama/api/chat"],
+        [`${origin}/llama/v1/v1/responses`, "/llama/api/tags", "/llama/api/chat"],
+        // Only a /v1/<endpoint> pair is dropped: lookalike path prefixes stay intact.
+        [`${origin}/llama/completions`, "/llama/completions/api/tags", "/llama/completions/api/chat"],
+        [`${origin}/llama/embeddings`, "/llama/embeddings/api/tags", "/llama/embeddings/api/chat"],
+        [`${origin}/llama/responses`, "/llama/responses/api/tags", "/llama/responses/api/chat"],
+      ];
+      for (const [url, tagsPath, chatPath] of cases) {
+        const engine = { url, config: {} };
+        assert.deepEqual(await ollama.listModels(engine), { models: [{ id: "m1", name: "m1" }] }, `listModels for ${url}`);
+        assert.deepEqual(await ollama.chat({ engine, model: "m1", prompt: "hi" }), { text: "ok", model: "m1" }, `chat for ${url}`);
+        assert.equal(requests[requests.length - 2].url, tagsPath, `tags path for ${url}`);
+        assert.equal(requests[requests.length - 1].url, chatPath, `chat path for ${url}`);
+      }
+      assert.equal(requests.length, cases.length * 2);
+      for (const record of requests) assertNoAuthHeaders(record);
+      assert.equal(ollama.apiBase({ url: `${origin}/v1/embeddings` }), origin);
+      assert.equal(ollama.apiBase({ url: `${origin}/llama/V1/Responses/` }), `${origin}/llama`);
+    }
+  );
+});
+
 test("both adapters accept an uppercase scheme in engine.url and fall back when the echoed model is not a usable string", async () => {
   await withServer(
     (req, res, record) => {
