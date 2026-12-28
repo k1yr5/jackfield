@@ -687,6 +687,57 @@ describe("comfyui.generate", () => {
     }
   });
 
+  test("rejects a workflow with no SaveImage-style output node before contacting the engine", async (t) => {
+    let calls = 0;
+    const { engine } = await startMock(t, (req, res) => {
+      calls++;
+      sendJson(res, 200, { prompt_id: "should-not-happen" });
+    });
+    const noOutput = JSON.stringify({
+      "3": { class_type: "KSampler", inputs: { seed: "{{SEED}}", steps: "{{STEPS}}", width: "{{WIDTH}}", height: "{{HEIGHT}}" } },
+      "6": { class_type: "CLIPTextEncode", inputs: { text: "{{PROMPT}}" } },
+      "7": { class_type: "CLIPTextEncode", inputs: { text: "{{NEGATIVE}}" } },
+    });
+    await assert.rejects(
+      comfy.generate({ engine, prompt: "p", workflowJson: noOutput, timeoutMs: 2000 }),
+      /no SaveImage-style output node/i
+    );
+    assert.equal(calls, 0, "no HTTP request is made for a workflow without an output node");
+  });
+
+  test("accepts SaveImage-style nodes beyond plain SaveImage", async (t) => {
+    let posts = 0;
+    const { engine } = await startMock(t, (req, res) => {
+      const url = req.parsedUrl;
+      if (req.method === "POST" && url.pathname === "/prompt") {
+        posts++;
+        sendJson(res, 200, { prompt_id: "p-" + posts });
+        return;
+      }
+      if (req.method === "GET" && url.pathname.startsWith("/history/")) {
+        const id = url.pathname.slice("/history/".length);
+        sendJson(res, 200, {
+          [id]: { outputs: { "9": { images: [{ filename: "out.png", subfolder: "", type: "output" }] } } },
+        });
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/view") {
+        sendBytes(res, 200, PNG, { "Content-Type": "image/png" });
+        return;
+      }
+      sendJson(res, 404, { error: "unexpected route" });
+    });
+    for (const classType of ["PreviewImage", "Image Save", "VHS_VideoCombine", "SaveAnimatedWEBP"]) {
+      const workflowJson = JSON.stringify({
+        "3": { class_type: "KSampler", inputs: { seed: "{{SEED}}" } },
+        "9": { class_type: classType, inputs: { images: ["3", 0] } },
+      });
+      const out = await comfy.generate({ engine, prompt: "p", workflowJson, timeoutMs: 2000 });
+      assert.deepEqual(out.image, PNG, classType);
+    }
+    assert.equal(posts, 4);
+  });
+
   test("surfaces an error status from history with the message from messages", async (t) => {
     let historyCalls = 0;
     let viewCalls = 0;
@@ -893,5 +944,14 @@ describe("image adapter helpers", () => {
     assert.equal(comfy.pickImage({ "9": { images: [{ filename: "" }, { type: "output" }] } }), null);
     const picked = comfy.pickImage({ "1": { images: [{ filename: "t.png", type: "temp" }] }, "2": { images: [{ filename: "o.png", type: "output" }] } });
     assert.equal(picked.filename, "o.png");
+  });
+
+  test("comfyui.hasOutputNode recognises output-style class_type values only", () => {
+    for (const bad of [null, undefined, [], "text", 42, {}, { "1": null }, { "1": [] }, { "1": { class_type: 42 } }, { "1": { class_type: "KSampler" } }]) {
+      assert.equal(comfy.hasOutputNode(bad), false, JSON.stringify(bad));
+    }
+    for (const classType of ["SaveImage", "PreviewImage", "SaveAnimatedWEBP", "Image Save", "VHS_VideoCombine", "ShowOutput", "save_image"]) {
+      assert.equal(comfy.hasOutputNode({ "1": { class_type: "KSampler" }, "2": { class_type: classType } }), true, classType);
+    }
   });
 });

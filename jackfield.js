@@ -1508,6 +1508,9 @@ __modules["engines/comfyui.js"] = function (module, exports, require) {
 //     JSON string after substitution, which ComfyUI's numeric inputs reject.
 //   - The substituted text must parse as a JSON object; otherwise the error is exactly
 //     "workflowJson is not valid after substitution".
+//   - The parsed graph must contain a SaveImage-style output node (a node whose class_type
+//     mentions save, preview, output or combine, e.g. SaveImage, PreviewImage, Image Save,
+//     VHS_VideoCombine). Otherwise generate() fails before POST /prompt.
 //
 // Requests go through the shared engine HTTP helpers (./http.js) when they are available;
 // the local fallback below mirrors that contract (joinUrl, fetchJson, fetchBuffer with
@@ -1520,6 +1523,7 @@ const DEFAULT_GENERATE_TIMEOUT_MS = 60000;
 const POLL_INTERVAL_MS = 450;
 const LABEL = "ComfyUI";
 const TOKEN_RE = /\{\{(PROMPT|NEGATIVE|WIDTH|HEIGHT|SEED|STEPS)\}\}/g;
+const OUTPUT_NODE_RE = /(save|preview|output|combine)/i;
 
 let sharedHttp = null;
 try {
@@ -1814,7 +1818,23 @@ function buildWorkflowGraph(workflowJson, values) {
   if (!graph || typeof graph !== "object" || Array.isArray(graph)) {
     throw new Error("workflowJson must describe a ComfyUI workflow object");
   }
+  if (!hasOutputNode(graph)) {
+    throw new Error(LABEL + " workflow has no SaveImage-style output node (add a SaveImage node to the template)");
+  }
   return graph;
+}
+
+/**
+ * True when the graph has at least one output-style node (class_type mentioning save, preview,
+ * output or combine). Catches templates that would run in ComfyUI but never store an image.
+ */
+function hasOutputNode(graph) {
+  if (!graph || typeof graph !== "object" || Array.isArray(graph)) return false;
+  for (const node of Object.values(graph)) {
+    if (!node || typeof node !== "object" || Array.isArray(node)) continue;
+    if (typeof node.class_type === "string" && OUTPUT_NODE_RE.test(node.class_type)) return true;
+  }
+  return false;
 }
 
 function checkpointNames(payload) {
@@ -1999,6 +2019,7 @@ module.exports = {
   substituteWorkflow,
   substituteTokens: substituteWorkflow,
   pickImage,
+  hasOutputNode,
   POLL_INTERVAL_MS,
 };
 
