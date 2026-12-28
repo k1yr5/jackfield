@@ -294,16 +294,23 @@ textarea.code, input.code, .code-input { font-family: var(--font-mono); font-siz
 .step-card.type-image, .run-step.type-image { --c: var(--blue); --cs: var(--blue-soft); }
 .step-card.type-template, .run-step.type-template { --c: var(--grey); --cs: var(--grey-soft); }
 .step-card.type-output, .run-step.type-output { --c: var(--ink); --cs: var(--grey-soft); }
-.step-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.step-head, .step-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .step-num { font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700; color: var(--faint); }
-.step-title-input { flex: 1 1 150px; min-width: 0; font-weight: 750; min-height: 34px !important; padding: 4px 8px !important; }
-.step-actions { display: flex; gap: 4px; margin-left: auto; }
-.step-actions .icon-btn { width: 28px; height: 28px; font-size: 0.8rem; }
+.step-title-input, .step-title { flex: 1 1 150px; min-width: 0; font-weight: 750; min-height: 34px !important; padding: 4px 8px !important; }
+.step-id { font-size: 0.72rem; color: var(--faint); overflow-wrap: anywhere; max-width: 100%; }
+.step-actions { display: flex; gap: 4px; margin-left: auto; flex: none; }
+.step-actions .icon-btn, .step-actions .btn-icon { display: inline-grid; place-items: center; width: 28px; height: 28px; min-height: 28px; padding: 0; font-size: 0.8rem; }
 .step-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 12px; }
 .step-body .span-2 { grid-column: 1 / -1; }
 .step-body .field > label { font-size: 0.6rem; }
 .step-body input, .step-body select, .step-body textarea { min-height: 36px; padding: 6px 9px; font-size: 0.86rem; }
 .step-body textarea { min-height: 58px; }
+.step-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+.step-grid > .field-wide { grid-column: 1 / -1; }
+.step-grid input, .step-grid select, .step-grid textarea { min-height: 36px; padding: 6px 9px; font-size: 0.86rem; }
+.step-grid textarea { min-height: 58px; }
+.step-grid .hint { margin-top: 0; }
+.step-card > .step-note { margin: 9px 0 0; }
 .cable { height: 26px; margin-left: 34px; width: 40px; flex: none; display: block; overflow: visible; }
 .cable path { fill: none; stroke-width: 4; stroke-linecap: round; stroke: var(--c, var(--grey)); }
 .cable circle { fill: var(--c, var(--grey)); stroke: var(--ink); stroke-width: 2; }
@@ -554,7 +561,7 @@ textarea.code, input.code, .code-input { font-family: var(--font-mono); font-siz
   .field-grid { grid-template-columns: 1fr; }
   .input-row-grid { grid-template-columns: 1fr; }
   .input-row-grid > .ui-field, .input-row-grid > :nth-child(5), .input-row-grid > .field-wide { grid-column: 1 / -1; }
-  .step-body { grid-template-columns: 1fr; }
+  .step-body, .step-grid { grid-template-columns: 1fr; }
   .quick-run .btn { width: 100%; }
   .toast { bottom: 86px; }
   .api-table { min-width: 520px; }
