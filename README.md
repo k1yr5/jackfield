@@ -105,8 +105,8 @@ talks to a specific, documented HTTP surface:
 | `a1111` | AUTOMATIC1111 / Forge started with `--api` | `GET /sdapi/v1/sd-models`, `POST /sdapi/v1/txt2img` | 7860 |
 
 Each engine also takes an optional `config` object: `defaultModel` and `timeoutMs` work for
-every real kind; `ollama` adds `think` and `format`, `openai` adds `responseFormat`, and `comfyui`
-takes a `workflowJson` template. jackfield sends no API-key or `Authorization` header to
+every real kind; `ollama` adds `think`, `format` and `keepAlive`, `openai` adds `responseFormat`,
+and `comfyui` takes a `workflowJson` template. jackfield sends no API-key or `Authorization` header to
 engines and expects a plain URL without `user:pass@`; if an engine insists on a key, put a
 local reverse proxy in front of it. The exact fields are in [docs/ENGINES.md](docs/ENGINES.md)
 and [docs/USAGE.md](docs/USAGE.md#connecting-engines).

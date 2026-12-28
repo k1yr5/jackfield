@@ -22,8 +22,9 @@ The first release: one file that connects the local engines you already run.
   `JACKFIELD_TOKEN`, `JACKFIELD_DATA`, `JACKFIELD_NO_OPEN` and `CI` honoured. Binding beyond
   loopback requires a token; a random one is shown once in the banner.
 - **Engine kinds.** `ollama` (`/api/tags`, `/api/chat`, with an optional `config.think` switch for
-  reasoning models and an optional `config.format` of `"json"` or a JSON schema object for
-  JSON-mode and structured replies), `openai` (OpenAI-compatible chat:
+  reasoning models, an optional `config.format` of `"json"` or a JSON schema object for
+  JSON-mode and structured replies, and an optional `config.keepAlive` that holds a loaded model
+  in memory between calls, sent as `keep_alive`), `openai` (OpenAI-compatible chat:
   `/v1/models`, `/v1/chat/completions`, with an optional `config.responseFormat` of
   `{"type":"json_object"}`, `{"type":"json_schema","json_schema":{"name","schema"}}` or
   `{"type":"text"}`), `stt` (`/v1/audio/transcriptions`, multipart assembled

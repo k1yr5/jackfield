@@ -163,6 +163,17 @@ unreachable port marks the engine offline with the reason.
   as the plain text of `message.content` — the JSON text itself when JSON mode is on — and
   jackfield does not check that it is valid JSON or matches the schema. A model can still answer
   with something else, so check or shape the text in the next step.
+- `keep_alive` is sent only when the engine's config sets `keepAlive` (`"config": {"keepAlive": "10m"}`),
+  so the body above is unchanged for every other Ollama engine. Ollama unloads an idle model after
+  five minutes by default; this top-level field on `/api/chat` tells it how long to keep the model
+  in memory between calls. A number is a count of seconds: `-1` keeps the model loaded until
+  Ollama stops, `0` unloads it right after the reply, `300` holds it for five minutes. A duration
+  string such as `"10m"` or `"1h30m"` is passed through trimmed; a whole-number string such as
+  `"-1"`, `"0"` or `"300"` is sent as a number, because Ollama's own duration parser expects a
+  unit. Any other value — a fraction without a unit, a boolean, an array, or an unknown unit —
+  fails the step before a request is made with the message `Ollama chat option config.keepAlive must be a number of seconds (for example 300, -1 or 0) or a duration string such as "10m" or "1h30m".`
+  A `null` value leaves the field out. `keepAlive` is an engine setting in v0.1, not a per-step
+  field, and only `ollama` reads it.
 
   ```json
   {
