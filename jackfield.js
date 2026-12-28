@@ -4084,10 +4084,11 @@ function createRunner(options = {}) {
     const configured = typeof config.defaultModel === "string" ? config.defaultModel.trim() : "";
     if (configured && configured.toLowerCase() !== "auto") return configured;
 
+    const demoPick = demoOn || (engine && engine.kind === "demo");
     if (typeof reg.getModelIds === "function") {
       try {
         const ids = await reg.getModelIds(engine, capability, { demo: demoOn });
-        const id = pickModel(ids, capability, demoOn);
+        const id = pickModel(ids, capability, demoPick);
         if (id) return id;
       } catch {
         // try the next source
@@ -4107,7 +4108,7 @@ function createRunner(options = {}) {
             // keep the unfiltered list
           }
         }
-        const id = pickModel(models, capability, demoOn);
+        const id = pickModel(models, capability, demoPick);
         if (id) return id;
       } catch {
         // try the next source
@@ -4121,7 +4122,7 @@ function createRunner(options = {}) {
       ]) {
         try {
           const result = await reg.listModels(...args);
-          const id = pickModel(result && Array.isArray(result.models) ? result.models : result, capability, demoOn);
+          const id = pickModel(result && Array.isArray(result.models) ? result.models : result, capability, demoPick);
           if (id) return id;
         } catch {
           // try another call shape
@@ -4132,13 +4133,13 @@ function createRunner(options = {}) {
     if (adapter && typeof adapter.listModels === "function") {
       try {
         const result = demoOn ? await adapter.listModels(capability) : await adapter.listModels(engine, capability);
-        const id = pickModel(result && Array.isArray(result.models) ? result.models : result, capability, demoOn);
+        const id = pickModel(result && Array.isArray(result.models) ? result.models : result, capability, demoPick);
         if (id) return id;
       } catch {
-        if (demoOn) {
+        if (demoPick) {
           try {
             const result = await adapter.listModels(engine, capability);
-            const id = pickModel(result && Array.isArray(result.models) ? result.models : result, capability, demoOn);
+            const id = pickModel(result && Array.isArray(result.models) ? result.models : result, capability, demoPick);
             if (id) return id;
           } catch {
             // fall through to the fixed demo model table
@@ -4147,7 +4148,7 @@ function createRunner(options = {}) {
       }
     }
 
-    if (demoOn && DEMO_MODELS[capability]) return DEMO_MODELS[capability];
+    if (demoPick && DEMO_MODELS[capability]) return DEMO_MODELS[capability];
     return "";
   }
 
@@ -4501,7 +4502,8 @@ function createRunner(options = {}) {
       try {
         result = await runStep(state, def, i, ctx);
       } catch (err) {
-        failStep(state, i, err);
+        if (state.cancelled) finalizeCancelled(state, i);
+        else failStep(state, i, err);
         return;
       }
       if (state.finished) return;

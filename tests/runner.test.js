@@ -962,3 +962,66 @@ test("unknown step type fails the step without crashing the runner", async () =>
   assert.match(run.error, /unknown step type/i);
   assert.deepEqual(run.steps.map((s) => s.status), ["failed", "skipped"]);
 });
+
+test("cancel wins when an in-flight engine call rejects after cancellation", async () => {
+  let rejectCall;
+  const adapter = makeAdapter({
+    chat: () =>
+      new Promise((_resolve, reject) => {
+        rejectCall = reject;
+      }),
+  });
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: "m" } })],
+    pipelines: [
+      pipeline("pip_cancel_reject", [
+        { id: "first", type: "llm", title: "First", prompt: "one" },
+        { id: "second", type: "llm", title: "Second", prompt: "two" },
+      ]),
+    ],
+  });
+  const emitted = [];
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { ollama: adapter } }),
+    demo: false,
+    emit: (run) => emitted.push(run),
+  });
+  const started = runner.startRun({ pipelineId: "pip_cancel_reject", inputs: {} });
+  await sleep(10);
+  assert.equal(store.getRun(started.id).status, "running");
+  assert.equal(runner.cancel(started.id), true);
+  rejectCall(new Error("socket closed\n    at hidden (/x.js:1:1)"));
+  const run = await waitFor(store, started.id);
+  assert.equal(run.status, "cancelled");
+  assert.equal(run.error, null);
+  assert.equal(run.output, null);
+  assert.deepEqual(run.steps.map((s) => s.status), ["cancelled", "cancelled"]);
+  assert.equal(typeof run.steps[0].durationMs, "number");
+  assert.equal(typeof run.steps[0].endedAt, "string");
+  assert.equal(run.steps[1].startedAt, null);
+  assert.equal(adapter.calls.length, 1);
+  assert.equal(emitted[emitted.length - 1].status, "cancelled");
+});
+
+test("a demo engine picked in live mode resolves the demo model for the step capability", async () => {
+  const demoAdapter = makeDemoAdapter();
+  const store = createFakeStore({
+    engines: [engine("eng_demo", "demo", { name: "Demo engines", url: "", config: {} })],
+    pipelines: [
+      pipeline("pip_img_live", [{ id: "poster", type: "image", title: "Draw", prompt: "a quiet bench" }]),
+    ],
+  });
+  const allDemoModels = ["demo-text-1", "demo-whisper-1", "demo-speech-1", "demo-canvas-1"];
+  const registry = createFakeRegistry({ adapters: { demo: demoAdapter }, models: { demo: allDemoModels } });
+  const artifacts = createFakeArtifacts();
+  const runner = createRunner({ store, artifacts, registry, demo: false, emit: () => {} });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_img_live", inputs: {} }).id);
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.equal(demoAdapter.calls.generate.length, 1);
+  assert.equal(demoAdapter.calls.generate[0].model, "demo-canvas-1");
+  assert.equal(run.steps[0].engine, "demo");
+  assert.equal(run.steps[0].model, "demo-canvas-1");
+  assert.equal(run.output.kind, "image");
+});
