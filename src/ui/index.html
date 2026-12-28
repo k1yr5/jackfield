@@ -404,11 +404,12 @@
           <section class="panel card" aria-labelledby="api-basics-heading">
             <header class="panel-head">
               <div>
-                <h2 id="api-basics-heading">Basics</h2>
-                <p class="hint">Requests and replies are JSON unless noted. Errors come back as <code>{"error": "…"}</code> with a matching status code.</p>
+                <h2 id="api-basics-heading">Base URL</h2>
+                <p class="hint">Every route below is relative to the address you opened jackfield on.</p>
               </div>
             </header>
-            <p>Use the address shown in the terminal when jackfield starts — <code>http://127.0.0.1:4340</code> by default. If the server was started with a token or is bound beyond localhost, send it as <code>X-Jackfield-Token</code>, as <code>Authorization: Bearer &lt;token&gt;</code>, or open the page once with <code>?token=…</code> to receive the <code>jf_token</code> cookie.</p>
+            <p>That address is <code>http://127.0.0.1:4340</code> by default, or whichever address and port the terminal shows when jackfield starts. Requests and replies are JSON unless noted. Errors come back as <code>{"error": "…"}</code> with a matching status code.</p>
+            <p class="hint">If the server was started with a token or is bound beyond localhost, send it as <code>X-Jackfield-Token</code>, as <code>Authorization: Bearer &lt;token&gt;</code>, or open the page once with <code>?token=…</code> to receive the <code>jf_token</code> cookie. Uploads take a raw body with the file's own content type (20 MB at most); artifacts are served back as files.</p>
           </section>
 
           <section class="panel card" aria-labelledby="api-endpoints-heading">
@@ -426,17 +427,18 @@
                   <tr><td><code>GET</code></td><td><code>/api/state</code></td><td>Mode, engines with their status, pipelines and recent runs in one reply.</td></tr>
                   <tr><td><code>GET</code> <code>POST</code></td><td><code>/api/pipelines</code></td><td>List pipelines, or create one from <code>{"name", "description", "inputs", "steps"}</code>.</td></tr>
                   <tr><td><code>GET</code> <code>PUT</code> <code>DELETE</code></td><td><code>/api/pipelines/:id</code></td><td>Read, replace or remove a pipeline.</td></tr>
-                  <tr><td><code>POST</code></td><td><code>/api/pipelines/:id/duplicate</code></td><td>Copy a pipeline so a starter can be changed without losing the original.</td></tr>
+                  <tr><td><code>POST</code></td><td><code>/api/pipelines/:id/duplicate</code></td><td>Copy any pipeline so it can be changed without touching the original.</td></tr>
                   <tr><td><code>POST</code></td><td><code>/api/runs</code></td><td>Start a run with <code>{"pipelineId", "inputs"}</code>. Answers 202 with the queued run.</td></tr>
                   <tr><td><code>GET</code></td><td><code>/api/runs</code></td><td>List recent runs, newest first. Accepts <code>limit</code> and <code>pipelineId</code>.</td></tr>
                   <tr><td><code>GET</code> <code>DELETE</code></td><td><code>/api/runs/:id</code></td><td>Read a run with every step and output, or delete it together with its artifacts.</td></tr>
                   <tr><td><code>POST</code></td><td><code>/api/runs/:id/cancel</code></td><td>Stop a queued or running run.</td></tr>
                   <tr><td><code>GET</code></td><td><code>/api/stream</code></td><td>Server-sent events: <code>hello</code> on connect, then a <code>run</code> event whenever a run changes.</td></tr>
                   <tr><td><code>GET</code> <code>POST</code></td><td><code>/api/engines</code></td><td>List registered engines, or register one with <code>{"kind", "name", "url", "config"}</code>.</td></tr>
-                  <tr><td><code>GET</code> <code>PATCH</code> <code>DELETE</code></td><td><code>/api/engines/:id</code></td><td>Read an engine (checking it again), change it, or remove it. <code>POST /api/engines/:id/refresh</code> checks it again without changing anything.</td></tr>
+                  <tr><td><code>GET</code> <code>PATCH</code> <code>DELETE</code></td><td><code>/api/engines/:id</code></td><td>Read an engine (checking it again), change it, or remove it.</td></tr>
+                  <tr><td><code>POST</code></td><td><code>/api/engines/:id/refresh</code></td><td>Check an engine again without changing anything.</td></tr>
                   <tr><td><code>POST</code></td><td><code>/api/engines/discover</code></td><td>Probe this machine for engines on their usual ports. Pass <code>{"add": true}</code> to register what it finds.</td></tr>
                   <tr><td><code>POST</code></td><td><code>/api/uploads?name=…</code></td><td>Upload audio or an image (20 MB at most) and get an artifact id to pass as an audio or image input.</td></tr>
-                  <tr><td><code>GET</code></td><td><code>/api/artifacts/:id</code></td><td>Play or download a finished file. Add <code>?download=1</code> to save it.</td></tr>
+                  <tr><td><code>GET</code></td><td><code>/api/artifacts/:id</code></td><td>Play, view or download a generated or uploaded file. Add <code>?download=1</code> to save it.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -444,20 +446,29 @@
 
           <section class="panel card" aria-labelledby="api-example-heading">
             <header class="panel-head">
-              <h2 id="api-example-heading">Start a run from a terminal</h2>
+              <h2 id="api-example-heading">curl examples</h2>
             </header>
 <pre class="code-block" tabindex="0" role="region" aria-label="Example curl commands"><code># health check
 curl -s http://127.0.0.1:4340/api/healthz
 
-# start a pipeline (use an id from GET /api/pipelines;
-# "question" is the input of the starter "Ask a local model")
+# start a run (202 Accepted; the reply carries the run id)
+# replace pip_… with an id from GET /api/pipelines
+# "question" is an input of the starter "Ask a local model"
 curl -s -X POST http://127.0.0.1:4340/api/runs \
   -H "Content-Type: application/json" \
   -d '{"pipelineId":"pip_…","inputs":{"question":"Why is the sky blue?"}}'
 
-# watch it run
-curl -s http://127.0.0.1:4340/api/runs/run_…</code></pre>
-            <p class="hint">The reply from <code>POST /api/runs</code> includes the run id. Replace <code>pip_…</code> and <code>run_…</code> with real ids from your own instance. The commands are written for bash or zsh; in PowerShell use <code>curl.exe</code> and put the JSON on one line.</p>
+# poll the run until its status is succeeded, failed or cancelled
+curl -s http://127.0.0.1:4340/api/runs/run_…
+
+# upload a file, then pass the returned artifact id as an audio or image input
+curl -s -X POST "http://127.0.0.1:4340/api/uploads?name=memo.wav" \
+  -H "Content-Type: audio/wav" \
+  --data-binary @memo.wav
+
+# watch run events as they happen (server-sent events: hello, then run)
+curl -sN http://127.0.0.1:4340/api/stream</code></pre>
+            <p class="hint">These examples use the default address <code>http://127.0.0.1:4340</code>; swap in the address shown in your terminal if jackfield runs on another port. Replace <code>pip_…</code>, <code>run_…</code> and the artifact id with real ids from your own instance. Written for bash or zsh; in PowerShell use <code>curl.exe</code> and put the JSON on one line.</p>
           </section>
 
           <section class="panel card" aria-labelledby="api-cli-heading">
@@ -469,6 +480,7 @@ curl -s http://127.0.0.1:4340/api/runs/run_…</code></pre>
             </header>
             <div class="table-wrap" role="region" aria-label="CLI flags" tabindex="0">
               <table class="api-table">
+                <caption class="hint">Command-line flags and the environment variables that can stand in for them.</caption>
                 <thead>
                   <tr><th scope="col">Flag</th><th scope="col">Env</th><th scope="col">Meaning</th></tr>
                 </thead>
