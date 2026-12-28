@@ -3309,6 +3309,112 @@ describe("jackfield server (live mode with a local Ollama stub)", { skip }, () =
     assert.equal(chatRequests[0].messages[chatRequests[0].messages.length - 1].content, "Say hi: Suffix check");
   });
 
+  test("disabled engines are skipped when the runner picks an engine, and a fully disabled pool fails cleanly", { timeout: 25000 }, async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    // A second stub with its own model and reply, so the responding engine is unambiguous.
+    const secondChats = [];
+    const secondModel = "second-llama:latest";
+    const secondReply = "SECOND-STUB-91c2: answered by the enabled spare engine.";
+    const second = http.createServer((req, res) => {
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const sendJson = (status, obj) => {
+          res.writeHead(status, { "content-type": "application/json" });
+          res.end(JSON.stringify(obj));
+        };
+        const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+        if (req.method === "GET" && pathname === "/api/tags") {
+          return sendJson(200, { models: [{ name: secondModel, model: secondModel }] });
+        }
+        if (req.method === "POST" && pathname === "/api/chat") {
+          let body = null;
+          try {
+            body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          } catch {
+            body = null;
+          }
+          secondChats.push(body);
+          return sendJson(200, { model: secondModel, message: { role: "assistant", content: secondReply }, done: true });
+        }
+        return sendJson(404, { error: "not found" });
+      });
+    });
+    await new Promise((resolve, reject) => {
+      second.once("error", reject);
+      second.listen(0, "127.0.0.1", resolve);
+    });
+    const secondUrl = `http://127.0.0.1:${second.address().port}`;
+
+    const engines = (await get(srv.base, "/api/engines")).json.engines;
+    const primaryIds = engines.filter((e) => e.kind === "ollama").map((e) => e.id);
+    assert.ok(primaryIds.length >= 1, "expected the stub engine registered by earlier tests");
+    let spareId = null;
+    let pipelineId = null;
+    try {
+      for (const id of primaryIds) {
+        const off = await patch(srv.base, `/api/engines/${id}`, { enabled: false });
+        assert.equal(off.status, 200, off.text.slice(0, 200));
+        assert.equal(off.json.engine.enabled, false);
+      }
+      const added = await post(srv.base, "/api/engines", { kind: "ollama", name: "Spare Ollama", url: secondUrl });
+      assert.equal(added.status, 201, added.text.slice(0, 240));
+      spareId = added.json.engine.id;
+      assert.equal(added.json.status.online, true, `spare stub should be online: ${added.text.slice(0, 240)}`);
+      assert.ok(added.json.status.models.some((m) => m.id === secondModel));
+
+      const created = await post(srv.base, "/api/pipelines", {
+        name: "Live disabled-engine selection",
+        inputs: [{ key: "question", label: "Question", type: "text", required: true }],
+        steps: [
+          { id: "answer", type: "llm", engine: "ollama", prompt: "{{inputs.question}}" },
+          { id: "result", type: "output", value: "{{prev.text}}" },
+        ],
+      });
+      assert.equal(created.status, 201, created.text.slice(0, 240));
+      pipelineId = created.json.pipeline.id;
+
+      chatRequests.length = 0;
+      secondChats.length = 0;
+      const started = await post(srv.base, "/api/runs", { pipelineId, inputs: { question: "Which engine answers?" } });
+      assert.equal(started.status, 202, started.text.slice(0, 240));
+      const run = await pollRun(srv.base, started.json.run.id, { timeout: 10000 });
+      assert.equal(run.status, "succeeded", `run should use the one enabled engine: ${run.error}`);
+      assert.equal(run.output.kind, "text");
+      assert.equal(run.output.text, secondReply, "the enabled spare engine must answer, never a disabled one");
+      assert.equal(run.steps[0].engine, "ollama");
+      assert.equal(run.steps[0].model, secondModel);
+      assert.equal(secondChats.length, 1, "the spare engine should receive exactly one chat request");
+      assert.equal(chatRequests.length, 0, "disabled engines must receive no requests");
+
+      // With every engine of the capability disabled, the step fails cleanly and nothing is contacted.
+      const off = await patch(srv.base, `/api/engines/${spareId}`, { enabled: false });
+      assert.equal(off.status, 200, off.text.slice(0, 200));
+      secondChats.length = 0;
+      chatRequests.length = 0;
+      const blocked = await post(srv.base, "/api/runs", { pipelineId, inputs: { question: "Anyone home?" } });
+      assert.equal(blocked.status, 202, blocked.text.slice(0, 240));
+      const failed = await pollRun(srv.base, blocked.json.run.id, { timeout: 10000 });
+      assert.equal(failed.status, "failed");
+      assert.equal(failed.steps[0].status, "failed");
+      assert.equal(failed.steps[1].status, "skipped");
+      assert.match(failed.error, /No enabled llm engine configured/i);
+      assert.ok(!/\n\s+at\s/.test(failed.error), "the failure must not leak a stack trace");
+      assert.equal(secondChats.length + chatRequests.length, 0, "no engine may be contacted while every engine is disabled");
+    } finally {
+      if (pipelineId) await del(srv.base, `/api/pipelines/${pipelineId}`);
+      if (spareId) await del(srv.base, `/api/engines/${spareId}`);
+      // Re-enable the earlier stub engines that are still present; later tests in this suite rely on them.
+      const still = (await get(srv.base, "/api/engines")).json.engines || [];
+      for (const id of primaryIds) {
+        const e = still.find((x) => x.id === id);
+        if (e && !e.enabled) await patch(srv.base, `/api/engines/${id}`, { enabled: true });
+      }
+      if (typeof second.closeAllConnections === "function") second.closeAllConnections();
+      await new Promise((resolve) => second.close(() => resolve()));
+    }
+  });
+
   test("POST /api/runs/:id/cancel while an engine call is in flight returns 200 and settles the run as cancelled", { timeout: 20000 }, async (t) => {
     if (skipWithoutRunner(t, srv)) return;
     const engines = (await get(srv.base, "/api/engines")).json.engines;
