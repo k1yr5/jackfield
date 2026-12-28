@@ -28,9 +28,10 @@ WORKDIR /app
 # Single-file runtime: no dependencies, no package installs, no build step.
 COPY package.json jackfield.js LICENSE README.md ./
 
-# SQLite database and artifacts live here. Create it owned by the unprivileged "node" user so a
-# fresh named volume is writable; /data is the only path the process writes to.
-RUN mkdir -p /data && chown node:node /data
+# SQLite database and artifacts live here. Create it owned by the unprivileged "node" user with
+# mode 0700 so a fresh named volume is writable only by that user; /data is the only path the
+# process writes to.
+RUN mkdir -p /data && chown node:node /data && chmod 700 /data
 VOLUME /data
 
 USER node
@@ -42,17 +43,13 @@ ENV JACKFIELD_DATA=/data \
 EXPOSE 4340
 
 # The container binds 0.0.0.0, so authentication is always enforced.
-# - JACKFIELD_TOKEN set: send it in the X-Jackfield-Token header (never on the command line) and
-#   expect the JSON health payload.
+# - JACKFIELD_TOKEN set: Node sends it in the X-Jackfield-Token header and expects HTTP 200 with
+#   the JSON health payload. The token is read from the environment, never passed on a command
+#   line, so it does not show up in the container's process list.
 # - No JACKFIELD_TOKEN: the CLI creates a token at startup, so an unauthenticated /api/healthz
 #   answers 401. A 401 proves the HTTP server is up and answering; a stopped server fails both
 #   probes.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD if [ -n "$JACKFIELD_TOKEN" ]; then \
-        wget -qO- --header="X-Jackfield-Token: $JACKFIELD_TOKEN" http://127.0.0.1:4340/api/healthz 2>/dev/null | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; \
-      else \
-        wget -qO- http://127.0.0.1:4340/api/healthz 2>/dev/null | grep -q '"ok"[[:space:]]*:[[:space:]]*true' \
-        || wget -S -O /dev/null http://127.0.0.1:4340/api/healthz 2>&1 | grep -q 'HTTP/1\.[01] 401'; \
-      fi
+  CMD ["node", "-e", "const http=require('http');const token=process.env.JACKFIELD_TOKEN||'';const req=http.get({host:'127.0.0.1',port:4340,path:'/api/healthz',headers:token?{'X-Jackfield-Token':token}:{}},res=>{let body='';res.setEncoding('utf8');res.on('data',chunk=>{body+=chunk});res.on('end',()=>{if(!token){process.exit(res.statusCode===401?0:1);return}let data;try{data=JSON.parse(body)}catch{process.exit(1);return}process.exit(data&&data.ok===true&&data.name==='jackfield'?0:1)})});req.setTimeout(2500,()=>{req.destroy();process.exit(1)});req.on('error',()=>process.exit(1))"]
 
 CMD ["node", "jackfield.js", "--host", "0.0.0.0", "--port", "4340", "--no-open", "--data", "/data"]
