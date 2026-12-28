@@ -2279,3 +2279,66 @@ test("URL validation: URLs that fail to parse (bad port, broken host) reject as 
     });
   }
 });
+
+test("speak: legacy-encoded (Latin-1/Windows-1252 and UTF-16) error pages are rejected, not saved as audio", async () => {
+  let contentType = null;
+  let body = Buffer.alloc(0);
+  await withServer(
+    (req, res) => {
+      const headers = contentType === null ? {} : { "Content-Type": contentType };
+      res.writeHead(200, headers);
+      res.end(body);
+    },
+    async (origin) => {
+      const engine = { url: origin };
+      // ISO-8859-1 / Windows-1252 HTML error page: not valid UTF-8, but clearly text.
+      const latin1 = Buffer.from("<!DOCTYPE html><html><body>Erreur : flux audio invalide \x97 r\xe9essayez plus tard.</body></html>", "latin1");
+      // Windows-1252 smart quotes / euro sign inside a plain-text error.
+      const cp1252 = Buffer.from("upstream error \x93mod\xe8le non charg\xe9\x94 \x80", "latin1");
+      // UTF-16 error pages with a byte-order mark.
+      const utf16le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("<html><body>Erreur 502 : moteur indisponible</body></html>", "utf16le")]);
+      const utf16be = Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from("<html><body>502 Bad Gateway</body></html>", "utf16le").swap16()]);
+      const cases = [
+        // Missing, generic and unknown-audio types: text must not become audio/wav.
+        [null, latin1, /text instead of audio/, /Erreur : flux audio invalide/],
+        ["application/octet-stream", cp1252, /application\/octet-stream instead of audio/, /upstream error/],
+        ["audio/x-made-up", latin1, /audio\/x-made-up instead of audio/, /flux audio invalide/],
+        // Declared container audio types: still not audio.
+        ["audio/wav", latin1, /audio\/wav instead of audio/, /r\xe9essayez plus tard/],
+        ["audio/mpeg", cp1252, /audio\/mpeg instead of audio/, /mod\xe8le non charg\xe9/],
+        ["audio/wav", utf16le, /audio\/wav instead of audio/, /Erreur 502 : moteur indisponible/],
+        ["audio/wav", utf16be, /audio\/wav instead of audio/, /502 Bad Gateway/],
+        // UTF-16BE has no MPEG sync pattern, so a generic type reaches the text check too.
+        ["application/octet-stream", utf16be, /application\/octet-stream instead of audio/, /502 Bad Gateway/],
+      ];
+      for (const [type, bytes, labelPattern, previewPattern] of cases) {
+        contentType = type;
+        body = bytes;
+        await assert.rejects(speak({ engine, model: "tts-1", text: "hi" }), (err) => {
+          assert.ok(err instanceof Error);
+          assert.match(err.message, labelPattern, "label for " + type);
+          const preview = err.message.split("instead of audio: ")[1] || "";
+          assert.ok(preview.length > 0 && preview.length <= 200, "bounded preview present");
+          if (previewPattern) assert.match(preview, previewPattern);
+          return true;
+        });
+      }
+
+      // Non-UTF-8 binary that carries no readable ASCII stays audio: short high-byte runs under a
+      // declared type, undefined Windows-1252 control slots, and real containers pass through.
+      const binaryCases = [
+        ["audio/wav", Buffer.from([0xde, 0xad, 0xbe, 0xef]), "audio/wav"],
+        ["audio/x-mpeg", Buffer.from([0xde, 0xad, 0xbe, 0xef]), "audio/mpeg"],
+        ["application/octet-stream", Buffer.from([0x80, 0x81, 0x82, 0x83, 0x8d, 0x8f, 0x90, 0x9d]), "audio/wav"],
+        ["audio/wav", SAMPLE_WAV, "audio/wav"],
+      ];
+      for (const [type, bytes, expected] of binaryCases) {
+        contentType = type;
+        body = bytes;
+        const out = await speak({ engine, model: "tts-1", text: "hi" });
+        assert.equal(out.mime, expected, "mime for " + type + " / " + bytes.toString("hex"));
+        assert.ok(out.audio.equals(bytes));
+      }
+    }
+  );
+});

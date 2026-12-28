@@ -189,17 +189,79 @@ function sniffAudioMime(buf) {
   return "";
 }
 
+function controlFree(text) {
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (cp === 0x09 || cp === 0x0a || cp === 0x0d) continue;
+    if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) return false;
+  }
+  return true;
+}
+
+// Windows-1252 bytes 0x80..0x9F that are printable punctuation (curly quotes, dashes, euro,
+// ellipsis, ...). The five undefined slots (0x81, 0x8D, 0x8F, 0x90, 0x9D) stay binary.
+const CP1252_PUNCTUATION = new Set([
+  0x80, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8e,
+  0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9e,
+]);
+
+// Legacy single-byte text (ISO-8859-1 / Windows-1252): every byte is tab, newline, CR, ASCII
+// printable, CP1252 punctuation or 0xA0..0xFF; the first byte after leading whitespace is an
+// ASCII printable character and at least one ASCII printable character is present. Real error
+// pages start with markup, JSON punctuation or a letter, while a short high-byte run such as
+// an AudioSpecificConfig or raw audio fragment does not qualify and stays binary.
+function isLegacyTextBytes(head) {
+  let ascii = false;
+  let started = false;
+  for (const b of head) {
+    if (b === 0x09 || b === 0x0a || b === 0x0d) continue;
+    if (b >= 0x20 && b <= 0x7e) {
+      ascii = true;
+      started = true;
+      continue;
+    }
+    if (!started) return false;
+    if (b >= 0xa0 || CP1252_PUNCTUATION.has(b)) continue;
+    return false;
+  }
+  return ascii;
+}
+
+// UTF-16 text with a byte-order mark (some Windows proxies send error pages this way). Decoded
+// without throwing on a cut-off final code unit; control code points and bodies without any
+// ASCII printable character are treated as binary.
+function utf16Text(head) {
+  if (head.length < 4) return "";
+  let enc = "";
+  if (head[0] === 0xff && head[1] === 0xfe) enc = "utf-16le";
+  else if (head[0] === 0xfe && head[1] === 0xff) enc = "utf-16be";
+  else return "";
+  const even = head.subarray(0, head.length - (head.length % 2));
+  let text;
+  try {
+    text = new TextDecoder(enc).decode(even);
+  } catch {
+    return "";
+  }
+  if (!controlFree(text)) return "";
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (cp >= 0x20 && cp <= 0x7e) return text;
+  }
+  return "";
+}
+
 // A 200 reply that is entirely printable text (JSON, HTML or XML error page, plain prose, in
 // any language) is never audio, even when the server forgot the Content-Type or sent
 // application/octet-stream. Real containers (RIFF, ID3, OggS, fLaC, EBML, ftyp) and raw PCM
 // all carry non-text bytes in their first 512 bytes, so those are sniffed or accepted before
 // this check applies.
-// Only the first 512 bytes are inspected. They must decode as strict UTF-8 (binary formats
-// contain bytes that never form valid UTF-8) and contain no control characters other than
-// tab/newline/CR, so error pages in non-Latin scripts (Chinese, Japanese, Arabic, ...) count
-// as text too instead of being saved as audio/wav.
-// A fresh decoder per call: stream mode keeps an incomplete trailing sequence buffered for the
-// next decode() call, which must never leak from one reply into another.
+// Only the first 512 bytes are inspected. Strict UTF-8 is tried first (control characters other
+// than tab/newline/CR are rejected, so error pages in Chinese, Japanese, Arabic, ... count as
+// text); when the bytes are not valid UTF-8, legacy single-byte encodings (Latin-1/Windows-1252)
+// and UTF-16 with a BOM are recognised too, so old-style proxy error pages are not saved as
+// audio/wav. A fresh decoder per call: stream mode keeps an incomplete trailing sequence
+// buffered for the next decode() call, which must never leak from one reply into another.
 function isPrintableTextReply(buf) {
   if (!buf || buf.length === 0) return false;
   const head = buf.subarray(0, Math.min(buf.length, 512));
@@ -209,14 +271,25 @@ function isPrintableTextReply(buf) {
     // failing on it; complete invalid sequences still throw.
     text = new TextDecoder("utf-8", { fatal: true }).decode(head, { stream: true });
   } catch {
-    return false;
+    return isLegacyTextBytes(head) || !!utf16Text(head);
   }
-  for (const ch of text) {
-    const cp = ch.codePointAt(0);
-    if (cp === 0x09 || cp === 0x0a || cp === 0x0d) continue;
-    if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) return false;
+  return controlFree(text);
+}
+
+// Readable preview text for an error reply: strict UTF-8 when valid, UTF-16 when a BOM says so,
+// else Latin-1 (every byte maps to a character, so nothing is lost or thrown).
+function decodePreviewText(buf) {
+  try {
+    if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder("utf-16le").decode(buf);
+    if (buf.length >= 4 && buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder("utf-16be").decode(buf);
+  } catch {
+    // fall through to the single-byte view
   }
-  return true;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  } catch {
+    return buf.toString("latin1");
+  }
 }
 
 // Generic/missing content types keep a 4-byte sniff floor: one to three bytes carry no container
@@ -469,7 +542,7 @@ async function speak({ engine, model, text, voice, timeoutMs } = {}) {
     const declared = normalizeMime(res.contentType, "");
     const got = declared ? printableType(res.contentType) : "";
     const readable = /^text\/|json|xml/.test(got) || isPrintableTextReply(audio);
-    const preview = readable ? snippet(audio.subarray(0, 2048).toString("utf8"), 120) : "";
+    const preview = readable ? snippet(decodePreviewText(audio.subarray(0, 2048)), 120) : "";
     throw new Error(`speak: the engine replied with ${got || "text"} instead of audio${preview ? ": " + preview : ""}`);
   }
   return { audio, mime, model: modelName };
