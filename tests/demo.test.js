@@ -71,6 +71,19 @@ test("listModels hands out copies that cannot corrupt the shared table", async (
   assert.deepEqual(await demo.listModels("llm"), [{ id: "demo-text-1", name: "Demo Text" }]);
 });
 
+test("listModels treats inherited object names as unknown capabilities and normalises case and spacing", async () => {
+  const all = await demo.listModels();
+  for (const name of ["constructor", "__proto__", "toString", "hasOwnProperty", "valueOf", "prototype", "toLocaleString", "isPrototypeOf"]) {
+    assert.deepEqual(await demo.listModels(name), [], `${name} is not a capability`);
+  }
+  assert.deepEqual(await demo.listModels("LLM"), [{ id: "demo-text-1", name: "Demo Text" }]);
+  assert.deepEqual(await demo.listModels("  tts  "), [{ id: "demo-speech-1", name: "Demo Voice" }]);
+  assert.deepEqual(await demo.listModels("Demo"), all);
+  assert.deepEqual(await demo.listModels(" ALL "), all);
+  assert.deepEqual(await demo.listModels("Image"), [{ id: "demo-canvas-1", name: "Demo Canvas" }]);
+  assert.equal((await demo.listModels("toString")).length, 0);
+});
+
 // ---------------------------------------------------------------------------
 // chat: action items
 // ---------------------------------------------------------------------------

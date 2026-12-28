@@ -1747,19 +1747,16 @@ function buildPoster(promptText, seed, W, H) {
 
 function createDemo() {
   async function listModels(capability) {
-    if (
-      capability === undefined ||
-      capability === null ||
-      capability === "" ||
-      capability === "demo" ||
-      capability === "all"
-    ) {
+    const key = capability === undefined || capability === null ? "" : String(capability).trim().toLowerCase();
+    if (key === "" || key === "demo" || key === "all") {
       const all = [];
       for (const cap of CAPABILITIES) for (const m of DEMO_MODELS[cap]) all.push({ id: m.id, name: m.name });
       return all;
     }
-    const list = DEMO_MODELS[String(capability).toLowerCase()] || [];
-    return list.map((m) => ({ id: m.id, name: m.name }));
+    // Own properties only: names such as "constructor" or "__proto__" are unknown capabilities, not
+    // inherited object members.
+    const list = Object.prototype.hasOwnProperty.call(DEMO_MODELS, key) ? DEMO_MODELS[key] : null;
+    return list ? list.map((m) => ({ id: m.id, name: m.name })) : [];
   }
 
   async function chat(input) {

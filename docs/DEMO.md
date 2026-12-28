@@ -56,8 +56,10 @@ method names as the real adapters.
 
 ### `listModels(capability)`
 
-Returns `[{ id, name }]` for `llm`, `stt`, `tts` or `image`. With no argument (or `demo`) it
-returns all four models. Unknown capabilities return an empty list.
+Returns `[{ id, name }]` for `llm`, `stt`, `tts` or `image` (case and surrounding spaces are
+ignored). With no argument (or `demo` / `all`) it returns all four models. Unknown capabilities,
+including object member names such as `constructor` or `__proto__`, return an empty list rather
+than throwing.
 
 ### `chat({ model, system, prompt, temperature, maxTokens }) → { text, model }`
 
