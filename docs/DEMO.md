@@ -89,7 +89,11 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    line, its value is used as the gist. When the prompt is only an instruction, the reply
    refers to its topic keywords instead. A request can also arrive as the closing line after the
    message ("The lamp arrived broken.\nDraft a reply to the customer."): the last line is treated
-   as the instruction and the content above it is what gets quoted. A bare instruction verb is not enough: "Write a
+   as the instruction and the content above it is what gets quoted. A greeting or sign-off that
+   stands on its own line ("Hi Sam,", "Hello,", "Dear Priya,", "Good morning,", "Thanks,") is
+   skipped, as is a greeting-only first sentence ("Hello Sam. Our team loved…" quotes "Our team
+   loved…"), so the quoted gist is the first real sentence; a greeting inside a full sentence
+   ("Hi, I ordered the lamp…") stays part of the quote. A bare instruction verb is not enough: "Write a
    haiku", "Give me ideas", "Make a packing list" or "Help me understand …" fall through to
    the question or generic branch below.
 3. **Summary** — if the system prompt mentions summarize/summary/bullets, or the prompt asks

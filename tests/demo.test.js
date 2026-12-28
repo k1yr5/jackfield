@@ -951,6 +951,48 @@ test("chat recognises natural prompt requests for a summary", async () => {
   }
 });
 
+test("chat reply drafts skip a greeting or sign-off line and quote the first real sentence", async () => {
+  const system = "You write calm replies.";
+  const cases = [
+    ["Hi Sam,\nI wanted to ask about the invoice from March. It still shows as unpaid.\nThanks,\nDana", '"I wanted to ask about the invoice from March."'],
+    ["Hello,\nOur team loved the demo on Tuesday. Could you send the pricing sheet?", '"Our team loved the demo on Tuesday."'],
+    ["Dear Priya,\nThe heater is still not working after the repair on Monday. When can someone come back?", '"The heater is still not working after the repair on Monday."'],
+    ["Reply to Sam:\nGood morning,\nThe report is ready for review.", '"The report is ready for review."'],
+    ["Hello Sam. Our team loved the demo on Tuesday. Could you send pricing?", '"Our team loved the demo on Tuesday."'],
+  ];
+  for (const [prompt, quote] of cases) {
+    const res = await demo.chat({ system, prompt });
+    assert.match(res.text, /^Draft reply\n/, prompt);
+    assert.ok(res.text.includes(quote), `expected ${quote} for: ${prompt}`);
+    for (const bad of ['"Hi Sam', '"Hello', '"Dear', '"Good morning', '"Thanks', '".', ',"']) {
+      assert.ok(!res.text.includes(bad), `no ${bad} artifact for: ${prompt}`);
+    }
+    assert.equal(res.text.match(/built-in demo engine/gi).length, 1, prompt);
+    const body = res.text.split("\n\n")[1];
+    const sentences = body.split(/(?<=[.!?])\s+/).filter(Boolean);
+    assert.ok(sentences.length >= 2 && sentences.length <= 3, `2-3 sentences for: ${prompt}`);
+    assert.equal((await demo.chat({ system, prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+
+  // A greeting that is part of a full sentence stays in the quote (it carries the opening context).
+  const inline = await demo.chat({ system, prompt: "Hi, I ordered a lamp and it arrived broken. What now?" });
+  assert.ok(inline.text.includes('"Hi, I ordered a lamp and it arrived broken."'));
+
+  // A message that is only a sign-off still gets a calm, non-empty draft without stray punctuation.
+  const onlySignOff = await demo.chat({ system, prompt: "Thanks!" });
+  assert.match(onlySignOff.text, /^Draft reply\n/);
+  assert.ok(onlySignOff.text.includes("I will look into the details and get back to you shortly."));
+  assert.ok(!onlySignOff.text.includes('"Thanks!"'));
+  assert.ok(!/,\."/.test(onlySignOff.text));
+
+  // The trailing request line can follow a greeting; the salutation before it is still skipped.
+  const trailing = await demo.chat({
+    prompt: "Dear Sam,\nThe invoice from March is still unpaid and the portal will not let me pay it. Could you take a look?\nDraft a polite reply.",
+  });
+  assert.match(trailing.text, /^Draft reply\n/);
+  assert.ok(trailing.text.includes('"The invoice from March is still unpaid and the portal will not let me pay it."'));
+});
+
 test("chat closes the quoted reply gist when the source lacks end punctuation", async () => {
   const res = await demo.chat({ prompt: "Reply to Sam: Thanks for the update" });
   assert.match(res.text, /^Draft reply\n/);

@@ -1186,7 +1186,7 @@ const TRAILING_SUMMARY_REQUEST = new RegExp(
 const ACTION_CUE =
   /\b(will|need(?:s)? to|should|must|have to|has to|had to|by (?:mon|tues|wednes|thurs|fri|satur|sun)day|by (?:tomorrow|tonight|next week|the end of (?:the )?(?:day|week|month))|end of (?:the )?(?:day|week|month)|tomorrow|next week|owner|follow[- ]?up)\b/i;
 const INSTRUCTION_WORDS = new Set(
-  "draft write compose craft create make prepare reply respond response email message note notes short brief calm polite friendly quick simple please help back give someone them him her thank thanks thanking".split(
+  "draft write compose craft create make prepare reply respond response email message note notes short brief calm polite friendly quick simple please help back give someone them him her thank thanks thanking regards dear greetings sincerely cheers warm".split(
     " "
   )
 );
@@ -1324,11 +1324,40 @@ function stripMailHeaders(text) {
   return "";
 }
 
+// A greeting that stands alone ("Hi Sam,", "Hello,", "Dear Priya,", "Good morning team,") is
+// address, not the gist of the message. The same greeting at the start of a full sentence
+// ("Hi, I ordered the lamp last week...") is part of the sentence and stays.
+const SALUTATION_SENTENCE =
+  /^(?:hi|hiya|hello|hey|greetings|dear|good\s+(?:morning|afternoon|evening)|to\s+whom\s+it\s+may\s+concern)(?:\s+(?:there|all|everyone|team|both|again))?(?:\s*,?\s+[A-Z][\w'’-]*)?\s*[,!.:]?$/i;
+// A sign-off line ("Thanks,", "Best regards,", "Cheers, Dana") ends the message; nothing after it
+// is the gist either.
+const SIGN_OFF_ONLY =
+  /^(?:thanks?(?:\s+(?:so|very)\s+much|\s+again)?|thank\s+you(?:\s+(?:so|very)\s+much|\s+again)?|many\s+thanks|cheers|best|best\s+regards|regards|kind\s+regards|warm\s+regards|warmly|sincerely|yours\s+(?:truly|sincerely)|take\s+care|all\s+the\s+best)(?:\s*,?\s*[A-Z][\w'’-]*)?\s*[,!.]?$/i;
+
+function dropLeadingSalutationLine(body) {
+  const lines = cleanText(body).replace(/\r/g, "").split("\n");
+  let i = 0;
+  while (i < lines.length && !lines[i].trim()) i++;
+  if (i >= lines.length) return body;
+  if (!lines.slice(i + 1).some((l) => l.trim())) return body;
+  if (!SALUTATION_SENTENCE.test(lines[i].trim())) return body;
+  return lines.slice(i + 1).join("\n");
+}
+
 function replyDraft(prompt) {
-  const body = stripMailHeaders(stripLeadInstruction(prompt, REPLY_INSTRUCTION));
+  const body = dropLeadingSalutationLine(stripMailHeaders(stripLeadInstruction(prompt, REPLY_INSTRUCTION)));
   const sentences = splitSentences(stripInlineMarkdown(body));
-  let gist = (sentences[0] || "").replace(/^[\s"'“”]+|[\s"'“”]+$/g, "").trim();
+  let gist = "";
+  for (const sentence of sentences) {
+    const candidate = sentence.replace(/^[\s"'“”]+|[\s"'“”]+$/g, "").trim();
+    if (!candidate) continue;
+    if (SALUTATION_SENTENCE.test(candidate)) continue;
+    if (SIGN_OFF_ONLY.test(candidate)) break;
+    gist = candidate;
+    break;
+  }
   if (REPLY_INSTRUCTION.test(gist) && sentences.length <= 1) gist = "";
+  gist = gist.replace(/[\s,;:]+$/, "");
   if (gist.length > 170) gist = trimToWord(gist, 170);
   if (gist && !/[.!?…]["'”’)]*$/.test(gist)) gist += ".";
   const topic = keywords(prompt, 12)
