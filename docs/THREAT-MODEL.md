@@ -8,8 +8,9 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `a4b6d4d`, fourteenth review pass; deltas re-checked at
-`25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1` in the eleventh): every file in
+Review status at the time of writing (commit `df29ee4`, fifteenth review pass; deltas re-checked at
+`a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
 `comfyui.js`, `a1111.js`), `runner.js`, `template.js`, `demo.js`, the UI
@@ -193,6 +194,41 @@ Re-checked at `a4b6d4d` (fourteenth pass; commits `25afea8`..`a4b6d4d`): **no op
   type allow-list + `sandbox` CSP + `nosniff` + `same-origin` CORP, upload streaming cap all
   unchanged (`a4b6d4d` adds tests `09817ce` covering malformed ids, upload media types, hardening
   limits and remote-bind token). `node scripts/build.mjs --check`: OK (17 modules).
+
+Re-checked at `df29ee4` (fifteenth pass; commits `a4b6d4d`..`df29ee4`): **no open finding.**
+`SR-016` remains the only informational note (`src/engines/openai.js:114-123`, `collectParts` has
+no depth argument; a depth cap or iterative flatten is still the suggested cleanup). The deltas
+add no new exposure:
+- `src/demo.js` (`7b5fec3`): new `questionShape()` picks a comparison, factual or advice reply
+  shape using three regexes over the collapsed first line. Every alternative is a literal or a
+  single word class (`\w*`, `\s+`); the only repeated group is `^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\s+)*`
+  over distinct literal leads followed by whitespace, anchored at `^`. Timed against
+  100,000-150,000-character adversarial inputs (repeated `so `, `okay `, `ok `, `and `, `vs`,
+  `differen`, `how `, `what `) each regex finishes in 1-2 ms. Output is still a plain string
+  rendered as text; the transcript wording changes (`k2`, `kLast` fallbacks) only pick fixed
+  phrases.
+- `.github/workflows/ci.yml` (`094bb41`): `workflow_dispatch` added alongside `push` /
+  `pull_request`; the workflow keeps `permissions: contents: read`, uses no repository secrets,
+  and its checkout/setup-node actions are SHA-pinned. The new smoke assertion only compares
+  `node jackfield.js --version` with `package.json`; a manual run is a maintainer trust
+  decision like `SR-015` and grants no extra capability beyond what a branch push already runs.
+- `src/ui/index.html` (`ffa47f5`): the editor heading becomes `p.eyebrow` + `h1.sr-only`;
+  static markup only, no id, script or attribute change beyond `aria-hidden`. `src/ui/app.css`
+  (`df29ee4`): wrapping/overflow rules for run timeline output; no `url()`, no selectors from
+  data. `src/ui/bundle.js` / `jackfield.js` rebuilt in sync.
+- `5e2320a`, `d6c2c8c`: tests only; `c3fe263`: PNG screenshots; `64153d0`: the fourteenth-pass
+  notes in this file.
+- Re-verified at `df29ee4`: `src/server.js` token gate (`:911-942`) runs before routing,
+  `constantTimeEquals` (`:129`), HMAC-derived cookie (`:890`), `?token=` only on GET/HEAD with a
+  same-path `Location`, Host guard in token-less mode (`:879-886`, `:923-926`), artifact
+  allow-list + `ARTIFACT_CSP` sandbox + `nosniff` + `same-origin` CORP (`:40-62`, `:825-842`),
+  upload `Content-Length` pre-check and streaming cap (`:809-824`), SSE cap
+  (`MAX_SSE_CLIENTS = 24`, `:481`), `maxConnections = 256` (`:968`); `src/engines/http.js`
+  unchanged since `77c4c18` (`redirect: "error"` at `:52`, `readCapped` streaming caps at
+  `:76-125`, `:147-169`); discovery in `src/engines/registry.js:230-237` still probes only the
+  fixed `127.0.0.1` list; `src/ui/app.js` unchanged since `6e57a0b`; `src/artifacts.js` id
+  pattern `^art_[a-z0-9]{6,32}$` (`:47`) and the 20 MB upload cap (`:40-41`) unchanged.
+  `node scripts/build.mjs --check` at `df29ee4`: OK (17 modules).
 
 ## 1. What jackfield is (and is not)
 
@@ -527,6 +563,11 @@ dependencies to pull in at build time:
 - The published npm tarball contains only `jackfield.js`, `CHANGELOG.md`, the README/licence and
   a few documentation images (`package.json` `files`); it carries no install scripts, no
   dependencies and no data directory.
+- The CI workflow (`.github/workflows/ci.yml`) can also be started by hand (`workflow_dispatch`,
+  `094bb41`). It holds only `contents: read`, receives no repository secrets, pins its checkout
+  and setup-node actions to full commit SHAs and runs the same build, tests, packaging assertions
+  and standalone smoke check as a push; a manual run on another branch therefore grants nothing
+  that pushing that branch does not already run, unlike the publish workflow above.
 
 ## 5. Threats and mitigations at a glance
 
