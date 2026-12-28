@@ -217,9 +217,9 @@
                   <h3 id="editor-steps-heading">Steps</h3>
                   <p class="hint">Steps run from top to bottom. Each one can use the inputs and the result of the step before it as <code>{{prev}}</code>.</p>
                 </div>
-                <button type="button" id="btn-add-step" class="btn btn-primary" aria-controls="pipeline-steps">Add step</button>
+                <button type="button" id="btn-add-step" class="btn btn-primary" aria-controls="step-palette pipeline-steps">Add step</button>
               </header>
-              <div id="step-palette" class="step-palette" role="group" aria-label="Add a step by type" aria-controls="pipeline-steps">
+              <div id="step-palette" class="step-palette" role="group" aria-label="Add a step by type">
                 <button type="button" class="palette-btn" data-step-type="llm" aria-controls="pipeline-steps" aria-label="Add LLM step" title="LLM — ask a language model">
                   <span class="jack jack-llm" aria-hidden="true"></span>LLM
                 </button>
@@ -433,7 +433,7 @@
                   <tr><td><code>GET</code> <code>PATCH</code> <code>DELETE</code></td><td><code>/api/engines/:id</code></td><td>Read an engine (checking it again), change it, or remove it. <code>POST /api/engines/:id/refresh</code> checks it again without changing anything.</td></tr>
                   <tr><td><code>POST</code></td><td><code>/api/engines/discover</code></td><td>Probe this machine for engines on their usual ports. Pass <code>{"add": true}</code> to register what it finds.</td></tr>
                   <tr><td><code>POST</code></td><td><code>/api/uploads?name=…</code></td><td>Upload audio or an image (20 MB at most) and get an artifact id to pass as an audio or image input.</td></tr>
-                  <tr><td><code>GET</code></td><td><code>/api/artifacts/:id</code></td><td>Play or download a generated file. Add <code>?download=1</code> to save it.</td></tr>
+                  <tr><td><code>GET</code></td><td><code>/api/artifacts/:id</code></td><td>Play or download a finished file. Add <code>?download=1</code> to save it.</td></tr>
                 </tbody>
               </table>
             </div>

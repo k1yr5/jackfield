@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="jackfield">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="jackfield" stroke-linecap="round" stroke-linejoin="round">
   <title>jackfield</title>
   <!-- patch cable: ink S-curve with a short cream glint along its middle -->
   <path d="M15 50 C15 34 49 30 49 14" fill="none" stroke="#1C1B18" stroke-width="5.4" stroke-linecap="round"/>
