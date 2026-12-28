@@ -1,0 +1,8 @@
+# The image needs exactly four files from the build context: package.json, jackfield.js, LICENSE
+# and README.md. Ignore everything else so local data directories, .env files, tests, docs,
+# tooling and VCS metadata never reach the builder or the image.
+*
+!package.json
+!jackfield.js
+!LICENSE
+!README.md

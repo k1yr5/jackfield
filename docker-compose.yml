@@ -1,0 +1,49 @@
+# jackfield — local container setup.
+#
+#   1. (Recommended) Put a shared secret in a .env file next to this file and lock it down:
+#        JACKFIELD_TOKEN=<long random string, e.g. from `openssl rand -hex 24`>
+#      .env is gitignored (see .gitignore); never commit a real token. `docker compose` reads
+#      that file for ${...} interpolation below. You can also export JACKFIELD_TOKEN in your
+#      shell instead. If it is unset or empty, jackfield creates a token at startup and prints
+#      the login URL once in `docker compose logs jackfield`.
+#   2. docker compose up -d --build
+#   3. Open http://127.0.0.1:4340/?token=<your token>. A valid ?token= is exchanged for an
+#      HttpOnly `jf_token` cookie and the URL is redirected without the token.
+#
+# Published on 127.0.0.1 only, so the port is not exposed to the network by default; use an SSH
+# tunnel or a TLS reverse proxy for remote access. The container runs as the unprivileged node
+# user with all capabilities dropped and no privilege escalation, and keeps its SQLite database
+# and artifacts in the jackfield-data named volume.
+
+services:
+  jackfield:
+    build: .
+    image: jackfield:local
+    ports:
+      - "127.0.0.1:4340:4340"
+    environment:
+      # Read from the host environment or the gitignored .env file next to this file. Empty means
+      # "no token configured": the container creates one at startup and logs the login URL once.
+      JACKFIELD_TOKEN: "${JACKFIELD_TOKEN:-}"
+    volumes:
+      - jackfield-data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 10s
+
+    # Optional: reach engines running on the host (Ollama, llama.cpp, ComfyUI, A1111, ...).
+    # Inside the container, localhost is the container itself; the host is reachable under the
+    # host.docker.internal name. Uncomment extra_hosts, then register each engine in jackfield
+    # with a URL such as http://host.docker.internal:11434 (Ollama) or
+    # http://host.docker.internal:8188 (ComfyUI). host-gateway makes that name resolve on Linux.
+    # Engines must listen on an interface Docker can reach (for example 0.0.0.0), not only on
+    # the host's 127.0.0.1 loopback address.
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"
+
+volumes:
+  jackfield-data:

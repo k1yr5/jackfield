@@ -1,0 +1,126 @@
+#!/bin/sh
+# jackfield installer — download the single-file bundle and put it on this machine.
+#
+# Usage:
+#   sh scripts/install.sh
+#     Installs /usr/local/bin/jackfield (mode 0755) when /usr/local/bin is writable, for example
+#     as root; otherwise installs ./jackfield.js in the current directory.
+#
+#   DEST=/usr/local/bin/jackfield sh scripts/install.sh
+#     Installs to that path (parent directories are created). If DEST is an existing directory
+#     or ends with "/", the file is placed inside it as jackfield.js.
+#
+#   VERSION=v0.1.0 sh scripts/install.sh
+#     Downloads jackfield.js from that tag or branch (default: main). VERSION may contain only
+#     letters, digits, '.', '_' and '-' (no slashes or '..').
+#
+#   curl -fsSLo install.sh https://raw.githubusercontent.com/k1yr5/jackfield/main/scripts/install.sh
+#   less install.sh && sh install.sh
+#     Save the script, read it, then run it rather than piping curl straight into sh.
+#
+# Requires Node.js 22.5 or newer on PATH and curl or wget. Only jackfield.js is downloaded; there
+# is no npm install and no build step.
+
+set -eu
+
+REPO="k1yr5/jackfield"
+VERSION="${VERSION:-main}"
+
+say() {
+	printf '%s\n' "$*"
+}
+
+fail() {
+	printf 'install.sh: %s\n' "$*" >&2
+	exit 1
+}
+
+# ---------- 0. Validate VERSION (one path segment in the download URL) ----------
+case "$VERSION" in
+	'' | . | .. | *[!A-Za-z0-9._-]*)
+		fail "VERSION must be a tag or branch name made of letters, digits, '.', '_' or '-' (got '$VERSION')."
+		;;
+esac
+
+# ---------- 1. Node.js 22.5 or newer ----------
+command -v node >/dev/null 2>&1 || fail "Node.js 22.5 or newer is required, but 'node' was not found in PATH."
+
+node_version="$(node -v 2>/dev/null || true)"
+node_version="${node_version#v}"
+case "$node_version" in
+	*.*) ;;
+	*) fail "could not read the Node.js version from 'node -v' (got 'v$node_version')." ;;
+esac
+node_major="${node_version%%.*}"
+node_rest="${node_version#*.}"
+node_minor="${node_rest%%.*}"
+case "$node_major" in
+	'' | *[!0-9]*) fail "could not read the Node.js version from 'node -v' (got 'v$node_version')." ;;
+esac
+case "$node_minor" in
+	'' | *[!0-9]*) fail "could not read the Node.js version from 'node -v' (got 'v$node_version')." ;;
+esac
+if [ "$node_major" -lt 22 ] || { [ "$node_major" -eq 22 ] && [ "$node_minor" -lt 5 ]; }; then
+	fail "Node.js 22.5 or newer is required, found v$node_version."
+fi
+
+# ---------- 2. Resolve the destination file ----------
+if [ -z "${DEST:-}" ]; then
+	if [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
+		DEST="/usr/local/bin/jackfield"
+	else
+		DEST="./jackfield.js"
+	fi
+fi
+
+case "$DEST" in
+	*/) target="${DEST}jackfield.js" ;;
+	*)
+		if [ -d "$DEST" ]; then
+			target="$DEST/jackfield.js"
+		else
+			target="$DEST"
+		fi
+		;;
+esac
+[ -n "$target" ] || fail "DEST is empty."
+[ ! -d "$target" ] || fail "destination '$target' is a directory; pass a file path or a directory ending in '/'."
+
+target_dir="$(dirname "$target")"
+mkdir -p "$target_dir" 2>/dev/null || fail "cannot create directory '$target_dir'."
+[ -w "$target_dir" ] || fail "directory '$target_dir' is not writable; pass DEST=<writable path> or run with the needed permissions."
+
+# ---------- 3. Download jackfield.js ----------
+url="https://raw.githubusercontent.com/$REPO/$VERSION/jackfield.js"
+tmp="${target}.tmp.$$"
+cleanup() {
+	rm -f "$tmp"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+say "Downloading $url"
+if command -v curl >/dev/null 2>&1; then
+	curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "$url" -o "$tmp" || fail "download failed: $url"
+elif command -v wget >/dev/null 2>&1; then
+	wget -q "$url" -O "$tmp" || fail "download failed: $url"
+else
+	fail "curl or wget is required to download jackfield.js."
+fi
+
+[ -s "$tmp" ] || fail "the downloaded file is empty."
+head -n 1 "$tmp" | grep -q '^#!.*node' || fail "the downloaded file does not look like jackfield.js (missing node shebang)."
+chmod +x "$tmp" 2>/dev/null || fail "cannot make '$tmp' executable."
+mv -f "$tmp" "$target" || fail "cannot write '$target'."
+
+say "Installed jackfield ($VERSION) to $target"
+say ""
+say "Next steps:"
+say "  $target --demo        try the built-in simulated engines"
+say "  $target              start on http://127.0.0.1:4340 (use --port, --host, --data or --token as needed)"
+say "  $target --help        all options"
+say ""
+say "Data (SQLite database and artifacts) is stored in ./jackfield-data unless you pass --data <dir>."
+say "To run it as a service, see packaging/jackfield.service in the repository."

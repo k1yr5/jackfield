@@ -1,0 +1,340 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build check and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Check single-file build is current
+        run: node scripts/build.mjs --check
+
+      - name: Run tests
+        run: npm test
+
+  smoke:
+    name: Single-file smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Run the copied jackfield.js alone in an empty directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          cp jackfield.js "$work/jackfield.js"
+          cd "$work"
+
+          node jackfield.js --demo --no-open --port 14340 --data ./data >server.log 2>&1 &
+          pid=$!
+          cleanup() {
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          base=http://127.0.0.1:14340
+
+          # Poll /api/healthz until it answers {"ok":true,"name":"jackfield",...}.
+          ready=0
+          for _ in $(seq 1 60); do
+            if curl -fsS "$base/api/healthz" -o health.json 2>/dev/null \
+              && jq -e '.ok == true and .name == "jackfield"' health.json >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "::error::jackfield exited before becoming ready; server log:"
+              cat server.log
+              exit 1
+            fi
+            sleep 0.5
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "::error::jackfield did not become ready; server log:"
+            cat server.log
+            exit 1
+          fi
+          cat health.json
+          echo
+
+          # /api/state reports demo mode.
+          curl -fsS "$base/api/state" -o state.json
+          grep -q '"demo"' state.json
+          jq -e '.meta.mode == "demo"' state.json >/dev/null
+
+          # UI assets come from the single file: /assets/app.js -> 200.
+          code="$(curl -sS -o app.js -w '%{http_code}' "$base/assets/app.js")"
+          if [ "$code" != "200" ]; then
+            echo "::error::GET /assets/app.js returned $code"
+            exit 1
+          fi
+
+          # POST /api/pipelines: a minimal one-step demo image pipeline.
+          cat >pipeline.json <<'JSON'
+          {
+            "name": "CI smoke poster",
+            "description": "Minimal image pipeline for the single-file smoke test",
+            "inputs": [],
+            "steps": [
+              {
+                "id": "poster",
+                "type": "image",
+                "title": "Demo poster",
+                "prompt": "a warm patch-panel workbench with looping signal cables",
+                "negative": "",
+                "width": 256,
+                "height": 256,
+                "steps": 8,
+                "seed": 7
+              }
+            ]
+          }
+          JSON
+          code="$(curl -sS -o pipeline.out -w '%{http_code}' -X POST "$base/api/pipelines" \
+            -H 'Content-Type: application/json' --data-binary @pipeline.json)"
+          if [ "$code" != "201" ]; then
+            echo "::error::POST /api/pipelines returned $code"
+            cat pipeline.out
+            exit 1
+          fi
+          pipeline_id="$(jq -r '.pipeline.id // empty' pipeline.out)"
+          test -n "$pipeline_id"
+
+          # POST /api/runs: start the pipeline with no inputs.
+          jq -n --arg id "$pipeline_id" '{pipelineId: $id, inputs: {}}' >run-request.json
+          code="$(curl -sS -o run.out -w '%{http_code}' -X POST "$base/api/runs" \
+            -H 'Content-Type: application/json' --data-binary @run-request.json)"
+          if [ "$code" != "202" ]; then
+            echo "::error::POST /api/runs returned $code"
+            cat run.out
+            exit 1
+          fi
+          run_id="$(jq -r '.run.id // empty' run.out)"
+          test -n "$run_id"
+
+          # Poll GET /api/runs/:id until it succeeds (30 s timeout).
+          status=unknown
+          deadline=$((SECONDS + 30))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            curl -fsS "$base/api/runs/$run_id" -o run-state.json
+            status="$(jq -r '.run.status // "unknown"' run-state.json)"
+            case "$status" in
+              succeeded) break ;;
+              failed|cancelled)
+                echo "::error::run $run_id ended as $status"
+                cat run-state.json
+                exit 1
+                ;;
+            esac
+            sleep 0.5
+          done
+          if [ "$status" != "succeeded" ]; then
+            echo "::error::run $run_id did not succeed within 30s (last status: $status)"
+            cat run-state.json 2>/dev/null || true
+            exit 1
+          fi
+          echo "run $run_id succeeded"
+
+          # The demo image step produced an artifact: GET /api/artifacts/:id returns image bytes.
+          artifact_id="$(jq -r '.run.output.artifactId // empty' run-state.json)"
+          output_kind="$(jq -r '.run.output.kind // empty' run-state.json)"
+          if [ "$output_kind" != "image" ] || [ -z "$artifact_id" ]; then
+            echo "::error::run output is not an image artifact"
+            cat run-state.json
+            exit 1
+          fi
+          curl -fsS -D artifact.headers -o artifact.bin "$base/api/artifacts/$artifact_id"
+          if ! grep -qi '^content-type: image/' artifact.headers; then
+            echo "::error::artifact content type is not an image:"
+            cat artifact.headers
+            exit 1
+          fi
+          bytes="$(wc -c <artifact.bin | tr -d ' ')"
+          if [ "$bytes" -le 0 ]; then
+            echo "::error::artifact is empty"
+            exit 1
+          fi
+          grep -q '<svg' artifact.bin
+
+          echo "smoke: OK (healthz, demo state, assets, pipeline $pipeline_id, run $run_id, image artifact $artifact_id, $bytes bytes)"
+
+  container:
+    name: Container image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        run: docker build --tag jackfield:ci .
+
+      - name: Run with a one-time token (no JACKFIELD_TOKEN)
+        shell: bash
+        run: |
+          set -euo pipefail
+          name=jackfield-ci-onetime
+          cleanup() { docker rm --force "$name" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+
+          docker run --detach --name "$name" \
+            --health-interval=1s --health-retries=5 --health-start-period=2s \
+            --publish 127.0.0.1:14340:4340 \
+            jackfield:ci
+
+          # Without a token, /api/healthz must answer 401: the server is up and auth is enforced.
+          code=000
+          for _ in $(seq 1 40); do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:14340/api/healthz 2>/dev/null || true)"
+            [ "$code" = "401" ] && break
+            sleep 0.5
+          done
+          if [ "$code" != "401" ]; then
+            echo "::error::expected HTTP 401 without a token, got $code; logs:"
+            docker logs "$name" || true
+            exit 1
+          fi
+
+          # The startup banner logs the login URL, plus a line saying the token is shown once.
+          logs_ok=0
+          for _ in $(seq 1 20); do
+            docker logs "$name" >onetime.log 2>&1
+            if grep -Eq 'http://[^[:space:]]*4340/?\?token=[A-Za-z0-9_-]+' onetime.log \
+              && grep -Eiq 'generated.*once|shown.*once|token.*once|url.*once|one[- ]time token' onetime.log; then
+              logs_ok=1
+              break
+            fi
+            sleep 0.5
+          done
+          cat onetime.log
+          if [ "$logs_ok" -ne 1 ]; then
+            echo "::error::startup banner with a /?token= URL and a shown-once notice was not found"
+            exit 1
+          fi
+
+          # The token in the logged URL authenticates API requests.
+          token="$(grep -Eo 'token=[A-Za-z0-9_-]+' onetime.log | head -n 1 | cut -d= -f2-)"
+          test -n "$token"
+          curl -fsS -H "X-Jackfield-Token: $token" http://127.0.0.1:14340/api/healthz -o onetime-health.json
+          cat onetime-health.json
+          echo
+          jq -e '.ok == true and .name == "jackfield"' onetime-health.json >/dev/null
+
+          # The image HEALTHCHECK counts the 401 as up and reports healthy.
+          status=unknown
+          for _ in $(seq 1 40); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' "$name")"
+            [ "$status" = "healthy" ] && break
+            sleep 1
+          done
+          if [ "$status" != "healthy" ]; then
+            echo "::error::HEALTHCHECK status is '$status' with a one-time token; health log:"
+            docker inspect --format '{{json .State.Health}}' "$name" || true
+            docker logs "$name" || true
+            exit 1
+          fi
+          echo "container: 401 without token, banner URL and shown-once notice present, healthcheck healthy"
+          docker rm --force "$name" >/dev/null
+
+      - name: Run with JACKFIELD_TOKEN
+        shell: bash
+        run: |
+          set -euo pipefail
+          name=jackfield-ci-token
+          token=ci-token-not-a-secret
+          cleanup() { docker rm --force "$name" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+
+          docker run --detach --name "$name" \
+            --health-interval=1s --health-retries=5 --health-start-period=2s \
+            --publish 127.0.0.1:14341:4340 \
+            --env JACKFIELD_TOKEN="$token" \
+            jackfield:ci
+
+          # Without a token, /api/healthz still answers 401.
+          code=000
+          for _ in $(seq 1 40); do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:14341/api/healthz 2>/dev/null || true)"
+            [ "$code" = "401" ] && break
+            sleep 0.5
+          done
+          if [ "$code" != "401" ]; then
+            echo "::error::expected HTTP 401 without a token, got $code; logs:"
+            docker logs "$name" || true
+            exit 1
+          fi
+
+          # With X-Jackfield-Token, /api/healthz answers 200 and the health payload.
+          ok=0
+          for _ in $(seq 1 40); do
+            code="$(curl -sS -o token-health.json -w '%{http_code}' -H "X-Jackfield-Token: $token" http://127.0.0.1:14341/api/healthz 2>/dev/null || true)"
+            if [ "$code" = "200" ] \
+              && jq -e '.ok == true and .name == "jackfield"' token-health.json >/dev/null 2>&1; then
+              ok=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::token-authenticated /api/healthz did not return 200 {ok:true,name:jackfield}; last HTTP $code"
+            cat token-health.json 2>/dev/null || true
+            docker logs "$name" || true
+            exit 1
+          fi
+          cat token-health.json
+          echo
+
+          # The configured token is never echoed in the logs.
+          docker logs "$name" >token.log 2>&1
+          cat token.log
+          if grep -qF "$token" token.log; then
+            echo "::error::JACKFIELD_TOKEN was echoed in the container logs"
+            exit 1
+          fi
+
+          # The image HEALTHCHECK sends the header and reports healthy.
+          status=unknown
+          for _ in $(seq 1 40); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' "$name")"
+            [ "$status" = "healthy" ] && break
+            sleep 1
+          done
+          if [ "$status" != "healthy" ]; then
+            echo "::error::HEALTHCHECK status is '$status' with JACKFIELD_TOKEN; health log:"
+            docker inspect --format '{{json .State.Health}}' "$name" || true
+            docker logs "$name" || true
+            exit 1
+          fi
+          echo "container: 401 without token, 200 with X-Jackfield-Token, healthcheck healthy"

@@ -1,0 +1,78 @@
+# jackfield — systemd unit. Install as /etc/systemd/system/jackfield.service.
+#
+# One-time setup (as root):
+#   useradd --system --user-group --home-dir /var/lib/jackfield --shell /usr/sbin/nologin jackfield
+#   install -d -m 0755 /opt/jackfield
+#   install -m 0755 jackfield.js /opt/jackfield/jackfield.js
+#   install -d -o jackfield -g jackfield -m 0750 /var/lib/jackfield
+#   install -d -m 0755 /etc/systemd/system
+#   install -m 0644 packaging/jackfield.service /etc/systemd/system/jackfield.service
+#   systemctl daemon-reload
+#   systemctl enable --now jackfield
+#   journalctl -u jackfield -n 20    # shows the local URL: http://127.0.0.1:4340
+#
+# The service listens on loopback only (127.0.0.1:4340). Reach it from your workstation with an
+# SSH tunnel (ssh -L 4340:127.0.0.1:4340 you@server) or put a TLS reverse proxy in front of it.
+#
+# Shared secret: put JACKFIELD_TOKEN in /etc/jackfield/jackfield.env. The EnvironmentFile below is
+# optional (the leading "-" lets systemd start without it), so a missing file means loopback-only
+# mode with no token. Create it with:
+#   install -d -m 0755 /etc/jackfield
+#   printf 'JACKFIELD_TOKEN=%s\n' "$(openssl rand -hex 24)" > /etc/jackfield/jackfield.env
+#   chown root:root /etc/jackfield/jackfield.env && chmod 600 /etc/jackfield/jackfield.env
+# The same file may override JACKFIELD_HOST, JACKFIELD_PORT or JACKFIELD_DATA. Keep the token
+# there, never on ExecStart's command line where other local users could read it from `ps`.
+# If JACKFIELD_HOST is set to a non-loopback address with no token, the CLI creates one at startup
+# and prints the full login URL (with ?token=...) once in `journalctl -u jackfield`.
+
+[Unit]
+Description=jackfield — plug your local models together
+Documentation=https://github.com/k1yr5/jackfield
+After=network.target
+
+[Service]
+Type=simple
+User=jackfield
+Group=jackfield
+WorkingDirectory=/opt/jackfield
+
+Environment=NODE_ENV=production
+Environment=JACKFIELD_HOST=127.0.0.1
+Environment=JACKFIELD_PORT=4340
+# JACKFIELD_TOKEN (and optional host/port/data overrides) come from this root-readable file.
+EnvironmentFile=-/etc/jackfield/jackfield.env
+
+ExecStart=/usr/bin/node /opt/jackfield/jackfield.js --data /var/lib/jackfield --no-open
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+KillSignal=SIGTERM
+SyslogIdentifier=jackfield
+
+# Hardening: unprivileged user, read-only system, only the data directory is writable.
+NoNewPrivileges=yes
+AmbientCapabilities=
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/jackfield
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+
+# On purpose not set: MemoryDenyWriteExecute=yes would stop Node's JavaScript engine from running.
+
+[Install]
+WantedBy=multi-user.target
