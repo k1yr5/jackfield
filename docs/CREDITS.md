@@ -62,3 +62,4 @@ Demo-mode image and audio artifacts are produced locally by the built-in demo en
 | `docs/assets/illustrations/toolbox.png` | 1200 x 900 | Signal-orange toolbox with an ink carry handle, a blank front face, one ink latch dot and an ink base strip, beside one closed teal rolled cable coil |
 | `docs/assets/illustrations/flashlight.png` | 1200 x 900 | Signal-orange flashlight with a flared trapezoid head and a cream lens ringed in ink, a flat teal grip band and an ink switch button, beside one closed muted-blue rolled cable coil |
 | \docs/assets/illustrations/telescope.png\ | 1200 x 900 | Mustard two-section draw telescope with a teal band and a cream objective ring, on a mustard pivot and three teal tripod legs, beside one closed muted-blue rolled cable coil |
+| \docs/assets/illustrations/padlock.png\ | 1200 x 900 | Teal padlock with an ink shackle and a blank cream keyhole plate, beside one closed mustard rolled cable coil |
