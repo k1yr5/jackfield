@@ -20,6 +20,7 @@ were created for this project and are distributed under the same license.
 | `docs/assets/illustrations/tray.png` | 1200 x 800 | Overhead view of a shallow cream enamel tray with two loop handles holding four closed rolled cable coils in a 2x2 grid: orange top-left, teal top-right, mustard bottom-left, muted blue bottom-right |
 | `docs/assets/illustrations/notes.png` | 1200 x 900 | Overhead still life: blank open notebook with a manila cover and three ribbon tabs in orange, teal and mustard, one closed muted-blue rolled cable coil and one mustard pencil |
 | `docs/assets/illustrations/kettle.png` | 1200 × 900 | Warm kitchen-corner still life: teal enamel kettle with an arched orange handle and mustard knob, a folded mustard tea towel with three teal stripes, and one closed orange rolled cable coil |
+| `docs/assets/illustrations/plant.png` | 1200 × 900 | Teal ceramic planter on a cream saucer holding a five-leaf rubber plant beside one closed signal-orange rolled cable coil |
 
 Art direction palette: putty `#EFEAE1`, ink `#1C1B18`, signal orange `#E4572E`, teal `#1E7F78`,
 mustard `#D9A21B`, blue `#4C7FB8`.
