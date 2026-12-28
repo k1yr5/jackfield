@@ -8,7 +8,7 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `a0713b2`, fifteenth review pass; deltas re-checked at
+Review status at the time of writing (commit `1c2e852`, fifteenth review pass; deltas re-checked at
 `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
@@ -261,6 +261,14 @@ are committed on top), no new issue:
   string output. `4526556` is a `CREDITS.md` line only, `71ac515` adds a documentation PNG,
   `987e406` edits `CHANGELOG.md` / `CONTRIBUTING.md`, `a28ea08` and `a0713b2` are tests only
   (the latter runs a starter through the standalone bundle in a temp dir).
+- Third wave, one more packaging commit (`1c2e852`, reviewed at `1c2e852`): `.github/workflows/ci.yml`
+  moves its `actions/checkout` / `actions/setup-node` pins to the same full SHAs `publish.yml`
+  already uses (`3d3c42e5…` v7.0.1, `8fccf151…` v7.2.0); both were checked against the GitHub
+  API tags at review time and match the upstream commits. `scripts/install.sh` computes
+  `node_needs_sqlite_flag` from the already-parsed numeric `node_major`/`node_minor` and only
+  prefixes its printed "Next steps" with `--experimental-sqlite` on Node 22.5–22.12; the
+  `packaging/jackfield.service` change is a comment. No new download source, URL, token handling
+  or command construction.
 
 ## 1. What jackfield is (and is not)
 
