@@ -626,7 +626,10 @@
     var route = currentRoute || { name: "desk" };
     if (route.name === "desk") renderDesk();
     else if (route.name === "pipelines") renderPipelines();
-    else if (route.name === "runs") renderRunsList(route.id || null);
+    else if (route.name === "runs") {
+      if (!route.id && selectNewestRun()) return;
+      renderRunsList(route.id || null);
+    }
     else if (route.name === "engines") renderEngines();
     else if (route.name === "api") renderApi();
     else if (route.name === "editor") {
@@ -730,6 +733,8 @@
         openRun(route.id);
         renderRunsList(route.id);
         refreshRuns();
+      } else if (selectNewestRun()) {
+        return;
       } else {
         closeRunDetail();
         renderRunsList(null);
@@ -2657,12 +2662,18 @@
       updateStats();
       renderDeskRecent();
     } else if (route.name === "runs") {
-      renderRunsList(route.id || null);
-      if (route.id === run.id) {
-        detailState.id = run.id;
-        if (els.runDetail) els.runDetail.hidden = false;
-        if (els.runDetailEmpty) els.runDetailEmpty.hidden = true;
-        renderRunDetail(run);
+      if (!route.id) {
+        // Land on the newest run instead of an empty "Nothing selected" pane.
+        if (selectNewestRun()) return;
+        renderRunsList(null);
+      } else {
+        renderRunsList(route.id);
+        if (route.id === run.id) {
+          detailState.id = run.id;
+          if (els.runDetail) els.runDetail.hidden = false;
+          if (els.runDetailEmpty) els.runDetailEmpty.hidden = true;
+          renderRunDetail(run);
+        }
       }
     } else if (route.name === "editor") {
       if (editor.tracked && editor.tracked[run.id]) renderRunStatus();
@@ -2694,7 +2705,12 @@
         });
         state.runs = merged.slice(0, MAX_RUNS_SHOWN);
         var route = currentRoute || { name: "desk" };
-        if (route.name === "runs") renderRunsList(route.id || null);
+        if (route.name === "runs") {
+          if (!route.id) {
+            if (selectNewestRun()) return;
+            renderRunsList(null);
+          } else renderRunsList(route.id);
+        }
         else if (route.name === "desk") {
           renderDeskRecent();
           updateStats();
@@ -2704,6 +2720,19 @@
         /* keep what we already have */
       }
     );
+  }
+
+  // The runs list is kept newest-first, so the first entry is the newest run.
+  function newestRunId() {
+    var r = state.runs && state.runs[0];
+    return r && r.id ? r.id : null;
+  }
+
+  function selectNewestRun() {
+    var id = newestRunId();
+    if (!id) return false;
+    location.replace("#/runs/" + encodeURIComponent(id));
+    return true;
   }
 
   function renderRunsList(activeId) {
