@@ -30,6 +30,9 @@
 // zero divergences. A stale jackfield demo on 18160 (jf-qa-18160-ae9b7fb6) was stopped first.
 // Non-divergence: with a token set, a foreign Host + valid credentials answers 200 (the SPEC Host
 // guard is scoped to token-less loopback mode); without credentials it is 401.
+// Shift 2026-12-28 19:22Z (fresh clone @ 979c71c, build --check OK, npm test 523 / 520 pass / 0 fail /
+// 3 skipped outside this file): stale previous-shift bundle on 18160 stopped, real bundle probed with
+// three scratch scripts (179 checks: 94 main + 45 runs/SSE + 40 token/CLI/restart); zero divergences.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
