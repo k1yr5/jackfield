@@ -1342,3 +1342,125 @@ test("transcribe/speak/listModels: positive sub-millisecond timeouts hit the 50 
     }
   );
 });
+
+test("timeouts: booleans, arrays, objects and blank strings are not treated as millisecond values", async () => {
+  const file = { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" };
+  // Replies arrive after 130 ms: a junk value misread as a tiny timeout would hit the 50 ms floor and fail.
+  await withServer(
+    (req, res) => {
+      delayedReply(res, 130, () => {
+        if (req.url === "/v1/models") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ data: [{ id: "listed-a" }] }));
+        } else if (req.url === "/v1/audio/speech") {
+          res.writeHead(200, { "Content-Type": "audio/wav" });
+          res.end(SAMPLE_WAV);
+        } else {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ text: "made it" }));
+        }
+      });
+    },
+    async (origin) => {
+      const junk = [true, [10], "   "];
+      for (const value of junk) {
+        const engine = { url: origin, config: { timeoutMs: value } };
+        assert.equal((await transcribe({ engine, model: "whisper-1", file })).text, "made it", "transcribe config " + JSON.stringify(value));
+        assert.equal((await speak({ engine, model: "tts-1", text: "hi" })).mime, "audio/wav", "speak config " + JSON.stringify(value));
+        assert.deepEqual(await listModels(engine, "stt"), { models: [{ id: "listed-a" }] }, "listModels config " + JSON.stringify(value));
+        assert.equal((await transcribe({ engine: { url: origin }, model: "whisper-1", file, timeoutMs: value })).text, "made it", "transcribe option " + JSON.stringify(value));
+        assert.equal((await speak({ engine: { url: origin }, model: "tts-1", text: "hi", timeoutMs: value })).mime, "audio/wav", "speak option " + JSON.stringify(value));
+        assert.deepEqual(
+          await listModels({ url: origin }, "tts", { timeoutMs: value }),
+          { models: [{ id: "listed-a" }] },
+          "listModels option " + JSON.stringify(value)
+        );
+      }
+    }
+  );
+
+  // A junk explicit value falls through to a valid configured timeout; a junk configured value
+  // falls through to a valid explicit one; padded numeric strings still count.
+  await withServer(
+    (req, res) => {
+      delayedReply(res, 1500, () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ text: "too late", data: [{ id: "late" }] }));
+      });
+    },
+    async (origin) => {
+      const timedOutAt = (ms) => (err) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, new RegExp("did not answer within " + ms + " ms"));
+        return true;
+      };
+      const started = Date.now();
+      await assert.rejects(transcribe({ engine: { url: origin, config: { timeoutMs: 80 } }, model: "whisper-1", file, timeoutMs: true }), timedOutAt(80));
+      await assert.rejects(speak({ engine: { url: origin, config: { timeoutMs: 80 } }, model: "tts-1", text: "hi", timeoutMs: [5] }), timedOutAt(80));
+      await assert.rejects(listModels({ url: origin, config: { timeoutMs: 80 } }, "stt", { timeoutMs: {} }), timedOutAt(80));
+      await assert.rejects(transcribe({ engine: { url: origin, config: { timeoutMs: [5000] } }, model: "whisper-1", file, timeoutMs: 80 }), timedOutAt(80));
+      await assert.rejects(speak({ engine: { url: origin, config: { timeoutMs: { ms: 5000 } } }, model: "tts-1", text: "hi", timeoutMs: 80 }), timedOutAt(80));
+      await assert.rejects(listModels({ url: origin, config: { timeoutMs: true } }, "tts", { timeoutMs: 80 }), timedOutAt(80));
+      await assert.rejects(speak({ engine: { url: origin }, model: "tts-1", text: "hi", timeoutMs: " 80 " }), timedOutAt(80));
+      assert.ok(Date.now() - started < 1100, "every call rejects at its 80 ms timeout, long before the slow reply");
+    }
+  );
+});
+
+test("redirects from the audio engine are refused and the multipart upload is never re-sent", async () => {
+  let redirectTo = "";
+  let mode = "307";
+  await withServer(
+    (req, res) => {
+      res.writeHead(Number(mode), { Location: redirectTo });
+      res.end();
+    },
+    async (origin) => {
+      await withServer(
+        (req, res) => {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ text: "should never be reached", data: [{ id: "x" }] }));
+        },
+        async (target, targetRequests) => {
+          redirectTo = target + "/v1/audio/transcriptions";
+          const file = { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" };
+          for (const status of ["307", "308", "301", "302"]) {
+            mode = status;
+            await assert.rejects(transcribe({ engine: { url: origin }, model: "whisper-1", file }), (err) => err instanceof Error);
+            await assert.rejects(speak({ engine: { url: origin }, model: "tts-1", text: "hi" }), (err) => err instanceof Error);
+            await assert.rejects(listModels({ url: origin }, "stt"), (err) => err instanceof Error);
+          }
+          assert.equal(targetRequests.length, 0, "no request (and no upload body) follows the redirect");
+        }
+      );
+    }
+  );
+});
+
+test("declared oversized replies are rejected up front with ETOOBIG (transcribe 16 MB, speak 64 MB)", async () => {
+  const oversize = String(70 * 1024 * 1024);
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": req.url === "/v1/audio/speech" ? "audio/wav" : "application/json", "Content-Length": oversize });
+      res.flushHeaders();
+      // Never send the body: the adapter must reject from the declared length alone.
+    },
+    async (origin) => {
+      const file = { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" };
+      const started = Date.now();
+      await assert.rejects(transcribe({ engine: { url: origin }, model: "whisper-1", file, timeoutMs: 5000 }), (err) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.code, "ETOOBIG");
+        assert.match(err.message, /more data than expected/i);
+        return true;
+      });
+      await assert.rejects(speak({ engine: { url: origin }, model: "tts-1", text: "hi", timeoutMs: 5000 }), (err) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.code, "ETOOBIG");
+        assert.match(err.message, /too large/i);
+        return true;
+      });
+      assert.ok(Date.now() - started < 1500, "both reject without waiting for the body or the timeout");
+    }
+  );
+});

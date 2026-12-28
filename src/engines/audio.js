@@ -16,11 +16,13 @@ const LIST_TIMEOUT_MS = 4000;
 // ---------------------------------------------------------------------------
 
 // Per-request timeoutMs wins, then engine.config.timeoutMs, then the adapter default.
+// Only positive finite numbers and non-empty numeric strings count; booleans, arrays,
+// objects and junk text are treated as "unset" (same rule as the ollama/openai adapters).
 function timeoutFor(value, fallback, engine) {
-  const candidates = [value, engine && engine.config && engine.config.timeoutMs];
-  for (const raw of candidates) {
-    if (raw === undefined || raw === null || raw === "") continue;
-    const n = Number(raw);
+  for (const raw of [value, engine && engine.config && engine.config.timeoutMs]) {
+    let n = NaN;
+    if (typeof raw === "number") n = raw;
+    else if (typeof raw === "string" && raw.trim() !== "") n = Number(raw.trim());
     // Floor at 1 ms: a positive sub-millisecond value (0.5) must not round down to 0,
     // because http.js treats 0 as "unset" and would silently wait the 60 s default.
     if (Number.isFinite(n) && n > 0) return Math.max(1, Math.floor(n));
