@@ -60,8 +60,9 @@ were created for this project and are distributed under the same license.
 | `docs/assets/illustrations/sewing-machine.png` | 1200 x 900 | Signal-orange vintage sewing machine in side view with an ink handwheel and mustard hub, a teal thread spool on top and an ink needle bar and presser foot, beside one closed muted-blue rolled cable coil |
 | `docs/assets/illustrations/iron.png` | 1200 x 900 | Wedged mustard clothes iron in side view with a teal loop handle, a cream sole strip, an ink dial button and a short cord socket nub, beside one closed signal-orange rolled cable coil |
 | `docs/assets/illustrations/scissors.png` | 1200 x 900 | Signal-orange and mustard handled scissors lying slightly open with warm-grey blades, an ink pivot screw and a thin keyline on the wider blade, beside one closed teal rolled cable coil |
+| `docs/assets/illustrations/bell.png` | 1200 x 900 | Signal-orange hand bell resting on a flat ink rim band with a thin inner ink keyline, a lighter-orange shoulder stripe and an ink loop handle, beside one closed teal rolled cable coil |
 
-55 assets in total: `hero.png`, `social-preview.png` and 53 illustrations under `docs/assets/illustrations/`.
+56 assets in total: `hero.png`, `social-preview.png` and 54 illustrations under `docs/assets/illustrations/`.
 Sizes above are the pixel dimensions of the PNG files on disk; the newer entries use a lowercase `x` between the numbers.
 
 Art direction palette: putty `#EFEAE1`, ink `#1C1B18`, signal orange `#E4572E`, teal `#1E7F78`,
