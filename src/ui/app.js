@@ -3507,8 +3507,10 @@
     return section;
   }
 
-  function apiTable(headers, rows) {
+  function apiTable(headers, rows, opts) {
+    opts = opts || {};
     var table = mk("table", { class: "api-table" });
+    if (opts.caption) table.appendChild(mk("caption", { class: "hint", text: opts.caption }));
     table.appendChild(mk("thead", null, mk("tr", null, headers.map(function (h) { return mk("th", { text: h, attrs: { scope: "col" } }); }))));
     var tbody = mk("tbody");
     rows.forEach(function (row) {
@@ -3532,7 +3534,13 @@
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);
-    return mk("div", { class: "table-wrap" }, table);
+    var wrap = mk("div", { class: "table-wrap" }, table);
+    if (opts.label) {
+      wrap.setAttribute("role", "region");
+      wrap.setAttribute("aria-label", opts.label);
+      wrap.setAttribute("tabindex", "0");
+    }
+    return wrap;
   }
 
   function exampleForPipeline() {
@@ -3592,7 +3600,7 @@
       [{ items: ["POST"] }, { code: "/api/uploads?name=…" }, "Upload audio or an image (20 MB at most) and get an artifact id to pass as an audio or image input."],
       [{ items: ["GET"] }, { code: "/api/artifacts/:id" }, "Play or download a generated file. Add ?download=1 to save it."]
     ];
-    els.apiContent.appendChild(apiCard("api-endpoints-heading", "Endpoints", "Main routes. Uploads take a raw body with the file's own content type; artifacts are served back as files.", [apiTable(["Method", "Path", "What it does"], endpoints)]));
+    els.apiContent.appendChild(apiCard("api-endpoints-heading", "Endpoints", "Main routes. Uploads take a raw body with the file's own content type; artifacts are served back as files.", [apiTable(["Method", "Path", "What it does"], endpoints, { label: "API endpoints", caption: "Main routes. Uploads take a raw body with the file's own content type; artifacts are served back as files." })]));
 
     var curl = [
       "# Start a run (202 Accepted; the reply carries the run id)",
@@ -3617,7 +3625,7 @@
         : "The run example uses the pipeline " + ex.pipelineId + " from this instance. Replace run_… with the id returned by POST /api/runs.";
     els.apiContent.appendChild(
       apiCard("api-example-heading", "curl examples", "Written for bash or zsh. In PowerShell use curl.exe and put JSON on one line.", [
-        mk("pre", { class: "code-block" }, mk("code", { text: curl })),
+        mk("pre", { class: "code-block", attrs: { role: "region", "aria-label": "Example curl commands", tabindex: "0" } }, mk("code", { text: curl })),
         mk("p", { class: "hint", text: exampleNote })
       ])
     );
@@ -3629,7 +3637,7 @@
       [{ code: "--token <secret>" }, { code: "JACKFIELD_TOKEN" }, "Shared secret enforced on every request."],
       [{ code: "--data <dir>" }, { code: "JACKFIELD_DATA" }, "Data directory for the SQLite file and artifacts."]
     ];
-    els.apiContent.appendChild(apiCard("api-cli-heading", "CLI flags", "Also available: --open, --no-open, --help and --version.", [apiTable(["Flag", "Env", "Meaning"], flags)]));
+    els.apiContent.appendChild(apiCard("api-cli-heading", "CLI flags", "Also available: --open, --no-open, --help and --version.", [apiTable(["Flag", "Env", "Meaning"], flags, { label: "CLI flags", caption: "Command-line flags and the environment variables that can stand in for them." })]));
 
     els.apiContent.appendChild(
       apiCard("api-spec-heading", "Specifications", null, [
