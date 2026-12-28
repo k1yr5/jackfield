@@ -38,6 +38,16 @@ ships `js` of length 0, `/assets/app.js` is an empty 200, so the browser UI has 
 every rendering claim in §4.4 remains unverified until that file lands and is reviewed. Details
 and line references are in the review notes (`security-findings.md`).
 
+Re-checked at `d12d0f5` (after `ab07d6d`, `b0ea31c`, `290ac0f`, `d12d0f5`): the open items above
+are unchanged — `http.js` still buffers with `res.text()` / `res.arrayBuffer()` before applying
+its caps, `src/ui/bundle.js` still ships `js` of length 0 and `src/ui/app.js` is still absent,
+and `SR-009` / the `SR-013` residual are untouched. The newer commits only tightened input
+handling: `audio.js` `normalizeMime` accepts a plain `type/subtype` token pair and falls back on
+control characters or anything else, the Ollama/OpenAI `timeoutFor` helpers ignore non-numeric
+values instead of coercing them, the server applies text defaults for empty optional inputs,
+answers `GET /api/engines/discover` with 405 + `Allow: POST`, and builds `inputPreview` from the
+artifact name alone; `demo.js` added only bounded, anchored reply-routing regexes.
+
 ## 1. What jackfield is (and is not)
 
 jackfield is a single-user, local-first HTTP workbench on Node.js >= 22.5 with zero npm
