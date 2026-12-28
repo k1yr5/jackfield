@@ -113,6 +113,7 @@ const STOP_WORDS = new Set(
     "simple summarize summary bullet bullets extract question questions wondering " +
     "based using use used better best good great thing things stuff really quite much many lot " +
     "lots okay ok hi hello hey over understand understands say says said something anything " +
+    "between difference differences versus vs " +
     "someone anyone everyone sentences sentence words word paragraph paragraphs one two three " +
     "four five six seven eight nine ten first second third example examples work works working"
   ).split(/\s+/)
@@ -319,6 +320,22 @@ function stripListMarker(line) {
   return s.trim();
 }
 
+// Light markdown cleanup for quoted notes: keeps the words, drops emphasis markers and
+// inline-code backticks so "**Send the report**" reads as "Send the report".
+function stripInlineMarkdown(value) {
+  let s = cleanText(value);
+  s = s.replace(/`([^`\n]+)`/g, "$1");
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, "$1");
+  s = s.replace(/__([^_\n]+)__/g, "$1");
+  s = s.replace(/(^|[\s(])\*([^*\s][^*\n]*?)\*(?=[\s).,;:!?…]|$)/g, "$1$2");
+  s = s.replace(/(^|[\s(])_([^_\s][^_\n]*?)_(?=[\s).,;:!?…]|$)/g, "$1$2");
+  return s;
+}
+
+function isMarkdownHeading(line) {
+  return /^#{1,6}\s+\S/.test(line);
+}
+
 function isCueSentence(sentence) {
   const s = sentence.trim();
   if (!s || /\?\s*$/.test(s)) return false;
@@ -330,7 +347,7 @@ function extractActionItems(prompt) {
   const seen = new Set();
   const lines = cleanText(prompt).replace(/\r/g, "").split("\n");
   const push = (raw) => {
-    let candidate = raw
+    let candidate = stripInlineMarkdown(raw)
       .replace(/^[\s"'“”]+|[\s"'“”]+$/g, "")
       .replace(/\s+/g, " ")
       .replace(/[:\s]+$/, "");
@@ -345,6 +362,7 @@ function extractActionItems(prompt) {
     if (items.length >= 6) break;
     const line = rawLine.trim();
     if (!line) continue;
+    if (isMarkdownHeading(line)) continue; // "## Standup" labels the notes, it is not a task
     if (isBulletLine(line)) {
       const body = stripListMarker(line);
       if (!body) continue;
@@ -418,7 +436,7 @@ function stripMailHeaders(text) {
 
 function replyDraft(prompt) {
   const body = stripMailHeaders(stripLeadInstruction(prompt, REPLY_INSTRUCTION));
-  const sentences = splitSentences(body);
+  const sentences = splitSentences(stripInlineMarkdown(body));
   let gist = (sentences[0] || "").replace(/^[\s"'“”]+|[\s"'“”]+$/g, "").trim();
   if (REPLY_INSTRUCTION.test(gist) && sentences.length <= 1) gist = "";
   if (gist.length > 170) gist = trimToWord(gist, 170);
@@ -451,6 +469,32 @@ function replyDraft(prompt) {
   );
 }
 
+// Turn notes into clean summary sentences: markdown headings label the notes rather than
+// becoming bullets, list markers ("- ", "1. ", checkbox, TODO) and emphasis markers are
+// dropped before sentences are split, so "1. Kitchen over budget" is one sentence, not "1.".
+function summarySentences(body) {
+  const lines = cleanText(body).replace(/\r/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const isLabel = (line) => isMarkdownHeading(line) || looksLikeHeading(stripListMarker(line), true);
+  const hasContent = lines.some((l) => !isLabel(l));
+  const out = [];
+  for (const line of lines) {
+    if (isLabel(line)) {
+      // Markdown headings and label lines ("Meeting notes", "Attendees: Ana, Bo") describe
+      // the notes; they only become a bullet when the input has nothing else to condense.
+      if (hasContent) continue;
+      const label = stripInlineMarkdown(stripListMarker(line).replace(/^#{1,6}\s+/, "")).trim();
+      if (/[A-Za-z0-9]/.test(label) && !out.includes(label)) out.push(label);
+      continue;
+    }
+    const cleaned = stripInlineMarkdown(stripListMarker(line));
+    for (const piece of splitSentences(cleaned)) {
+      const text = piece.replace(/^[-*•–—+]\s+/, "").trim();
+      if (/[A-Za-z0-9]/.test(text)) out.push(text);
+    }
+  }
+  return out;
+}
+
 function summaryReply(prompt) {
   const raw = cleanText(prompt).replace(/\r/g, "").trim();
   const compact = raw.split("\n").map((l) => l.trim()).filter(Boolean).join("\n");
@@ -469,9 +513,7 @@ function summaryReply(prompt) {
   const bareInstruction =
     stripped === compact && !/\n/.test(compact) && PROMPT_SUMMARY_REQUEST.test(compact) && (nounRequest || docOnly || questionForm);
   const body = bareInstruction ? "" : stripped;
-  const sentences = splitSentences(body)
-    .map((s) => s.replace(/^[-*•–—+]\s+/, "").trim())
-    .filter(Boolean);
+  const sentences = summarySentences(body);
   const kws = keywords(body, 4);
   const wordCount = countWords(body);
   const candidates = [];

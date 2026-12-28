@@ -1091,3 +1091,74 @@ test("chat treats a bare action-items heading followed by notes as an extraction
   assert.match(none.text, /^Action items\n/);
   assert.ok(none.text.includes("No clear action items were found in the notes."));
 });
+
+// ---------------------------------------------------------------------------
+// chat: markdown notes, numbered lists and comparison questions
+// ---------------------------------------------------------------------------
+
+test("chat reads markdown notes cleanly in the summary branch", async () => {
+  const numbered = await demo.chat({
+    system: "You summarize meeting notes.",
+    prompt: "Meeting notes\n1. Kitchen over budget\n2. Tiles late\n3. Inspection Monday",
+  });
+  assert.match(numbered.text, /^Summary\n/);
+  assert.deepEqual(
+    numbered.text.split("\n").filter((l) => l.startsWith("- ")),
+    ["- Kitchen over budget", "- Tiles late", "- Inspection Monday"]
+  );
+
+  const heading = await demo.chat({
+    system: "You summarize meeting notes.",
+    prompt: "## Meeting\n- **The kitchen** is over budget.\n- Tiles arrived *late*.\n- `Inspection` is on Monday.",
+  });
+  assert.match(heading.text, /^Summary\n/);
+  assert.deepEqual(
+    heading.text.split("\n").filter((l) => l.startsWith("- ")),
+    ["- The kitchen is over budget.", "- Tiles arrived late.", "- Inspection is on Monday."]
+  );
+  assert.ok(!heading.text.includes("##"));
+  assert.ok(!heading.text.includes("**"));
+  assert.equal(heading.text.split("built-in demo engine").length - 1, 1);
+  assert.equal((await demo.chat({ system: "You summarize meeting notes.", prompt: "## Meeting\n- **The kitchen** is over budget.\n- Tiles arrived *late*.\n- `Inspection` is on Monday." })).text, heading.text);
+
+  // A heading-only note still yields three bullets.
+  const only = await demo.chat({ system: "Summarize in bullets.", prompt: "## Agenda" });
+  assert.equal(only.text.split("\n").filter((l) => l.startsWith("- ")).length, 3);
+  assert.ok(only.text.includes("- Agenda"));
+});
+
+test("chat strips markdown emphasis from extracted action items and quoted reply gists", async () => {
+  const items = await demo.chat({
+    prompt: "Extract action items:\n## Standup\n- **Send the invoice** by Friday\n- [ ] Book the venue\n* Review *budget* with finance\n**Ana** will send the deck by Friday",
+  });
+  assert.match(items.text, /^Action items\n/);
+  assert.ok(items.text.includes("1. Send the invoice by Friday"));
+  assert.ok(items.text.includes("2. Book the venue"));
+  assert.ok(items.text.includes("3. Review budget with finance"));
+  assert.ok(items.text.includes("4. Ana will send the deck by Friday"));
+  assert.ok(!items.text.includes("**"));
+  assert.ok(!items.text.includes("##"));
+  assert.ok(!/^\d+\. \* /m.test(items.text));
+
+  const reply = await demo.chat({ prompt: "Reply to Sam: **Thanks for the update.** Can we move the review?" });
+  assert.match(reply.text, /^Draft reply\n/);
+  assert.ok(reply.text.includes('"Thanks for the update."'));
+  assert.ok(!reply.text.includes("**"));
+
+  // Plain arithmetic with asterisks is not touched.
+  const plain = await demo.chat({ prompt: "The estimate is 2 * 3 * 4 euros for the bench." });
+  assert.ok(plain.text.includes("2 * 3 * 4"));
+});
+
+test("chat question answers skip comparison filler words when picking keywords", async () => {
+  const res = await demo.chat({ prompt: "What's the difference between HTTP and HTTPS?" });
+  assert.match(res.text, /^Your question touches on http and https, /);
+  assert.ok(!/\bdifference\b/i.test(res.text.split("\n")[0]));
+  assert.ok(!/\bbetween\b/i.test(res.text.split("\n")[0]));
+  assert.equal(res.text.split(DEMO_NOTE).length - 1, 1);
+
+  const versus = await demo.chat({ prompt: "Compare tea versus coffee for a morning routine" });
+  assert.ok(/touches on .*tea/.test(versus.text));
+  assert.ok(versus.text.includes("coffee"));
+  assert.ok(!/\bversus\b/i.test(versus.text.split("\n")[0]));
+});

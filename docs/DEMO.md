@@ -74,7 +74,10 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    question. Direct asks ("What are the action items?", "Can you list action items from these
    notes?", "Could you extract key tasks?", "Which tasks are still open?", "Do we have any
    action items?", a bare heading like "Action items?" or "Tasks from Friday?" followed by notes)
-   and notes opening with a non-question heading plus task lines still extract.
+   and notes opening with a non-question heading plus task lines still extract. Markdown
+   emphasis and inline code markers are dropped from each item (`- **Send the invoice** by
+   Friday` → `Send the invoice by Friday`, `- [ ] Book the venue` → `Book the venue`) and
+   markdown headings such as `## Standup` are skipped.
 2. **Draft reply** — if the system prompt describes reply drafting ("You draft email replies",
    "You reply to customer emails", "Write a calm reply to the message"), or the prompt itself
    asks for a reply, email or message ("Reply to Sam: …", "Write a short, calm reply to …",
@@ -94,7 +97,11 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    "Can you summarize the key points of this article?", "Summarize the meeting notes please")
    has nothing to condense, so it is answered with the empty-input bullets instead of quoting
    the instruction back. A prompt that carries content after the instruction ("Summarize the
-   bench is tidy", "Summarize this: …") is summarized normally.
+   bench is tidy", "Summarize this: …") is summarized normally. List markers (`- `, `1. `),
+   checkboxes, emphasis markers and markdown headings are stripped before sentences are
+   split, so a numbered list stays one bullet per item instead of turning `1.` into a bullet,
+   and label lines such as `## Meeting`, `Meeting notes` or `Attendees: Ana, Bo` are skipped
+   while real content remains (they only become a bullet when the input has nothing else).
 4. **Questions** — if the opening line of the prompt is a question (it contains `?`, or starts
    with a question word or "explain/compare/tell me"; a lead-in such as "Quick question:"
    followed by a line with `?` counts too), it restates the prompt keywords, offers three
@@ -102,7 +109,9 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    demo engine. Add a real engine in Engines to get real answers."* Only the opening line
    decides, so a block of notes that happens to mention a question later stays out of this
    branch. Domain nouns such as `action`, `item`, `task` and `list` are kept as keywords
-   rather than treated as filler.
+   rather than treated as filler, while comparison filler (`between`, `difference`, `versus`,
+   `vs`) is skipped so "What's the difference between HTTP and HTTPS?" answers about `http`
+   and `https`.
 5. **Anything else** — a short structured take with the first substantive sentence (list
    markers and heading or label lines such as "Meeting notes" or "Attendees: Ana, Bo" are
    skipped while later sentences remain), theme keywords and a suggested next step.
