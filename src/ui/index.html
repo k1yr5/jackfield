@@ -163,7 +163,7 @@
         <header class="view-head editor-head">
           <div class="view-head-text">
             <nav class="crumbs" aria-label="Breadcrumb">
-              <a href="#/pipelines">&larr; All pipelines</a>
+              <a href="#/pipelines"><span aria-hidden="true">&larr;</span> All pipelines</a>
             </nav>
             <h1 class="view-kicker">Pipeline editor</h1>
             <h2 id="editor-title">New pipeline</h2>
@@ -204,7 +204,7 @@
                   <h3 id="editor-inputs-heading">Inputs</h3>
                   <p class="hint">The blanks people fill in before a run — text, audio or image; eight at most. Steps can read them as <code>{{inputs.key}}</code>.</p>
                 </div>
-                <button type="button" id="btn-add-input" class="btn btn-small">Add input</button>
+                <button type="button" id="btn-add-input" class="btn btn-small" aria-controls="editor-inputs">Add input</button>
               </header>
               <div id="editor-inputs" class="editor-inputs">
                 <p class="placeholder">No inputs yet. Add one for a topic, a question or a voice memo.</p>
@@ -217,25 +217,25 @@
                   <h3 id="editor-steps-heading">Steps</h3>
                   <p class="hint">Steps run from top to bottom. Each one can use the inputs and the result of the step before it as <code>{{prev}}</code>.</p>
                 </div>
-                <button type="button" id="btn-add-step" class="btn btn-primary">Add step</button>
+                <button type="button" id="btn-add-step" class="btn btn-primary" aria-controls="pipeline-steps">Add step</button>
               </header>
-              <div id="step-palette" class="step-palette" role="group" aria-label="Add a step by type">
-                <button type="button" class="palette-btn" data-step-type="llm" aria-label="Add LLM step" title="LLM — ask a language model">
+              <div id="step-palette" class="step-palette" role="group" aria-label="Add a step by type" aria-controls="pipeline-steps">
+                <button type="button" class="palette-btn" data-step-type="llm" aria-controls="pipeline-steps" aria-label="Add LLM step" title="LLM — ask a language model">
                   <span class="jack jack-llm" aria-hidden="true"></span>LLM
                 </button>
-                <button type="button" class="palette-btn" data-step-type="stt" aria-label="Add speech to text step" title="Speech to text — transcribe audio">
+                <button type="button" class="palette-btn" data-step-type="stt" aria-controls="pipeline-steps" aria-label="Add speech to text step" title="Speech to text — transcribe audio">
                   <span class="jack jack-stt" aria-hidden="true"></span>Speech to text
                 </button>
-                <button type="button" class="palette-btn" data-step-type="tts" aria-label="Add text to speech step" title="Text to speech — read text aloud as audio">
+                <button type="button" class="palette-btn" data-step-type="tts" aria-controls="pipeline-steps" aria-label="Add text to speech step" title="Text to speech — read text aloud as audio">
                   <span class="jack jack-tts" aria-hidden="true"></span>Text to speech
                 </button>
-                <button type="button" class="palette-btn" data-step-type="image" aria-label="Add image step" title="Image — generate a picture from a prompt">
+                <button type="button" class="palette-btn" data-step-type="image" aria-controls="pipeline-steps" aria-label="Add image step" title="Image — generate a picture from a prompt">
                   <span class="jack jack-image" aria-hidden="true"></span>Image
                 </button>
-                <button type="button" class="palette-btn" data-step-type="template" aria-label="Add template step" title="Template — shape text without calling an engine">
+                <button type="button" class="palette-btn" data-step-type="template" aria-controls="pipeline-steps" aria-label="Add template step" title="Template — shape text without calling an engine">
                   <span class="jack jack-template" aria-hidden="true"></span>Template
                 </button>
-                <button type="button" class="palette-btn" data-step-type="output" aria-label="Add output step" title="Output — choose the result a run returns">
+                <button type="button" class="palette-btn" data-step-type="output" aria-controls="pipeline-steps" aria-label="Add output step" title="Output — choose the result a run returns">
                   <span class="jack jack-output" aria-hidden="true"></span>Output
                 </button>
               </div>
@@ -253,7 +253,7 @@
                   <p class="hint">Fill in the inputs and start a run. You can watch it here without leaving the editor.</p>
                 </div>
               </header>
-              <form id="run-form" class="run-form" novalidate>
+              <form id="run-form" class="run-form" aria-labelledby="editor-run-heading" novalidate>
                 <div id="run-inputs" class="run-inputs">
                   <p class="placeholder">Save the pipeline first. Its inputs appear here when it is ready to run.</p>
                 </div>
@@ -338,7 +338,7 @@
                   <h2 id="discover-heading">Scan this machine</h2>
                   <p id="discover-hint" class="hint">Looks for well-known local engines on their usual ports — Ollama on 11434, ComfyUI on 8188, AUTOMATIC1111 on 7860 and a few others. Nothing leaves this computer.</p>
                 </div>
-                <button type="button" id="btn-discover" class="btn">Discover engines</button>
+                <button type="button" id="btn-discover" class="btn" aria-controls="discover-result" aria-describedby="discover-hint">Discover engines</button>
               </header>
               <div id="discover-result" class="discover-result" role="status" aria-live="polite">
                 <p class="placeholder">No scan yet. Press “Discover engines” to look on localhost.</p>
