@@ -836,6 +836,66 @@ describe("jackfield server (demo mode)", { skip }, () => {
     ctx.ttsArtifactId = audioOut.artifactId;
   });
 
+  test("run on a seeded stt starter with an uploaded WAV → transcript feeds the summary", async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    assert.ok(ctx.starters, "state was not loaded");
+    const stt =
+      ctx.starters.find((p) => p.steps.some((s) => s.type === "stt") && requiresUpload(p)) ||
+      ctx.starters.find((p) => p.steps.some((s) => s.type === "stt"));
+    assert.ok(
+      stt,
+      `expected a seeded speech-to-text pipeline; starters: ${ctx.starters.map((p) => p.id + ":" + p.steps.map((s) => s.type).join(">")).join(", ")}`
+    );
+    const audioInput = (stt.inputs || []).find((i) => i.type === "audio");
+    assert.ok(audioInput, "the stt starter should take an audio input");
+
+    const wav = makeWav(0.25);
+    const upload = await request(srv.base, "POST", "/api/uploads?name=voice-memo.wav", {
+      body: wav,
+      headers: { "content-type": "audio/wav" },
+    });
+    assert.equal(upload.status, 201, upload.text);
+    const uploaded = upload.json.artifact;
+
+    const res = await post(srv.base, "/api/runs", {
+      pipelineId: stt.id,
+      inputs: { [audioInput.key]: uploaded.id },
+    });
+    assert.equal(res.status, 202, res.text);
+    const run = await pollRun(srv.base, res.json.run.id, { timeout: 10000 });
+    assert.equal(run.status, "succeeded", `stt run failed: ${run.error}`);
+    assert.equal(run.error, null);
+    assert.deepEqual(run.inputs, { [audioInput.key]: uploaded.id });
+
+    const sttStep = run.steps.find((s) => s.type === "stt");
+    assert.ok(sttStep && sttStep.status === "done", "stt step should be done");
+    assert.equal(sttStep.engine, "demo");
+    assert.equal(sttStep.model, "demo-whisper-1");
+    assert.ok(sttStep.output && typeof sttStep.output === "object", "stt step should carry an output object");
+    const transcript = sttStep.output.text;
+    assert.equal(typeof transcript, "string");
+    assert.ok(transcript.includes("Voice memo"), `transcript should be derived from the upload name: ${transcript.slice(0, 200)}`);
+
+    const llmStep = run.steps.find((s) => s.type === "llm");
+    assert.ok(llmStep && llmStep.status === "done", "summary step should be done");
+    assert.equal(llmStep.engine, "demo");
+    assert.equal(run.output.kind, "text");
+    assert.ok(run.output.text.trim().length > 0, "the summary output should not be empty");
+
+    const art = await get(srv.base, `/api/artifacts/${uploaded.id}`);
+    assert.equal(art.status, 200, "the uploaded audio should remain readable after the run");
+    assert.ok(art.buf.equals(wav), "the upload bytes should be unchanged by transcription");
+
+    const list = await get(srv.base, `/api/runs?pipelineId=${stt.id}`);
+    assert.equal(list.status, 200);
+    const summary = list.json.runs.find((r) => r.id === run.id);
+    assert.ok(summary, "the stt run should appear in the runs list");
+    assert.ok(summary.inputPreview.includes("voice-memo.wav"), `inputPreview should name the uploaded file: ${summary.inputPreview}`);
+    assert.ok(summary.inputPreview.length <= 80);
+    assert.equal(summary.outputKind, "text");
+    ctx.sttRunId = run.id;
+  });
+
   test("run on a tts pipeline ending in its audio step → output.kind audio", async (t) => {
     if (skipWithoutRunner(t, srv)) return;
     const created = await post(srv.base, "/api/pipelines", {
