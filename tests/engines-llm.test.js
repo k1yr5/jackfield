@@ -2093,3 +2093,59 @@ test("both adapters reject non-string system prompts before sending anything and
     }
   );
 });
+
+test("both adapters accept numeric-string options and padded engine.urls, sending numbers in the body", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/llama/api/tags") return sendJson(res, 200, { models: [{ name: "m1" }] });
+      if (record.url === "/llama/v1/models") return sendJson(res, 200, { data: [{ id: "m1" }] });
+      if (record.url === "/llama/api/chat") return sendJson(res, 200, { message: { content: "ok" } });
+      return sendJson(res, 200, { choices: [{ message: { content: "ok" } }] });
+    },
+    async (origin, requests) => {
+      const engine = { url: `  ${origin}/llama/  `, config: {} };
+
+      assert.deepEqual(await ollama.listModels(engine, { timeoutMs: "2000" }), { models: [{ id: "m1", name: "m1" }] });
+      assert.deepEqual(await openai.listModels(engine, { timeoutMs: " 2000 " }), { models: [{ id: "m1" }] });
+
+      const first = await ollama.chat({
+        engine,
+        model: "m1",
+        prompt: "hi",
+        temperature: " 0.25 ",
+        maxTokens: "48",
+        timeoutMs: "2000",
+      });
+      assert.deepEqual(first, { text: "ok", model: "m1" });
+      const ollamaBody = requests[2].json;
+      assert.equal(requests[2].url, "/llama/api/chat");
+      assert.equal(ollamaBody.options.temperature, 0.25);
+      assert.equal(typeof ollamaBody.options.temperature, "number");
+      assert.equal(ollamaBody.options.num_predict, 48);
+      assert.equal(typeof ollamaBody.options.num_predict, "number");
+      assert.deepEqual(ollamaBody.messages, [{ role: "user", content: "hi" }]);
+
+      const second = await openai.chat({
+        engine,
+        model: "m1",
+        prompt: "hi",
+        temperature: " 1.5 ",
+        maxTokens: "32.9",
+        timeoutMs: "2000",
+      });
+      assert.deepEqual(second, { text: "ok", model: "m1" });
+      const openaiBody = requests[3].json;
+      assert.equal(requests[3].url, "/llama/v1/chat/completions");
+      assert.equal(openaiBody.temperature, 1.5);
+      assert.equal(typeof openaiBody.temperature, "number");
+      assert.equal(openaiBody.max_tokens, 32);
+      assert.equal(typeof openaiBody.max_tokens, "number");
+
+      assert.deepEqual(
+        requests.map((r) => `${r.method} ${r.url}`),
+        ["GET /llama/api/tags", "GET /llama/v1/models", "POST /llama/api/chat", "POST /llama/v1/chat/completions"]
+      );
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
