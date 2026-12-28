@@ -1878,6 +1878,56 @@ test("transcribe: Uint8Array upload, mime-derived filename and null/blank model 
   );
 });
 
+test("transcribe: file mime is inferred from the filename extension when the caller omits it", async () => {
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ text: "hello" }));
+    },
+    async (origin, requests) => {
+      const cases = [
+        // [file, expected part filename, expected part content-type]
+        [{ buffer: SAMPLE_WAV, filename: "Memo.WAV" }, "Memo.WAV", "audio/wav"],
+        [{ buffer: SAMPLE_WAV, filename: "voice-note.mp3" }, "voice-note.mp3", "audio/mpeg"],
+        [{ buffer: SAMPLE_WAV, filename: "rec.mpga" }, "rec.mpga", "audio/mpeg"],
+        [{ buffer: SAMPLE_WAV, filename: "C:\\fakepath\\call.m4a" }, "call.m4a", "audio/mp4"],
+        [{ buffer: SAMPLE_WAV, filename: "call.mp4" }, "call.mp4", "audio/mp4"],
+        [{ buffer: SAMPLE_WAV, filename: "clip.ogg" }, "clip.ogg", "audio/ogg"],
+        [{ buffer: SAMPLE_WAV, filename: "clip.oga" }, "clip.oga", "audio/ogg"],
+        [{ buffer: SAMPLE_WAV, filename: "clip.opus" }, "clip.opus", "audio/ogg"],
+        [{ buffer: SAMPLE_WAV, filename: "clip.webm" }, "clip.webm", "audio/webm"],
+        [{ buffer: SAMPLE_WAV, filename: "clip.flac" }, "clip.flac", "audio/flac"],
+        [{ buffer: SAMPLE_WAV, filename: "clip.aac" }, "clip.aac", "audio/aac"],
+        [{ buffer: SAMPLE_WAV, filename: "clip.pcm" }, "clip.pcm", "audio/pcm"],
+        // Blank or unusable mime values do not hide the extension.
+        [{ buffer: SAMPLE_WAV, filename: "note.wav", mime: "" }, "note.wav", "audio/wav"],
+        [{ buffer: SAMPLE_WAV, filename: "note.mp3", mime: "not a mime" }, "note.mp3", "audio/mpeg"],
+        [{ buffer: SAMPLE_WAV, filename: "note.ogg", mime: "audio/wav\r\nX-Evil: 1" }, "note.ogg", "audio/ogg"],
+        // An explicit usable mime always wins over the extension.
+        [{ buffer: SAMPLE_WAV, filename: "misnamed.mp3", mime: "audio/wav" }, "misnamed.mp3", "audio/wav"],
+        // Unknown, missing or dot-only extensions keep the generic octet-stream default.
+        [{ buffer: SAMPLE_WAV, filename: "memo.xyz" }, "memo.xyz", "application/octet-stream"],
+        [{ buffer: SAMPLE_WAV, filename: "memo." }, "memo.", "application/octet-stream"],
+        [{ buffer: SAMPLE_WAV, filename: "memo" }, "memo", "application/octet-stream"],
+        [{ buffer: SAMPLE_WAV, filename: ".mp3" }, ".mp3", "application/octet-stream"],
+        // Dots in directory names are never read as an extension.
+        [{ buffer: SAMPLE_WAV, filename: "recordings.v2/note" }, "note", "application/octet-stream"],
+      ];
+      for (let i = 0; i < cases.length; i++) {
+        const [file, filename, type] = cases[i];
+        const out = await transcribe({ engine: { url: origin }, model: "whisper-1", file });
+        assert.deepEqual(out, { text: "hello", model: "whisper-1" });
+        const parts = parseMultipart(requests[i].body, boundaryOf(requests[i].headers["content-type"]));
+        assert.equal(parts.length, 2, "only model + file for case " + i);
+        assert.equal(parts[1].filename, filename, "filename for case " + i);
+        assert.equal(parts[1].headers["content-type"], type, "part mime for case " + i);
+        assert.ok(parts[1].content.equals(SAMPLE_WAV), "bytes untouched for case " + i);
+      }
+      assert.equal(requests.length, cases.length);
+    }
+  );
+});
+
 test("speak: missing request fields are rejected before any request", async () => {
   await withServer(
     (req, res) => {

@@ -131,6 +131,41 @@ function normalizeMime(value, fallback) {
   return MIME_TOKEN.test(mime) ? mime : fallback;
 }
 
+// Upload containers recognised by filename extension. Only consulted by transcribe() when the
+// caller supplies no usable mime type, so a file like "memo.mp3" is still sent with an honest
+// audio content type instead of application/octet-stream. buildMultipart() itself stays
+// explicit: it never guesses a type from the name.
+const MIME_BY_EXTENSION = Object.freeze({
+  wav: "audio/wav",
+  wave: "audio/wav",
+  mp3: "audio/mpeg",
+  mpga: "audio/mpeg",
+  mpeg: "audio/mpeg",
+  mpg: "audio/mpeg",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/ogg",
+  webm: "audio/webm",
+  weba: "audio/webm",
+  flac: "audio/flac",
+  m4a: "audio/mp4",
+  mp4: "audio/mp4",
+  aac: "audio/aac",
+  pcm: "audio/pcm",
+  l16: "audio/pcm",
+});
+
+// "C:\fakepath\Voice Memo.WAV" -> "audio/wav". Unknown, missing or dot-only ("/.mp3") extensions
+// return "" so the caller keeps its generic default. The base name is taken first so dots in
+// directory names ("recordings.v2/note") cannot be mistaken for an extension.
+function mimeFromFilename(name) {
+  const base = String(name == null ? "" : name).trim().replace(/^.*[\\/]/, "");
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return "";
+  const ext = base.slice(dot + 1).toLowerCase();
+  return Object.prototype.hasOwnProperty.call(MIME_BY_EXTENSION, ext) ? MIME_BY_EXTENSION[ext] : "";
+}
+
 // ---------------------------------------------------------------------------
 // Response mime handling for speak()
 // The mime is chosen by this adapter, never copied blindly from the engine: only known
@@ -528,7 +563,8 @@ async function transcribe({ engine, model, file, language, timeoutMs } = {}) {
   // auto-detection is to leave the field out (the UI placeholder says "auto" too).
   const lang = normalizeLanguage(language);
   if (lang) fields.language = lang;
-  const mime = normalizeMime(file.mime, "application/octet-stream");
+  // An explicit usable mime always wins; otherwise the filename extension may fill it in.
+  const mime = normalizeMime(file.mime, "") || mimeFromFilename(file.filename) || "application/octet-stream";
   const multipart = buildMultipart(fields, {
     fieldName: "file",
     buffer,
