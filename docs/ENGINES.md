@@ -152,6 +152,30 @@ unreachable port marks the engine offline with the reason.
   lowercased when the adapter reads them. Any other value fails the step with a clear message
   before a request is made. A `null` value leaves the field out. `think` is an engine setting in
   v0.1, not a per-step field.
+- `format` is sent only when the engine's config sets it (`"config": {"format": "json"}`), so the
+  body above is unchanged for every other Ollama engine. It is a top-level field on `/api/chat`
+  for JSON mode and structured outputs: `"json"` asks Ollama for a JSON reply (trimmed and
+  lowercased when read), and a JSON schema object is passed through as given. Any other value — a
+  number, boolean, array, or a string other than `"json"` — fails the step before a request is
+  made with `Ollama chat option config.format must be "json" or a JSON schema object.` A `null`
+  value leaves the field out. `format` is an engine setting in v0.1, not a per-step field, and
+  only `ollama` reads it; an `openai` engine ignores `config.format`. The reply is still handled
+  as the plain text of `message.content` — the JSON text itself when JSON mode is on — and
+  jackfield does not check that it is valid JSON or matches the schema. A model can still answer
+  with something else, so check or shape the text in the next step.
+
+  ```json
+  {
+    "kind": "ollama", "name": "Ollama", "url": "http://127.0.0.1:11434",
+    "config": {
+      "format": {
+        "type": "object",
+        "properties": { "title": { "type": "string" }, "summary": { "type": "string" } },
+        "required": ["title", "summary"]
+      }
+    }
+  }
+  ```
 
 **Quirks**
 

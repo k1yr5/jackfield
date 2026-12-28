@@ -196,7 +196,7 @@ An engine is one HTTP endpoint you have already started. jackfield stores its ki
 
 | Kind | Capability | Default URL | Config notes |
 | --- | --- | --- | --- |
-| `ollama` | `llm` | `http://127.0.0.1:11434` | `config.defaultModel` optional; `config.think` (`true`, `false`, `"low"`, `"medium"` or `"high"`) for reasoning models. |
+| `ollama` | `llm` | `http://127.0.0.1:11434` | `config.defaultModel` optional; `config.think` (`true`, `false`, `"low"`, `"medium"` or `"high"`) for reasoning models; `config.format` (`"json"` or a JSON schema object) for JSON-mode or schema-shaped replies. |
 | `openai` | `llm` | `http://127.0.0.1:8080` | `config.defaultModel` optional. Works with llama.cpp server, LM Studio, vLLM and other `/v1/chat/completions` servers. You can paste the URL as root, with `/v1`, or the full endpoint a server prints — see below. |
 | `stt` | `stt` | `http://127.0.0.1:8178` | `config.defaultModel` optional; `config.model` pins the model shown when the server has no model list. |
 | `tts` | `tts` | `http://127.0.0.1:8880` | `config.defaultModel` optional; `config.model` pins the model shown when the server has no model list. |
@@ -241,6 +241,11 @@ curl -s -X POST http://127.0.0.1:4340/api/engines \
   -H 'Content-Type: application/json' \
   -d '{"kind":"ollama","name":"Ollama","url":"http://127.0.0.1:11434"}'
 
+# Ollama answering in JSON mode
+curl -s -X POST http://127.0.0.1:4340/api/engines \
+  -H 'Content-Type: application/json' \
+  -d '{"kind":"ollama","name":"Ollama (JSON)","url":"http://127.0.0.1:11434","config":{"format":"json"}}'
+
 # llama.cpp server started with --port 8080
 curl -s -X POST http://127.0.0.1:4340/api/engines \
   -H 'Content-Type: application/json' \
@@ -264,6 +269,7 @@ Rules for engine input:
   - `workflowJson` (string, at most 60,000 characters): ComfyUI workflow in API format.
   - `model` (string): for `stt` and `tts`, the model shown when the server does not return a usable `/v1/models` list.
   - `think` (for `ollama`): `true`, `false`, `"low"`, `"medium"` or `"high"`, sent as the top-level `think` field on `/api/chat` so reasoning models can skip or limit their thinking phase. Leave it unset for models that do not support it. Any other value fails the chat step with a clear message before a request is made.
+  - `format` (for `ollama`): `"json"` (trimmed and lowercased) for JSON mode, or a JSON schema object for structured outputs, sent as the top-level `format` field on `/api/chat`. Leave it unset for models that do not support it. Any other value fails the chat step with a clear message before a request is made. The reply is still stored and passed on as the text of `message.content`, and jackfield does not validate it against the schema; `openai` engines ignore this key.
   - `timeoutMs` (number, 250–600000): optional timeout override for every real engine kind. For `ollama`, `openai`, `stt` and `tts` it replaces both the 4 s model-list timeout and the 60 s generation timeout. For `comfyui` and `a1111` it replaces the 60 s generation timeout, and the ComfyUI budget is shared by queueing, polling and the image download; their model-list check keeps the fixed 4 s limit.
 - `enabled` (boolean, always `true` when an engine is added; change it with `PATCH`): disabled engines stay listed but are not chosen for runs.
 

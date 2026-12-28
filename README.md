@@ -35,8 +35,9 @@ a product instead of a script folder.
 - **Pipelines.** Chain up to 16 steps — `llm`, `stt`, `tts`, `image`, `template`, `output` — and
   pass values between them with `{{inputs.question}}`, `{{prev}}` or `{{steps.reply.text}}`.
 - **Demo engines.** Start with `--demo` to try every view and run every starter pipeline with
-  zero models installed. The text is rule-based — action items, replies, summaries, comparisons
-  and exact arithmetic; the audio is a real playable WAV and the picture is a real SVG.
+  zero models installed. The text is rule-based — action items, replies, summaries, comparisons,
+  scripted jokes and exact arithmetic; the audio is a real playable WAV and the picture is a real
+  SVG.
 - **Live run view.** Watch each step turn over as it runs, with the text it produced and any
   audio or image artifact ready to play or download.
 - **Uploads for audio and image inputs.** Drop in a clip or a photo and pass it to a pipeline as

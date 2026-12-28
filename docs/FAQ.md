@@ -45,9 +45,10 @@ a procedural SVG poster rather than a diffusion model's output. The artifacts ar
 though — the speech is a playable WAV and the picture is a valid SVG — so you can exercise the
 whole pipeline, the run view and the API without installing a model. The text follows fixed
 rules: it pulls out action items and summaries, drafts short replies, weighs two named options
-when asked to compare them or list their trade-offs, and evaluates plain arithmetic questions
-such as "What is 17 * 23?" exactly with a small expression parser. Anything else is answered
-in the demo voice, which says plainly that it is the demo.
+when asked to compare them or list their trade-offs, tells a short scripted joke when asked for
+one, and evaluates plain arithmetic questions such as "What is 17 * 23?" exactly with a small
+expression parser. Anything else is answered in the demo voice, which says plainly that it is
+the demo.
 
 ### Can I use it on a remote server?
 
@@ -259,6 +260,25 @@ parts of type `thinking` or `reasoning`. Those traces are never returned as the 
 that carries both a trace and real text succeeds normally, and refusal or content-filter errors
 are still reported first when they apply. Details are in
 [ENGINES.md](ENGINES.md#openai--openai-compatible-chat-servers).
+
+### How do I get JSON or schema-shaped output from an Ollama model?
+
+Set `format` in the Ollama engine's config: `"json"` asks Ollama for JSON mode, and a JSON schema
+object asks for structured outputs that follow that schema. Put it on a new Ollama engine (or in
+a `PATCH` that resends the whole config):
+
+```bash
+curl -s -X POST http://127.0.0.1:4340/api/engines \
+  -H 'Content-Type: application/json' \
+  -d '{"kind":"ollama","name":"Ollama (JSON)","url":"http://127.0.0.1:11434","config":{"format":"json"}}'
+```
+
+It is sent as the top-level `format` field on `/api/chat` and only when you set it. `format` is an
+engine setting in v0.1, not a per-step field, and only `ollama` engines use it. The reply still
+arrives as ordinary step text — the JSON itself — and jackfield does not check it against the
+schema, so a model can still return something else; inspect or filter it in the next step. Any
+other value, such as `"xml"` or a number, fails the step with a clear message before a request is
+made. Details are in [ENGINES.md](ENGINES.md#ollama--ollama).
 
 ### Can I use an OpenAI-compatible server behind a path prefix?
 
