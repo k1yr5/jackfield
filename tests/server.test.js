@@ -259,22 +259,138 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.equal(big.status, 413, `expected 413 for a 600 KB JSON body, got ${big.status}`);
   });
 
-  // Known gap (ticket in research/jackfield/bugs.md): the pipeline validator silently
-  // coerces an unknown input type to "text" instead of answering 400. Kept as a todo
-  // test so the gap stays visible without turning the suite red until src/server.js
-  // rejects unknown input types.
-  test(
-    "pipelines: unknown input type is rejected with 400",
-    { todo: "src/server.js coerces unknown input types to text; tracked in bugs.md" },
-    async () => {
-      const res = await post(
-        srv.base,
-        "/api/pipelines",
-        samplePipeline({ inputs: [{ key: "topic", label: "Topic", type: "video", required: true }] })
-      );
-      assert.equal(res.status, 400, `expected 400, got ${res.status} ${res.text.slice(0, 200)}`);
+  test("pipelines: unknown input type is rejected with 400", async () => {
+    const res = await post(
+      srv.base,
+      "/api/pipelines",
+      samplePipeline({ inputs: [{ key: "topic", label: "Topic", type: "video", required: true }] })
+    );
+    assert.equal(res.status, 400, `expected 400, got ${res.status} ${res.text.slice(0, 200)}`);
+    assert.equal(typeof res.json.error, "string");
+    assert.match(res.json.error, /type/i, "the error should point at the input type");
+    const notCreated = await get(srv.base, "/api/pipelines");
+    assert.ok(!notCreated.json.pipelines.some((p) => p.name === "Echo bench" && p.inputs.some((i) => i.type === "video")));
+  });
+
+  test("pipelines: limits from the contract are enforced across name, inputs and steps", async () => {
+    const base = {
+      name: "Limits bench",
+      description: "",
+      inputs: [{ key: "topic", label: "Topic", type: "text", required: true }],
+      steps: [
+        { id: "note", type: "template", template: "{{inputs.topic}}" },
+        { id: "result", type: "output", value: "{{prev}}" },
+      ],
+    };
+    const cases = [
+      ["name over 80 chars", { ...base, name: "n".repeat(81) }, /name/i],
+      ["description over 300 chars", { ...base, description: "d".repeat(301) }, /description/i],
+      [
+        "more than 8 inputs",
+        { ...base, inputs: Array.from({ length: 9 }, (_, i) => ({ key: `k${i}`, label: `L${i}`, type: "text", required: false })) },
+        /8 inputs|at most 8/i,
+      ],
+      [
+        "duplicate input key",
+        {
+          ...base,
+          inputs: [
+            { key: "topic", label: "First", type: "text", required: true },
+            { key: "topic", label: "Second", type: "text", required: false },
+          ],
+        },
+        /topic|twice|duplicate/i,
+      ],
+      ["input label over 40 chars", { ...base, inputs: [{ key: "topic", label: "L".repeat(41), type: "text", required: true }] }, /label/i],
+      [
+        "input default over 4000 chars",
+        { ...base, inputs: [{ key: "topic", label: "Topic", type: "text", required: false, default: "x".repeat(4001) }] },
+        /default/i,
+      ],
+      [
+        "more than 16 steps",
+        { ...base, steps: Array.from({ length: 17 }, (_, i) => ({ id: `s${i}`, type: "template", template: "x" })) },
+        /16 steps|between 1 and 16/i,
+      ],
+      ["step title over 60 chars", { ...base, steps: [{ id: "a", type: "template", template: "x", title: "t".repeat(61) }, { id: "out", type: "output", value: "{{prev}}" }] }, /title/i],
+      ["maxTokens below 16", { ...base, steps: [{ id: "a", type: "llm", prompt: "hi", maxTokens: 15 }] }, /maxTokens/i],
+      ["seed below -1", { ...base, steps: [{ id: "a", type: "image", prompt: "hi", seed: -2 }] }, /seed/i],
+      ["workflowJson over 60000 chars", { ...base, steps: [{ id: "a", type: "image", prompt: "hi", workflowJson: "w".repeat(60001) }] }, /workflowJson/i],
+      ["negative prompt over 4000 chars", { ...base, steps: [{ id: "a", type: "image", prompt: "hi", negative: "x".repeat(4001) }] }, /negative/i],
+      ["unknown engine kind on a step", { ...base, steps: [{ id: "a", type: "llm", prompt: "hi", engine: "toaster" }] }, /engine/i],
+      ["template-only pipeline with no working step", { ...base, steps: [{ id: "a", type: "template", template: "x" }] }, /working step|at least one/i],
+      ["steps missing", { ...base, steps: undefined }, /step/i],
+    ];
+    for (const [label, body, pattern] of cases) {
+      const res = await post(srv.base, "/api/pipelines", body);
+      assert.equal(res.status, 400, `${label}: expected 400, got ${res.status} ${res.text.slice(0, 200)}`);
+      assert.equal(typeof res.json.error, "string", `${label}: error must be a JSON {error}`);
+      assert.match(res.json.error, pattern, `${label}: unexpected message "${res.json.error}"`);
     }
-  );
+
+    // Step-level limits that are valid: seed -1, maxTokens 16, 8 inputs, 16 steps.
+    const ok = await post(srv.base, "/api/pipelines", {
+      ...base,
+      name: "Limits ok",
+      inputs: Array.from({ length: 8 }, (_, i) => ({ key: `k${i}`, label: `L${i}`, type: "text", required: false })),
+      steps: [
+        { id: "a", type: "llm", prompt: "{{inputs.k0}}", maxTokens: 16, engine: "demo" },
+        ...Array.from({ length: 14 }, (_, i) => ({ id: `t${i}`, type: "template", template: "x" })),
+        { id: "out", type: "output", value: "{{prev}}" },
+      ],
+    });
+    assert.equal(ok.status, 201, `boundary values should be accepted: ${ok.text.slice(0, 200)}`);
+    await del(srv.base, `/api/pipelines/${ok.json.pipeline.id}`);
+  });
+
+  test("POST /api/runs validates input values: text length, type and media kind", async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const textPipe = ctx.quickPipeline;
+    const tooLong = await post(srv.base, "/api/runs", { pipelineId: textPipe.id, inputs: { question: "x".repeat(20001) } });
+    assert.equal(tooLong.status, 400, tooLong.text.slice(0, 160));
+    assert.equal(typeof tooLong.json.error, "string");
+    const notText = await post(srv.base, "/api/runs", { pipelineId: textPipe.id, inputs: { question: 123 } });
+    assert.equal(notText.status, 400, notText.text.slice(0, 160));
+
+    const created = await post(srv.base, "/api/pipelines", {
+      name: "Picture note",
+      description: "Takes one uploaded image and writes a short note.",
+      inputs: [{ key: "picture", label: "Picture", type: "image", required: true }],
+      steps: [
+        { id: "note", type: "template", template: "A picture arrived." },
+        { id: "result", type: "output", value: "{{prev}}" },
+      ],
+    });
+    assert.equal(created.status, 201, created.text);
+    const pipe = created.json.pipeline;
+    try {
+      const missing = await post(srv.base, "/api/runs", { pipelineId: pipe.id, inputs: {} });
+      assert.equal(missing.status, 400);
+      assert.ok(missing.json.error.includes("Picture"), `error should name the input label: ${missing.json.error}`);
+
+      const wav = makeWav(0.1);
+      const wavUp = await request(srv.base, "POST", "/api/uploads?name=not-a-picture.wav", {
+        body: wav,
+        headers: { "content-type": "audio/wav" },
+      });
+      assert.equal(wavUp.status, 201, wavUp.text);
+      const wrongKind = await post(srv.base, "/api/runs", { pipelineId: pipe.id, inputs: { picture: wavUp.json.artifact.id } });
+      assert.equal(wrongKind.status, 400, "an audio upload must not satisfy an image input");
+      assert.ok(wrongKind.json.error.includes("Picture"), `error should name the input label: ${wrongKind.json.error}`);
+
+      const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("bench-png-bytes")]);
+      const pngUp = await request(srv.base, "POST", "/api/uploads?name=bench.png", { body: png, headers: { "content-type": "image/png" } });
+      assert.equal(pngUp.status, 201, pngUp.text);
+      const accepted = await post(srv.base, "/api/runs", { pipelineId: pipe.id, inputs: { picture: pngUp.json.artifact.id } });
+      assert.equal(accepted.status, 202, accepted.text);
+      const run = await pollRun(srv.base, accepted.json.run.id, { timeout: 10000 });
+      assert.equal(run.status, "succeeded", `run failed: ${run.error}`);
+      assert.equal(run.output.kind, "text");
+      assert.equal(run.output.text, "A picture arrived.");
+    } finally {
+      await del(srv.base, `/api/pipelines/${pipe.id}`);
+    }
+  });
 
   // ---------- engines CRUD ----------
 
