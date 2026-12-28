@@ -176,6 +176,13 @@ async function main() {
       fail(`GET ${pathname} has unexpected content-type: ${type}`);
       return 1;
     }
+    if (pathname.startsWith("/assets/")) {
+      const cache = res.headers.get("cache-control") || "";
+      if (!cache.toLowerCase().includes("no-cache")) {
+        fail(`GET ${pathname} is missing Cache-Control: no-cache (got "${cache}")`);
+        return 1;
+      }
+    }
     console.log(`ok   GET ${pathname} (${body.length} bytes)`);
   }
 
@@ -206,7 +213,15 @@ async function main() {
     fail(`run ${runId} (${pipeline.name}) on "${pipeline.id}" ended ${run.status}: ${run.error || "no error message"}`);
     return 1;
   }
-  console.log(`ok   run ${runId} "${pipeline.name}" succeeded (${(run.steps || []).length} steps, ${run.durationMs ?? "?"} ms)`);
+  if (!run.output || typeof run.output !== "object" || !run.output.kind) {
+    fail(`run ${runId} (${pipeline.name}) succeeded without an output object: ${JSON.stringify(run.output)}`);
+    return 1;
+  }
+  if (run.output.kind === "text" && !String(run.output.text || "").length) {
+    fail(`run ${runId} (${pipeline.name}) succeeded with an empty text output`);
+    return 1;
+  }
+  console.log(`ok   run ${runId} "${pipeline.name}" succeeded (${(run.steps || []).length} steps, ${run.durationMs ?? "?"} ms, output=${run.output.kind})`);
 
   await cleanup();
   console.log("smoke: PASS");
