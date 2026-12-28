@@ -425,6 +425,18 @@ jobs:
           fi
           test ! -e "$tmp/empty"
 
+          # A destination that exists but is not a regular file (a FIFO here, like /dev/null) is
+          # refused before anything is downloaded, and the special file is left in place.
+          mkfifo "$tmp/not-a-file"
+          if PATH="$stub_path" FAKE_CURL_LOG="$tmp/fifo-curl.log" DEST="$tmp/not-a-file" \
+            sh "$inst" >"$tmp/fifo.log" 2>&1; then
+            echo "::error::installer tried to replace a non-regular destination"
+            exit 1
+          fi
+          grep -qF 'not a regular file' "$tmp/fifo.log"
+          test -p "$tmp/not-a-file"
+          test ! -e "$tmp/fifo-curl.log"
+
           # Node older than 22.5 and path-like VERSION values are refused.
           if PATH="$stub_path" FAKE_NODE_VERSION=v22.4.9 DEST="$tmp/old" \
             sh scripts/install.sh >"$tmp/old.log" 2>&1; then
@@ -497,6 +509,12 @@ jobs:
             esac
           done
           [ -n "$out" ] || exit 2
+          # Without mktemp on PATH the installer has to create the temp file itself, exclusively,
+          # before handing it to the downloader: a plain regular file, never a symlink.
+          if [ ! -f "$out" ] || [ -L "$out" ]; then
+            printf 'wget stub: download target was not pre-created as a regular file: %s\n' "$out" >&2
+            exit 3
+          fi
           if [ "${FAKE_WGET_MODE:-good}" = "fail" ]; then
             # Leave a partial file behind as a real interrupted download would, so the
             # installer's cleanup trap has to remove it.

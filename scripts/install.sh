@@ -11,7 +11,8 @@
 #
 #   DEST=/usr/local/bin/jackfield sh scripts/install.sh
 #     Installs to that path (parent directories are created). If DEST is an existing directory
-#     or ends with "/", the file is placed inside it as jackfield.js.
+#     or ends with "/", the file is placed inside it as jackfield.js. An existing destination that
+#     is not a regular file (a device, FIFO or socket) is refused before anything is downloaded.
 #
 #   VERSION=v0.1.0 sh scripts/install.sh
 #     Downloads jackfield.js from that tag or branch (default: main). VERSION may contain only
@@ -181,6 +182,10 @@ case "$DEST" in
 esac
 [ -n "$target" ] || fail "DEST is empty."
 [ ! -d "$target" ] || fail "destination '$target' is a directory; pass a file path or a directory ending in '/'."
+# Never replace a device, FIFO, socket or other special file (for example DEST=/dev/null).
+if [ -e "$target" ] && [ ! -f "$target" ]; then
+	fail "destination '$target' exists and is not a regular file; refusing to overwrite it."
+fi
 # A relative destination starting with "-" is normalized to "./-..." once, here, so it can never be
 # mistaken for an option by dirname, mktemp, the downloader, chmod or mv further down.
 case "$target" in
@@ -209,7 +214,19 @@ if command -v mktemp >/dev/null 2>&1; then
 	tmp="$(mktemp "${target}.tmp.XXXXXX" 2>/dev/null)" || tmp=""
 fi
 if [ -z "$tmp" ]; then
-	tmp="${target}.tmp.$$"
+	# No usable mktemp: create the temp file here with noclobber redirection (an exclusive open).
+	# If a file or symlink already sits at that name, the shell refuses to open it and the next
+	# suffix is tried, so a pre-created link in a shared directory can never receive the download.
+	tmp_try=0
+	while [ "$tmp_try" -lt 5 ]; do
+		candidate="${target}.tmp.$$.$tmp_try"
+		if (set -C; : >"$candidate") 2>/dev/null; then
+			tmp="$candidate"
+			break
+		fi
+		tmp_try=$((tmp_try + 1))
+	done
+	[ -n "$tmp" ] || fail "cannot create a temporary file next to '$target'."
 fi
 
 say "Downloading $url"
