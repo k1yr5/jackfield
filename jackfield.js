@@ -1931,7 +1931,7 @@ __modules["engines/audio.js"] = function (module, exports, require) {
 // (shared timeouts, bounded error snippets, redacted URLs).
 
 const crypto = require("node:crypto");
-const { joinUrl, fetchJson, fetchBuffer } = require("./http.js");
+const { joinUrl, snippet, fetchJson, fetchBuffer } = require("./http.js");
 
 const DEFAULT_TIMEOUT_MS = 60000;
 const LIST_TIMEOUT_MS = 4000;
@@ -2000,6 +2000,75 @@ function normalizeMime(value, fallback) {
     .trim()
     .toLowerCase();
   return mime || fallback;
+}
+
+// ---------------------------------------------------------------------------
+// Response mime handling for speak()
+// The mime is chosen by this adapter, never copied blindly from the engine: only known
+// audio types are accepted (aliases fold onto the canonical type used for artifacts),
+// generic/missing types are sniffed from the first bytes, and a reply that is explicitly
+// something else (HTML page, JSON error, image, ...) is rejected instead of being stored
+// as audio.
+// ---------------------------------------------------------------------------
+
+const AUDIO_MIME_ALIASES = Object.freeze({
+  "audio/wav": "audio/wav",
+  "audio/x-wav": "audio/wav",
+  "audio/wave": "audio/wav",
+  "audio/vnd.wave": "audio/wav",
+  "audio/mpeg": "audio/mpeg",
+  "audio/mp3": "audio/mpeg",
+  "audio/ogg": "audio/ogg",
+  "application/ogg": "audio/ogg",
+  "audio/webm": "audio/webm",
+  "audio/flac": "audio/flac",
+  "audio/x-flac": "audio/flac",
+  "audio/mp4": "audio/mp4",
+  "audio/m4a": "audio/mp4",
+  "audio/x-m4a": "audio/mp4",
+  "audio/aac": "audio/aac",
+  "audio/opus": "audio/opus",
+  "audio/pcm": "audio/pcm",
+  "audio/l16": "audio/pcm",
+});
+
+const GENERIC_BINARY_MIMES = new Set(["application/octet-stream", "binary/octet-stream"]);
+
+// First-bytes sniffing for replies that do not declare a known audio type.
+function sniffAudioMime(buf) {
+  if (!buf || buf.length < 2) return "";
+  const head4 = buf.length >= 4 ? buf.subarray(0, 4).toString("latin1") : "";
+  if (buf.length >= 12 && head4 === "RIFF" && buf.subarray(8, 12).toString("latin1") === "WAVE") return "audio/wav";
+  if (head4 === "OggS") return "audio/ogg";
+  if (head4 === "fLaC") return "audio/flac";
+  if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return "audio/webm";
+  if (buf.length >= 12 && head4 === "RIFF" && buf.subarray(8, 12).toString("latin1") === "WEBP") return "";
+  if (buf.length >= 12 && buf.subarray(4, 8).toString("latin1") === "ftyp") return "audio/mp4";
+  if (head4.slice(0, 3) === "ID3") return "audio/mpeg";
+  // MPEG audio frame sync: 11 set bits, version bits not "reserved" (01), layer bits not "reserved" (00).
+  if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0 && (buf[1] & 0x18) !== 0x08 && (buf[1] & 0x06) !== 0x00) {
+    return "audio/mpeg";
+  }
+  return "";
+}
+
+// Returns the canonical audio mime, or "" when the engine explicitly declared a non-audio type.
+function resolveSpeakMime(rawContentType, audio) {
+  const type = normalizeMime(rawContentType, "");
+  if (type && Object.prototype.hasOwnProperty.call(AUDIO_MIME_ALIASES, type)) return AUDIO_MIME_ALIASES[type];
+  if (!type || GENERIC_BINARY_MIMES.has(type) || type.startsWith("audio/")) {
+    return sniffAudioMime(audio) || "audio/wav";
+  }
+  return "";
+}
+
+function printableType(value) {
+  return String(value || "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase()
+    .replace(/[^\x20-\x7e]/g, "?")
+    .slice(0, 60) || "an unknown type";
 }
 
 // ---------------------------------------------------------------------------
@@ -2151,11 +2220,14 @@ async function speak({ engine, model, text, voice, timeoutMs } = {}) {
   if (!audio || audio.length === 0) {
     throw new Error("speak: the engine returned empty audio");
   }
-  return {
-    audio,
-    mime: normalizeMime(res.contentType, "audio/wav"),
-    model: modelName,
-  };
+  const mime = resolveSpeakMime(res.contentType, audio);
+  if (!mime) {
+    const got = printableType(res.contentType);
+    const readable = /^text\/|json|xml/.test(got);
+    const preview = readable ? snippet(audio.subarray(0, 2048).toString("utf8"), 120) : "";
+    throw new Error(`speak: the engine replied with ${got} instead of audio${preview ? ": " + preview : ""}`);
+  }
+  return { audio, mime, model: modelName };
 }
 
 function extractModels(parsed) {

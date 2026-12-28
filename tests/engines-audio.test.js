@@ -486,6 +486,121 @@ test("speak: mime comes from content-type (params stripped) and defaults to audi
   );
 });
 
+test("speak: canonical audio mime allowlist (aliases fold, unknown/generic types are sniffed, never copied raw)", async () => {
+  const MP3_ID3 = Buffer.concat([Buffer.from("ID3\x03\x00\x00\x00\x00\x00\x00", "latin1"), Buffer.from([0xff, 0xfb, 0x90, 0x64, 0x11, 0x22])]);
+  const MP3_FRAME = Buffer.from([0xff, 0xfb, 0x90, 0x64, 0x00, 0x00, 0x00]);
+  const OGG = Buffer.from("OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00", "latin1");
+  const FLAC = Buffer.from("fLaC\x00\x00\x00\x22", "latin1");
+  const WEBM = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01]);
+  const MP4 = Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x18]), Buffer.from("ftypM4A ", "latin1"), Buffer.from([0, 0, 0, 0])]);
+  const RANDOM = Buffer.from([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09]);
+
+  // [content-type (null = header omitted), body, expected mime]
+  const cases = [
+    ["audio/x-wav", SAMPLE_WAV, "audio/wav"],
+    ["audio/wave", SAMPLE_WAV, "audio/wav"],
+    ["audio/vnd.wave; charset=binary", SAMPLE_WAV, "audio/wav"],
+    ["audio/mp3", MP3_ID3, "audio/mpeg"],
+    ["AUDIO/MP3", MP3_ID3, "audio/mpeg"],
+    ["audio/x-flac", FLAC, "audio/flac"],
+    ["audio/flac", FLAC, "audio/flac"],
+    ["audio/m4a", MP4, "audio/mp4"],
+    ["audio/x-m4a", MP4, "audio/mp4"],
+    ["audio/mp4", MP4, "audio/mp4"],
+    ["application/ogg", OGG, "audio/ogg"],
+    ["audio/opus", OGG, "audio/opus"],
+    ["audio/pcm", Buffer.from([1, 2, 3, 4]), "audio/pcm"],
+    ["audio/l16", Buffer.from([1, 2, 3, 4]), "audio/pcm"],
+    ["audio/aac", Buffer.from([0x21, 0x10, 0x04, 0x60]), "audio/aac"],
+    // Unknown audio subtypes: sniff the bytes, else fall back to audio/wav.
+    ["audio/x-weird", SAMPLE_WAV, "audio/wav"],
+    ["audio/x-weird", MP3_ID3, "audio/mpeg"],
+    ["audio/x-weird", RANDOM, "audio/wav"],
+    // Missing or generic content-type: sniff the container from the first bytes.
+    [null, SAMPLE_WAV, "audio/wav"],
+    [null, MP3_ID3, "audio/mpeg"],
+    [null, MP3_FRAME, "audio/mpeg"],
+    [null, OGG, "audio/ogg"],
+    [null, FLAC, "audio/flac"],
+    [null, WEBM, "audio/webm"],
+    [null, MP4, "audio/mp4"],
+    [null, RANDOM, "audio/wav"],
+    ["application/octet-stream", MP3_ID3, "audio/mpeg"],
+    ["application/octet-stream", OGG, "audio/ogg"],
+    ["application/octet-stream", RANDOM, "audio/wav"],
+    ["binary/octet-stream", FLAC, "audio/flac"],
+  ];
+
+  let current = cases[0];
+  await withServer(
+    (req, res) => {
+      if (current[0] === null) res.writeHead(200);
+      else res.writeHead(200, { "Content-Type": current[0] });
+      res.end(current[1]);
+    },
+    async (origin) => {
+      for (const c of cases) {
+        current = c;
+        const out = await speak({ engine: { url: origin }, model: "tts-1", text: "hello" });
+        assert.equal(out.mime, c[2], `content-type ${JSON.stringify(c[0])} -> ${c[2]}`);
+        assert.deepEqual(out.audio, c[1], "audio bytes are passed through untouched");
+        assert.equal(out.model, "tts-1");
+      }
+    }
+  );
+});
+
+test("speak: explicit non-audio content types are rejected with the type and a bounded preview", async () => {
+  let mode = "html";
+  const cases = {
+    html: { type: "text/html; charset=utf-8", body: "<html><body>Bad gateway from proxy</body></html>" },
+    json: { type: "application/json", body: JSON.stringify({ error: { message: "voice missing" } }) },
+    svg: { type: "image/svg+xml", body: "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>" },
+    png: { type: "image/png", body: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe]) },
+    video: { type: "video/mp4", body: Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypisom", "latin1"), Buffer.from([0, 0, 0, 0])]) },
+    long: { type: "text/plain", body: "upstream says: " + "z".repeat(5000) },
+  };
+  await withServer(
+    (req, res) => {
+      const c = cases[mode];
+      res.writeHead(200, { "Content-Type": c.type });
+      res.end(c.body);
+    },
+    async (origin) => {
+      const call = () => speak({ engine: { url: origin }, model: "tts-1", text: "hello" });
+
+      await assert.rejects(call(), (err) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /text\/html/);
+        assert.match(err.message, /instead of audio/);
+        assert.match(err.message, /Bad gateway from proxy/);
+        return true;
+      });
+      mode = "json";
+      await assert.rejects(call(), (err) => /application\/json/.test(err.message) && /voice missing/.test(err.message));
+      mode = "svg";
+      await assert.rejects(call(), (err) => /image\/svg\+xml/.test(err.message) && /instead of audio/.test(err.message));
+      mode = "png";
+      await assert.rejects(call(), (err) => {
+        // Binary bodies are not echoed as text; the message ends after the type.
+        assert.match(err.message, /image\/png instead of audio$/);
+        assert.equal(err.message.includes("\ufffd"), false);
+        return true;
+      });
+      mode = "video";
+      await assert.rejects(call(), /video\/mp4 instead of audio/);
+      mode = "long";
+      await assert.rejects(call(), (err) => {
+        assert.match(err.message, /text\/plain instead of audio: upstream says:/);
+        const preview = err.message.split("instead of audio: ")[1] || "";
+        assert.ok(preview.length <= 200, "preview stays within 200 chars, got " + preview.length);
+        assert.equal(preview.includes("z".repeat(250)), false, "preview is truncated");
+        return true;
+      });
+    }
+  );
+});
+
 test("speak: base url with prefix and trailing slash", async () => {
   await withServer(
     (req, res) => {
@@ -884,6 +999,47 @@ test("transcribe/speak: engine.config.timeoutMs applies when timeoutMs is omitte
         speak({ engine: { url: origin, config: { timeoutMs: "soon" } }, model: "tts-1", text: "hi", timeoutMs: 80 }),
         timedOut(80)
       );
+    }
+  );
+});
+
+test("transcribe/speak: a timeout while the reply body is still streaming aborts with a clear Error", async () => {
+  await withServer(
+    (req, res) => {
+      if (req.url === "/v1/audio/transcriptions") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.write('{"text": "partial transcript that never finishes');
+      } else {
+        res.writeHead(200, { "Content-Type": "audio/wav" });
+        res.write(SAMPLE_WAV.subarray(0, 12));
+      }
+      // Never end the response: headers arrive, the body stalls.
+    },
+    async (origin) => {
+      const isStalled = (err) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /stopped answering while sending its reply/);
+        return true;
+      };
+
+      const started = Date.now();
+      await assert.rejects(
+        transcribe({
+          engine: { url: origin },
+          model: "whisper-1",
+          file: { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" },
+          timeoutMs: 80,
+        }),
+        isStalled
+      );
+      assert.ok(Date.now() - started < 600, "transcribe rejects before the stalled body completes");
+
+      const started2 = Date.now();
+      await assert.rejects(
+        speak({ engine: { url: origin }, model: "tts-1", text: "stalled", timeoutMs: 80 }),
+        isStalled
+      );
+      assert.ok(Date.now() - started2 < 600, "speak rejects before the stalled body completes");
     }
   );
 });
