@@ -11,6 +11,10 @@
 //       poll GET <base>/history/<prompt_id> every POLL_INTERVAL_MS until timeoutMs;
 //       fetch the first output image via GET <base>/view?filename=&subfolder=&type=
 //       -> { image: Buffer, mime, width, height, seed }.
+//   - mime is never taken verbatim from the engine: the downloaded bytes are sniffed for a
+//     raster signature (PNG, JPEG, GIF, WebP); failing that, the declared Content-Type is kept
+//     only when it is one of those four, otherwise image/png. image/svg+xml and other
+//     script-capable or unknown types are never returned.
 //
 // Workflow templates — token substitution rule:
 //   - workflowJson is JSON text. Tokens are replaced in one pass over that text, so token-like
@@ -41,6 +45,11 @@ const POLL_INTERVAL_MS = 450;
 const LABEL = "ComfyUI";
 const TOKEN_RE = /\{\{(PROMPT|NEGATIVE|WIDTH|HEIGHT|SEED|STEPS)\}\}/g;
 const OUTPUT_NODE_RE = /(save|preview|output|combine)/i;
+// Raster image types the adapter will pass on to artifact storage. Anything else a ComfyUI
+// endpoint declares (image/svg+xml, text/html, unknown subtypes) is never trusted; the mime
+// reported to callers is derived from the downloaded bytes first (magic-byte sniffing),
+// then from the declared Content-Type only when it is on this allowlist, else image/png.
+const SAFE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
 // ---------------------------------------------------------------------------
 // errors: reshape http.js failures into short adapter messages (named engine, no HTML dumps)
@@ -48,6 +57,38 @@ const OUTPUT_NODE_RE = /(save|preview|output|combine)/i;
 function normalizeMime(value) {
   if (typeof value !== "string") return "";
   return value.split(";")[0].trim().toLowerCase();
+}
+
+/**
+ * Identify a raster image by its magic bytes. Returns "" for anything that is not a
+ * complete-enough PNG, JPEG, GIF or WebP header (including SVG text and HTML).
+ */
+function sniffImageMime(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) return "";
+  if (buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47 && buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a) {
+    return "image/png";
+  }
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return "image/jpeg";
+  if (buffer.length >= 6) {
+    const head = buffer.toString("latin1", 0, 6);
+    if (head === "GIF87a" || head === "GIF89a") return "image/gif";
+  }
+  if (buffer.length >= 12 && buffer.toString("latin1", 0, 4) === "RIFF" && buffer.toString("latin1", 8, 12) === "WEBP") {
+    return "image/webp";
+  }
+  return "";
+}
+
+/**
+ * Pick the mime reported for downloaded bytes: the sniffed raster type wins; otherwise the
+ * declared type is kept only when it is a safe raster subtype; otherwise image/png.
+ */
+function resolveImageMime(declaredType, buffer) {
+  const sniffed = sniffImageMime(buffer);
+  if (sniffed) return sniffed;
+  const declared = normalizeMime(declaredType);
+  if (SAFE_IMAGE_MIMES.has(declared)) return declared;
+  return "image/png";
 }
 
 function timeoutError(timeoutMs) {
@@ -369,8 +410,7 @@ async function generate(options) {
           if (isTimeoutLike(err)) throw timeoutError(timeoutMs);
           throw err;
         }
-        const rawMime = normalizeMime(fetched.mime);
-        const mime = rawMime.startsWith("image/") ? rawMime : "image/png";
+        const mime = resolveImageMime(fetched.mime, fetched.buffer);
         return { image: fetched.buffer, mime, width, height, seed };
       }
 
@@ -393,5 +433,8 @@ module.exports = {
   substituteTokens: substituteWorkflow,
   pickImage,
   hasOutputNode,
+  sniffImageMime,
+  resolveImageMime,
+  SAFE_IMAGE_MIMES,
   POLL_INTERVAL_MS,
 };

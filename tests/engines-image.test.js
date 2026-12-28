@@ -671,6 +671,72 @@ describe("comfyui.generate", () => {
     assert.deepEqual(out.image, PNG);
   });
 
+  test("never passes through image/svg+xml from the view endpoint", async (t) => {
+    const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', "utf8");
+    const { engine } = await startMock(t, (req, res) => {
+      const url = req.parsedUrl;
+      if (req.method === "POST" && url.pathname === "/prompt") {
+        sendJson(res, 200, { prompt_id: "p-svg" });
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/history/p-svg") {
+        sendJson(res, 200, {
+          "p-svg": {
+            outputs: { "9": { images: [{ filename: "graphic.svg", subfolder: "", type: "output" }] } },
+            status: { status_str: "success", completed: true },
+          },
+        });
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/view") {
+        sendBytes(res, 200, SVG, { "Content-Type": "image/svg+xml" });
+        return;
+      }
+      sendJson(res, 404, { error: "unexpected route" });
+    });
+
+    const out = await comfy.generate({ engine, prompt: "p", workflowJson: COMFY_TEMPLATE, timeoutMs: 2000 });
+    assert.equal(out.mime, "image/png");
+    assert.equal(comfy.SAFE_IMAGE_MIMES.has(out.mime), true);
+  });
+
+  test("derives mime from the downloaded bytes when the declared type is missing or wrong", async (t) => {
+    const declared = [];
+    const { engine } = await startMock(t, (req, res) => {
+      const url = req.parsedUrl;
+      if (req.method === "POST" && url.pathname === "/prompt") {
+        sendJson(res, 200, { prompt_id: "p-sniff-" + declared.length });
+        return;
+      }
+      if (req.method === "GET" && url.pathname.startsWith("/history/")) {
+        const id = url.pathname.slice("/history/".length);
+        sendJson(res, 200, {
+          [id]: {
+            outputs: { "9": { images: [{ filename: id + ".bin", subfolder: "", type: "output" }] } },
+            status: { status_str: "success", completed: true },
+          },
+        });
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/view") {
+        const step = declared.length;
+        declared.push(url.searchParams.get("filename"));
+        if (step === 0) sendBytes(res, 200, PNG, { "Content-Type": "application/octet-stream" });
+        else if (step === 1) sendBytes(res, 200, PNG, { "Content-Type": "image/svg+xml" });
+        else sendBytes(res, 200, WEBP, { "Content-Type": "text/html" });
+        return;
+      }
+      sendJson(res, 404, { error: "unexpected route" });
+    });
+
+    const first = await comfy.generate({ engine, prompt: "a", workflowJson: COMFY_TEMPLATE, timeoutMs: 2000 });
+    const second = await comfy.generate({ engine, prompt: "b", workflowJson: COMFY_TEMPLATE, timeoutMs: 2000 });
+    const third = await comfy.generate({ engine, prompt: "c", workflowJson: COMFY_TEMPLATE, timeoutMs: 2000 });
+    assert.equal(first.mime, "image/png");
+    assert.equal(second.mime, "image/png");
+    assert.equal(third.mime, "image/webp");
+  });
+
   test("rejects invalid workflow JSON after substitution with the documented message", async () => {
     const engine = { url: "http://127.0.0.1:1" };
     const cases = [
@@ -1020,5 +1086,34 @@ describe("image adapter helpers", () => {
     for (const classType of ["SaveImage", "PreviewImage", "SaveAnimatedWEBP", "Image Save", "VHS_VideoCombine", "ShowOutput", "save_image"]) {
       assert.equal(comfy.hasOutputNode({ "1": { class_type: "KSampler" }, "2": { class_type: classType } }), true, classType);
     }
+  });
+
+  test("comfyui.sniffImageMime recognises raster signatures and rejects everything else", () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const gif = Buffer.from("GIF89a\x01\x00\x01\x00", "binary");
+    const gif87 = Buffer.from("GIF87a\x01\x00\x01\x00", "binary");
+    const riffNotWebp = Buffer.from("RIFF\x10\x00\x00\x00AVI LIST", "binary");
+    assert.equal(comfy.sniffImageMime(PNG), "image/png");
+    assert.equal(comfy.sniffImageMime(WEBP), "image/webp");
+    assert.equal(comfy.sniffImageMime(jpeg), "image/jpeg");
+    assert.equal(comfy.sniffImageMime(gif), "image/gif");
+    assert.equal(comfy.sniffImageMime(gif87), "image/gif");
+    for (const bad of [Buffer.alloc(0), Buffer.from("<svg></svg>"), Buffer.from("<html>"), riffNotWebp, Buffer.from([0x89, 0x50]), null, undefined, "89 50 4E 47"]) {
+      assert.equal(comfy.sniffImageMime(bad), "", String(bad));
+    }
+  });
+
+  test("comfyui.resolveImageMime prefers sniffed bytes and only trusts allowlisted declared types", () => {
+    const svg = Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>");
+    const unknown = Buffer.from("opaque-bytes");
+    assert.equal(comfy.resolveImageMime("image/svg+xml", svg), "image/png");
+    assert.equal(comfy.resolveImageMime("text/html", unknown), "image/png");
+    assert.equal(comfy.resolveImageMime("image/svg+xml", PNG), "image/png");
+    assert.equal(comfy.resolveImageMime("image/jpeg", PNG), "image/png");
+    assert.equal(comfy.resolveImageMime("image/webp; charset=binary", WEBP), "image/webp");
+    assert.equal(comfy.resolveImageMime("", unknown), "image/png");
+    assert.equal(comfy.resolveImageMime("image/gif", unknown), "image/gif");
+    assert.equal(comfy.resolveImageMime("image/avif", unknown), "image/png");
+    assert.deepEqual([...comfy.SAFE_IMAGE_MIMES].sort(), ["image/gif", "image/jpeg", "image/png", "image/webp"]);
   });
 });
