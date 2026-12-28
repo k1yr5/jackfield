@@ -1,6 +1,9 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  workflow_dispatch:
+  push:
+  pull_request:
 
 permissions:
   contents: read
@@ -234,8 +237,17 @@ jobs:
         run: |
           set -euo pipefail
           work="$(mktemp -d)"
+          expected_version="$(node -p "require('./package.json').version")"
           cp jackfield.js "$work/jackfield.js"
           cd "$work"
+
+          # The lone bundle reports its version with no package.json or node_modules around it.
+          got_version="$(node jackfield.js --version)"
+          if [ "$got_version" != "jackfield $expected_version" ]; then
+            echo "::error::standalone --version printed '$got_version', expected 'jackfield $expected_version'"
+            exit 1
+          fi
+          echo "standalone version: $got_version"
 
           node jackfield.js --demo --no-open --port 14340 --data ./data >server.log 2>&1 &
           pid=$!
