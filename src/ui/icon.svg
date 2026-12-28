@@ -1,17 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="jackfield">
   <title>jackfield</title>
   <!-- patch cable: ink S-curve with a short cream glint along its middle -->
-  <path d="M16 47.5 C16 28 48 36 48 16.5" fill="none" stroke="#1C1B18" stroke-width="5.2" stroke-linecap="round"/>
-  <path d="M16 47.5 C16 28 48 36 48 16.5" fill="none" stroke="#EFEAE1" stroke-width="1.6" stroke-linecap="round" pathLength="100" stroke-dasharray="12 200" stroke-dashoffset="-44"/>
+  <path d="M15 50 C15 34 49 30 49 14" fill="none" stroke="#1C1B18" stroke-width="5.4" stroke-linecap="round"/>
+  <path d="M15 50 C15 34 49 30 49 14" fill="none" stroke="#EFEAE1" stroke-width="1.7" stroke-linecap="round" pathLength="100" stroke-dasharray="11 200" stroke-dashoffset="-44"/>
   <!-- plugs: signal orange seated in the low-left socket, teal in the high-right socket -->
-  <circle cx="16" cy="47.5" r="11" fill="#E4572E" stroke="#1C1B18" stroke-width="2.8"/>
-  <circle cx="48" cy="16.5" r="11" fill="#1E7F78" stroke="#1C1B18" stroke-width="2.8"/>
+  <circle cx="15" cy="50" r="10.5" fill="#E4572E" stroke="#1C1B18" stroke-width="2.8"/>
+  <circle cx="49" cy="14" r="10.5" fill="#1E7F78" stroke="#1C1B18" stroke-width="2.8"/>
   <!-- cream glints on the plug sleeves -->
-  <path d="M8.27 45.43 A8 8 0 0 1 12 40.57" fill="none" stroke="#EFEAE1" stroke-width="1.8" stroke-linecap="round"/>
-  <path d="M40.27 14.43 A8 8 0 0 1 44 9.57" fill="none" stroke="#EFEAE1" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M7.6 48.05 A7.7 7.7 0 0 1 11.2 43.25" fill="none" stroke="#EFEAE1" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M41.6 12.05 A7.7 7.7 0 0 1 45.2 7.25" fill="none" stroke="#EFEAE1" stroke-width="1.8" stroke-linecap="round"/>
   <!-- round jack faces: cream well with an ink pin hole -->
-  <circle cx="16" cy="47.5" r="4.8" fill="#EFEAE1"/>
-  <circle cx="16" cy="47.5" r="2.6" fill="#1C1B18"/>
-  <circle cx="48" cy="16.5" r="4.8" fill="#EFEAE1"/>
-  <circle cx="48" cy="16.5" r="2.6" fill="#1C1B18"/>
+  <circle cx="15" cy="50" r="4.6" fill="#EFEAE1"/>
+  <circle cx="15" cy="50" r="2.5" fill="#1C1B18"/>
+  <circle cx="49" cy="14" r="4.6" fill="#EFEAE1"/>
+  <circle cx="49" cy="14" r="2.5" fill="#1C1B18"/>
 </svg>
