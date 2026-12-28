@@ -326,7 +326,7 @@ Send JSON values of the right type: text fields must be strings, numeric fields 
 | Type | Main fields and defaults | What happens |
 | --- | --- | --- |
 | `llm` | `engine`, `model`, `system`, `prompt`, `temperature` (default 0.7), `maxTokens` (default 1024) | Sends the rendered system and user prompt to a language-model engine. Output is text plus the model name used. |
-| `stt` | `engine`, `model`, `audio` (template), `language` | Renders `audio` to an artifact id of an uploaded or existing audio artifact, sends it to a speech-to-text engine. Output is the transcript text. |
+| `stt` | `engine`, `model`, `audio` (template), `language` | Renders `audio` to an artifact id of an uploaded or existing audio artifact, sends it to a speech-to-text engine. Output is the transcript text. `language` is optional: `auto` is dropped, a bare code is lowercased and a locale tag such as `en-US` is reduced to its primary subtag (`en`). |
 | `tts` | `engine`, `model`, `text` (default `{{prev}}`), `voice` | Renders `text`; an empty result fails with "Nothing to read aloud." Saves the returned audio as an artifact. Output kind is `audio`. |
 | `image` | `engine`, `model`, `prompt` (default `{{prev}}`), `negative`, `width` (768), `height` (512), `steps` (20), `seed` (-1), `workflowJson` | Renders the prompt (empty fails) and optional negative prompt; `-1` picks a random seed from 0 to 2147483647. Saves the image as an artifact. Output kind is `image`. |
 | `template` | `template` | Renders the template to text. Makes no engine call. |

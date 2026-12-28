@@ -228,7 +228,10 @@ The exact token rules are in [ENGINES.md](ENGINES.md#comfyui--comfyui).
 For `stt` and `tts`, an HTTP server that lacks a usable `/v1/models` route still counts as online
 with a placeholder model name. If a step then fails, check that the step's model (or the engine's
 `config.defaultModel`) matches what the server expects, and that the voice or language is one the
-server knows. whisper.cpp always uses the model it was started with; very old whisper.cpp builds
+server knows. A step `language` of `auto` is simply omitted (auto-detection), and locale tags
+such as `en-US` or `zh_CN` are reduced to `en` or `zh` before sending, because faster-whisper
+rejects locale tags and whisper.cpp does not recognise them. whisper.cpp always uses the model it
+was started with; very old whisper.cpp builds
 that only expose `/inference` are not supported. For TTS, a server that answers with an HTML,
 JSON or plain-text error page instead of audio makes the step fail with the server's message.
 That holds even when the server forgets to set `Content-Type` or sends `application/octet-stream`:

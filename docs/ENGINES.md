@@ -51,7 +51,13 @@ All requests go through one small `fetch` layer with these shared rules:
   fails with a message such as `Ollama at http://127.0.0.1:11434 sent an empty reply to the
   chat request (expected a JSON object).` The same goes for a JSON reply in an unexpected shape
   or one missing the text field (`message.content`, `choices[0].message.content`). An empty
-  string in that field is still a valid, empty answer.
+  string in `message.content` from an Ollama server is still a valid, empty answer.
+- **Refusals and errors inside a 200.** An `openai` reply with no text (content null, missing,
+  an empty string or an empty array) that carries a refusal — `choices[0].message.refusal`, or a
+  content part shaped `{ "type": "refusal", "refusal": "…" }` — fails with the engine's own
+  reason: `… refused to answer: …`. A reply that does carry text is returned even when a refusal
+  field is also present. A 200 payload without `choices` but with `error` or `detail` (a string,
+  or an object with a `message` string) fails with `… reported an error: …`.
 - **Timeouts.** Model-list checks time out after 4000 ms; generation calls after 60000 ms (the
   ComfyUI poll loop shares that 60 s budget). Setting `config.timeoutMs` on an engine (250 to
   600000) changes the generation timeout for `ollama`, `openai`, `stt` and `tts` engines, since
@@ -62,7 +68,9 @@ All requests go through one small `fetch` layer with these shared rules:
 - **Errors are short.** A failure becomes a sentence such as `Could not reach Ollama at
   http://127.0.0.1:11434. Is it running?`, `… did not answer within 60000 ms.`, or `HTTP 404: …`
   with a trimmed snippet of the engine's own error. URLs are shown without credentials or query
-  strings, and request headers are never echoed.
+  strings, and request headers are never echoed. The detail is read from a JSON body's `error`,
+  `message`, `detail` or `error.message` field when it is a string (or a string `message`), and
+  otherwise from the raw body text, cut to 160 characters.
 - **Model lists.** Each engine's status shows the models its model-list call returned. When a
   step leaves the model empty or on `auto`, jackfield uses the engine's `config.defaultModel`,
   otherwise the first model from that list. A step can always name a model explicitly.
@@ -208,11 +216,18 @@ pick the first listed model (usually your `config.model` or `whisper-1`).
 | --- | --- |
 | `file` | The audio artifact's bytes, with its filename and MIME type (for example `memo.wav`, `audio/wav`). |
 | `model` | The step's model (or the resolved default described above). |
-| `language` | Sent only when the step's `language` field is non-empty (for example `en`). |
+| `language` | Sent only when the step's `language` value survives normalization (see below). |
 
 ```json
 { "text": "…the recognized speech…" }
 ```
+
+**Language codes are normalized.** Whisper-style servers expect a bare code such as `en`, `zh`
+or `yue`, not a locale tag. Before sending, jackfield trims the step's `language`; `auto` (in any
+letter case) is dropped, because auto-detection means omitting the field. A bare code of two or
+three letters is lowercased (`EN` → `en`), and a locale tag is reduced to its primary subtag
+(`en-US` → `en`, `zh_CN` → `zh`, `pt-BR` → `pt`, `es-419` → `es`, `yue-Hant-HK` → `yue`). Any
+other value, such as `english` or `auto-detect`, is passed through trimmed and untouched.
 
 jackfield reads the top-level `text` (a string, or a number such as `0`, converted to a
 string) and stores it as the step's text. The multipart body is assembled by hand (one file
