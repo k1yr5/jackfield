@@ -370,7 +370,9 @@ shaping for live-information and better-to comparison questions: `LIVE_QUESTION`
 joined array) and `COMPARISON_QUESTION` are flat alternations of literals with bounded
 `{1,40}` ranges and one `[^?\n]*\bor\b` over a single line; `shape === "live"` / `"comparison"`
 branches build plain strings stored by the runner and rendered as text. No network, fs, token,
-DOM or command surface; no new exposure.
+DOM or command surface; no new exposure. `daa0e91` is CI only (weekly `schedule` trigger on
+`ci.yml`; a wget stub on a restricted PATH exercises the installer's wget branch with GNU and
+BusyBox help text); no new secrets, permissions, actions or download source.
 
 ## 1. What jackfield is (and is not)
 
