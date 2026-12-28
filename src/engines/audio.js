@@ -20,6 +20,17 @@ function cleanTimeout(value, fallback) {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 }
 
+// Per-request timeoutMs wins, then engine.config.timeoutMs, then the adapter default.
+function timeoutFor(value, fallback, engine) {
+  const candidates = [value, engine && engine.config && engine.config.timeoutMs];
+  for (const raw of candidates) {
+    if (raw === undefined || raw === null || raw === "") continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) return Math.floor(n);
+  }
+  return fallback;
+}
+
 // Strip characters that would break a Content-Disposition header.
 function headerSafe(value) {
   return String(value == null ? "" : value)
@@ -182,7 +193,7 @@ async function transcribe({ engine, model, file, language, timeoutMs } = {}) {
       Accept: "application/json",
     },
     body: multipart.body,
-    timeoutMs: cleanTimeout(timeoutMs, DEFAULT_TIMEOUT_MS),
+    timeoutMs: timeoutFor(timeoutMs, DEFAULT_TIMEOUT_MS, engine),
     label: "transcribe",
   });
 
@@ -212,7 +223,7 @@ async function speak({ engine, model, text, voice, timeoutMs } = {}) {
     method: "POST",
     headers: { Accept: "audio/*, application/json;q=0.9, */*;q=0.8" },
     json: { model: modelName, input: text, voice: voiceName },
-    timeoutMs: cleanTimeout(timeoutMs, DEFAULT_TIMEOUT_MS),
+    timeoutMs: timeoutFor(timeoutMs, DEFAULT_TIMEOUT_MS, engine),
     label: "speak",
   });
 
@@ -254,8 +265,12 @@ function extractModels(parsed) {
 }
 
 /**
- * Best-effort model list: GET <base>/v1/models, falling back to an explicit
- * engine.config.model or a sensible default for the capability. Never throws.
+ * Best-effort model list: GET <base>/v1/models.
+ * - Listed models are mapped to {id}; an explicit engine.config.model is kept first.
+ * - HTTP errors (e.g. 404 on servers without the endpoint), invalid JSON, an unexpected
+ *   shape or an empty list fall back to engine.config.model or the capability default.
+ * - Connection failures and timeouts reject: an engine that does not answer is offline, so
+ *   registry status checks and local discovery must not report it as available.
  */
 async function listModels(engine, capability, options = {}) {
   const cfg = (engine && typeof engine.config === "object" && engine.config) || {};
@@ -276,7 +291,8 @@ async function listModels(engine, capability, options = {}) {
     if (!models || models.length === 0) return { models: [{ id: fallbackId }] };
     if (override && !models.some((m) => m.id === override)) models.unshift({ id: override });
     return { models };
-  } catch {
+  } catch (err) {
+    if (err && (err.code === "ECONNREFUSED" || err.code === "ETIMEOUT")) throw err;
     return { models: [{ id: fallbackId }] };
   }
 }

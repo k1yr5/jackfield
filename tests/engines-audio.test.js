@@ -656,7 +656,7 @@ test("listModels: accepts alternate list shapes ({models:[...]}, bare array, nam
   );
 });
 
-test("listModels: fallback on 404, server error, invalid JSON, empty list and unreachable engine", async () => {
+test("listModels: fallback on 404, server error, invalid JSON and empty list", async () => {
   let mode = "404";
   await withServer(
     (req, res) => {
@@ -683,10 +683,51 @@ test("listModels: fallback on 404, server error, invalid JSON, empty list and un
       }
     }
   );
+});
 
+test("listModels: unreachable engine rejects so status checks and discovery do not report it online", async () => {
   const dead = await closedOrigin();
-  assert.deepEqual(await listModels({ url: dead }, "stt"), { models: [{ id: "whisper-1" }] });
-  assert.deepEqual(await listModels({ url: dead }, "tts"), { models: [{ id: "tts-1" }] });
+  for (const cap of ["stt", "tts"]) {
+    await assert.rejects(listModels({ url: dead }, cap), (err) => {
+      assert.ok(err instanceof Error);
+      assert.match(err.message, /could not reach/i);
+      assert.equal(err.code, "ECONNREFUSED");
+      return true;
+    });
+  }
+  // An explicit config.model does not hide an unreachable engine either.
+  await assert.rejects(listModels({ url: dead, config: { model: "pinned" } }, "tts"), /could not reach/i);
+});
+
+test("registry: unreachable audio engines go offline; answering servers without /v1/models stay online", async () => {
+  const registry = require("../src/engines/registry.js");
+  const dead = await closedOrigin();
+
+  const offlineStt = await registry.refreshEngine({ id: "eng_a", kind: "stt", url: dead, config: {} }, { timeoutMs: 400 });
+  assert.equal(offlineStt.online, false);
+  assert.match(String(offlineStt.error), /could not reach/i);
+  const offlineTts = await registry.refreshEngine({ id: "eng_b", kind: "tts", url: dead, config: {} }, { timeoutMs: 400 });
+  assert.equal(offlineTts.online, false);
+
+  await withServer(
+    (req, res) => {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "not found" }));
+    },
+    async (origin) => {
+      const stt = await registry.refreshEngine({ id: "eng_c", kind: "stt", url: origin, config: {} }, { timeoutMs: 400 });
+      assert.equal(stt.online, true);
+      assert.equal(stt.error, null);
+      assert.deepEqual(stt.models, [{ id: "whisper-1" }]);
+
+      const tts = await registry.refreshEngine(
+        { id: "eng_d", kind: "tts", url: origin, config: { model: "kokoro" } },
+        { timeoutMs: 400 }
+      );
+      assert.equal(tts.online, true);
+      assert.deepEqual(tts.models, [{ id: "kokoro" }]);
+    }
+  );
 });
 
 test("listModels: explicit engine.config.model override", async () => {
@@ -733,7 +774,7 @@ test("listModels: explicit engine.config.model override", async () => {
   );
 });
 
-test("listModels: never throws and honours the short timeout", async () => {
+test("listModels: honours the short timeout and rejects when the engine does not answer in time", async () => {
   await withServer(
     (req, res) => {
       delayedReply(res, 800, () => {
@@ -742,14 +783,19 @@ test("listModels: never throws and honours the short timeout", async () => {
       });
     },
     async (origin) => {
+      const isTimeout = (ms) => (err) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, new RegExp("did not answer within " + ms + " ms"));
+        assert.equal(err.code, "ETIMEOUT");
+        return true;
+      };
+
       const started = Date.now();
-      const out = await listModels({ url: origin }, "stt", { timeoutMs: 80 });
-      assert.deepEqual(out, { models: [{ id: "whisper-1" }] });
-      assert.ok(Date.now() - started < 600);
+      await assert.rejects(listModels({ url: origin }, "stt", { timeoutMs: 80 }), isTimeout(80));
+      assert.ok(Date.now() - started < 600, "rejects before a late model list arrives");
 
       const started2 = Date.now();
-      const out2 = await listModels({ url: origin, config: { model: "pinned" } }, "tts", { timeoutMs: 80 });
-      assert.deepEqual(out2, { models: [{ id: "pinned" }] });
+      await assert.rejects(listModels({ url: origin, config: { model: "pinned" } }, "tts", { timeoutMs: 80 }), isTimeout(80));
       assert.ok(Date.now() - started2 < 600);
     }
   );
@@ -757,4 +803,52 @@ test("listModels: never throws and honours the short timeout", async () => {
   // Missing URL / bad engine objects resolve to the fallback instead of throwing.
   assert.deepEqual(await listModels(null, "tts"), { models: [{ id: "tts-1" }] });
   assert.deepEqual(await listModels({ url: "" }, "stt"), { models: [{ id: "whisper-1" }] });
+});
+
+// ---------------------------------------------------------------------------
+// Configured timeouts
+// ---------------------------------------------------------------------------
+
+test("transcribe/speak: engine.config.timeoutMs applies when timeoutMs is omitted, an explicit timeoutMs wins", async () => {
+  await withServer(
+    (req, res) => {
+      delayedReply(res, 700, () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ text: "too late" }));
+      });
+    },
+    async (origin) => {
+      const file = { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" };
+      const timedOut = (ms) => (err) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, new RegExp("did not answer within " + ms + " ms"));
+        return true;
+      };
+
+      const started = Date.now();
+      await assert.rejects(
+        transcribe({ engine: { url: origin, config: { timeoutMs: 80 } }, model: "whisper-1", file }),
+        timedOut(80)
+      );
+      await assert.rejects(
+        speak({ engine: { url: origin, config: { timeoutMs: 80 } }, model: "tts-1", text: "hi" }),
+        timedOut(80)
+      );
+      assert.ok(Date.now() - started < 650, "configured timeout is honoured by both adapters");
+
+      // Explicit timeoutMs overrides a larger configured value; junk config values are ignored.
+      await assert.rejects(
+        transcribe({ engine: { url: origin, config: { timeoutMs: 5000 } }, model: "whisper-1", file, timeoutMs: 80 }),
+        timedOut(80)
+      );
+      await assert.rejects(
+        speak({ engine: { url: origin, config: { timeoutMs: 5000 } }, model: "tts-1", text: "hi", timeoutMs: 80 }),
+        timedOut(80)
+      );
+      await assert.rejects(
+        speak({ engine: { url: origin, config: { timeoutMs: "soon" } }, model: "tts-1", text: "hi", timeoutMs: 80 }),
+        timedOut(80)
+      );
+    }
+  );
 });
