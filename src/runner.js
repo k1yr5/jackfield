@@ -445,7 +445,10 @@ function createRunner(options = {}) {
     for (const name of ["remove", "removeArtifact", "deleteArtifact", "delete"]) {
       if (typeof artifacts[name] !== "function") continue;
       try {
-        artifacts[name](saved.id);
+        const pending = artifacts[name](saved.id);
+        // Removers may be async: a rejected cleanup promise must never surface as an unhandled
+        // rejection (Node would treat that as a fatal error) and cancel still succeeds.
+        if (pending && typeof pending.then === "function") pending.then(undefined, () => {});
         return;
       } catch {
         // try the next remover

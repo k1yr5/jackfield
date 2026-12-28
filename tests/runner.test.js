@@ -1322,6 +1322,58 @@ test("cancel while image is saving removes the artifact; artifacts without a rem
   }
 });
 
+test("cancel while tts is saving tolerates an async remover: a rejected cleanup never becomes an unhandled rejection", async () => {
+  let releaseSave = null;
+  const artifacts = createFakeArtifacts();
+  const realSave = artifacts.saveBuffer.bind(artifacts);
+  artifacts.saveBuffer = (input) =>
+    new Promise((resolve) => {
+      releaseSave = () => resolve(realSave(input));
+    });
+  const attempted = [];
+  artifacts.remove = async (id) => {
+    attempted.push(id);
+    await sleep(1);
+    throw new Error("cleanup failed");
+  };
+  const store = createFakeStore({
+    engines: [engine("eng_tts", "tts", { config: { defaultModel: "voice-1" } })],
+    pipelines: [
+      pipeline("pip_tts_async_remove", [
+        { id: "voice", type: "tts", title: "Say", text: "hello there" },
+        { id: "out", type: "output", title: "Out", value: "{{steps.voice.artifact}}" },
+      ]),
+    ],
+  });
+  const runner = createRunner({
+    store,
+    artifacts,
+    registry: createFakeRegistry({
+      adapters: { tts: makeAdapter({ speak: () => ({ audio: Buffer.from("RIFF-audio"), mime: "audio/wav", model: "voice-1" }) }) },
+    }),
+    demo: false,
+    emit: () => {},
+  });
+  const rejections = [];
+  const onRejection = (reason) => rejections.push(reason);
+  process.on("unhandledRejection", onRejection);
+  try {
+    const started = runner.startRun({ pipelineId: "pip_tts_async_remove", inputs: {} });
+    await waitFor(store, started.id, (r) => typeof releaseSave === "function");
+    assert.equal(runner.cancel(started.id), true);
+    releaseSave();
+    const run = await waitFor(store, started.id);
+    await sleep(20);
+    assert.equal(run.status, "cancelled");
+    assert.equal(run.output, null);
+    assert.deepEqual(run.steps.map((s) => s.status), ["cancelled", "cancelled"]);
+    assert.deepEqual(attempted, [artifacts.saves[0].id], "the async remover is asked once for the fresh artifact");
+    assert.deepEqual(rejections, [], "a failing cleanup must not escape as an unhandled rejection");
+  } finally {
+    process.removeListener("unhandledRejection", onRejection);
+  }
+});
+
 test("tts and image default text/prompt to {{prev}}, and output passes a whole step ref through", async () => {
   const demoAdapter = makeDemoAdapter();
   const store = createFakeStore({
