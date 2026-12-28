@@ -17,8 +17,10 @@ permissions:
 # even with cancel-in-progress false, so a shared group would drop the verdict for a commit that
 # was pushed while another main run was still starting. One group per main commit lets every
 # commit on the default branch finish, while a re-run of the same commit still supersedes itself.
+# Non-main refs share one group per ref (the commit is left out of the key), so a new push to a
+# branch or pull request really does cancel the run for the previous commit.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.sha }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
