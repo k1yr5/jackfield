@@ -8,8 +8,8 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `1c2e852`, fifteenth review pass; deltas re-checked at
-`a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (commit `eec24ae`, sixteenth review pass; deltas re-checked at
+`1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -269,6 +269,29 @@ are committed on top), no new issue:
   prefixes its printed "Next steps" with `--experimental-sqlite` on Node 22.5–22.12; the
   `packaging/jackfield.service` change is a comment. No new download source, URL, token handling
   or command construction.
+
+Re-checked at `eec24ae` (sixteenth pass; commits `c9a1b68`..`eec24ae`): **no open finding.**
+Only two commits landed after the fifteenth pass and neither changes the trust boundaries:
+- `src/ui/app.js` (`eec24ae`): `engineNoteFor()` returns `""` while `state.loaded` is false
+  (`:1622`), so no engine hint is computed from an empty engine list; `loadState()` records
+  `first = !state.loaded` before `applyState()` sets `state.loaded = true` (`:584-596`, `:606`),
+  and `onStateLoaded(opts, firstLoad)` calls `renderSteps()` once on that first load when the
+  editor is open on the same pipeline and clean (`:633-638`). `renderSteps()` (`:1786-1804`)
+  only clears the container and appends `mk()`/`cableEl()` nodes whose text comes from
+  `textContent`; no HTML string sinks were added (the pattern scan for `innerHTML`,
+  `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval(`, `new Function`, `localStorage`,
+  `sessionStorage`, `srcdoc`, `createObjectURL`, `javascript:`, `window.open`, `location.href`
+  over `src/ui/app.js` still returns nothing). `src/ui/bundle.js` and `jackfield.js` are rebuilt
+  in sync (`build.mjs --check` OK, 17 modules).
+- `ed829dd`: `docs/assets/illustrations/plant.png` and `CREDITS.md` only.
+- Re-verified at `eec24ae` (unchanged): `src/server.js` token gate before routing (`:899-907`),
+  `constantTimeEquals` (`:129`), HMAC-derived cookie secret (`:890`), `Set-Cookie` with `HttpOnly;
+  SameSite=Strict` (`:939`), Host guard in token-less mode (`:878-886`), artifact type allow-list
+  and `inline` only for allow-listed types with `ARTIFACT_CSP` sandbox + `nosniff` + same-origin
+  CORP (`:40-62`, `:831-842`), SSE client cap (`MAX_SSE_CLIENTS = 24`, `:19`, `:481`),
+  `MAX_RUNS_KEPT = 300` (`:26`, `:760-761`), `server.maxConnections = 256` (`:968`).
+  `src/engines/http.js`, `src/artifacts.js`, `src/engines/registry.js` and the adapters are
+  unchanged since the fifteenth pass.
 
 ## 1. What jackfield is (and is not)
 
