@@ -1365,6 +1365,15 @@ finding:
   path, SQL text or response shape changes; the single-statement writes remain bound.
 - `32eda50` (mailbox illustration PNG), `7856646` (`docs/CREDITS.md`), `cf16e1e`
   (`docs/ENGINES.md`, `docs/FAQ.md` wording): docs and images only.
+- `b368bc6` `src/engines/ollama.js` + `src/engines/openai.js` (+ rebuilt `jackfield.js`,
+  `tests/engines-llm.test.js`): `errorDetail(raw)` now also accepts a list (`detail:[{msg}]`) and
+  joins usable string pieces (`detailText` reads only `.message`, `.msg`, `.detail` strings, never
+  coerces arrays or nested objects) in order with `"; "`, returning as soon as the accumulated
+  string reaches 400 characters (`slice(0, 400)`). Each piece comes from the already 16 MB-capped
+  JSON error body, is built once, and the accumulator never grows past 400 before returning; at
+  most one concatenation of the first oversized piece is made, so work is linear in the reply
+  length. The result is still trimmed by the existing error builder into the same engine-error
+  path (stored/streamed as text, no regex, path, header or HTML use). No new request or surface.
 
 ## 8. Reporting
 
