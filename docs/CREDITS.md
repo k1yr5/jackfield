@@ -17,6 +17,7 @@ were created for this project and are distributed under the same license.
 | `docs/assets/illustrations/bench.png` | 1200 × 1200 | Overhead flat-lay: four-socket jack strip with seated plugs, palette cables coiled beside a blank ruled notebook, pencil and teal mug |
 | `docs/assets/illustrations/desk.png` | 1200 x 900 | Quiet desk-corner still life: mustard desk lamp with a soft flat glow, teal mug of coffee, closed blank notebook with a mustard pencil and one orange cable looping around the lamp base into a coil |
 | `docs/assets/illustrations/print.png` | 1200 x 900 | Finished abstract risograph print held by a mustard bulldog clip, beside a round jack plate with a seated orange plug and one orange cable looping into a coil |
+| `docs/assets/illustrations/tray.png` | 1200 x 800 | Overhead view of a shallow cream enamel tray with two loop handles holding four closed rolled cable coils in a 2x2 grid: orange top-left, teal top-right, mustard bottom-left, muted blue bottom-right |
 
 Art direction palette: putty `#EFEAE1`, ink `#1C1B18`, signal orange `#E4572E`, teal `#1E7F78`,
 mustard `#D9A21B`, blue `#4C7FB8`.
