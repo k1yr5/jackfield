@@ -2113,3 +2113,153 @@ test("every emit carries the freshly persisted run as an isolated copy, includin
   assert.deepEqual(persisted, snapshots[snapshots.length - 1].run);
   assert.equal(snapshots[1].run.status, "running");
 });
+
+test("tts → stt → image chaining: steps.<id>.artifact feeds stt, prev feeds the image prompt and output {{prev}} passes the image through", async () => {
+  const audioBytes = Buffer.from("RIFF-generated-voice");
+  const spoken = [];
+  const ttsAdapter = makeAdapter({
+    speak: (args) => {
+      spoken.push(args.text);
+      return { audio: audioBytes, mime: "audio/wav", model: "voice-1" };
+    },
+  });
+  const sttAdapter = makeAdapter({ transcribe: () => ({ text: "Hello Ada", model: "whisper-1" }) });
+  const imageCalls = [];
+  const imageAdapter = makeAdapter({
+    generate: (args) => {
+      imageCalls.push(args);
+      return { image: Buffer.from("<svg/>"), mime: "image/svg+xml", width: args.width, height: args.height, seed: args.seed };
+    },
+  });
+  const store = createFakeStore({
+    engines: [
+      engine("eng_tts", "tts", { config: { defaultModel: "voice-1" } }),
+      engine("eng_stt", "stt", { config: { defaultModel: "whisper-1" } }),
+      engine("eng_img", "a1111", { config: { defaultModel: "sd-1" } }),
+    ],
+    pipelines: [
+      pipeline("pip_media_roundtrip", [
+        { id: "voice", type: "tts", title: "Say", text: "Hello {{inputs.name}}" },
+        { id: "hear", type: "stt", title: "Hear", audio: "{{steps.voice.artifact}}", language: "en" },
+        { id: "poster", type: "image", title: "Paint", prompt: "{{prev}}", width: 320, height: 200, seed: 7 },
+        { id: "out", type: "output", title: "Out", value: "{{prev}}" },
+      ]),
+    ],
+  });
+  const artifacts = createFakeArtifacts();
+  const runner = createRunner({
+    store,
+    artifacts,
+    registry: createFakeRegistry({ adapters: { tts: ttsAdapter, stt: sttAdapter, a1111: imageAdapter } }),
+    demo: false,
+    emit: () => {},
+  });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_media_roundtrip", inputs: { name: "Ada" } }).id);
+
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.deepEqual(spoken, ["Hello Ada"]);
+  assert.equal(artifacts.saves.length, 2);
+  const [audioSave, imageSave] = artifacts.saves;
+  assert.equal(audioSave.kind, "audio");
+  assert.equal(audioSave.name, "voice.wav");
+  assert.equal(audioSave.stepId, "voice");
+
+  // stt received the freshly saved audio artifact through {{steps.voice.artifact}}.
+  assert.equal(sttAdapter.calls.length, 1);
+  assert.equal(sttAdapter.calls[0].file.buffer, audioBytes);
+  assert.equal(sttAdapter.calls[0].file.filename, "voice.wav");
+  assert.equal(sttAdapter.calls[0].file.mime, "audio/wav");
+  assert.equal(sttAdapter.calls[0].language, "en");
+  assert.equal(sttAdapter.calls[0].model, "whisper-1");
+
+  // The image prompt defaulted through {{prev}} to the transcript text.
+  assert.equal(imageCalls.length, 1);
+  assert.equal(imageCalls[0].prompt, "Hello Ada");
+  assert.equal(imageCalls[0].negative, "");
+  assert.equal(imageCalls[0].width, 320);
+  assert.equal(imageCalls[0].height, 200);
+  assert.equal(imageCalls[0].seed, 7);
+  assert.equal(imageSave.kind, "image");
+  assert.equal(imageSave.name, "poster.svg");
+  assert.equal(imageSave.width, 320);
+  assert.equal(imageSave.height, 200);
+
+  // A bare {{prev}} output after an artifact step passes the artifact through without copying it.
+  const expected = { kind: "image", artifactId: imageSave.id, mime: "image/svg+xml", name: "poster.svg" };
+  assert.equal(run.steps[1].output.text, "Hello Ada");
+  assert.equal(run.steps[1].output.model, "whisper-1");
+  assert.equal(run.steps[1].output.artifactId, undefined, "stt output is text, not an artifact");
+  assert.deepEqual(run.steps[3].output, expected);
+  assert.deepEqual(run.output, expected);
+  assert.equal(artifacts.saves.length, 2, "passing the artifact through must not save another copy");
+});
+
+test("llm steps use the default title and adapter defaults (temperature 0.7, maxTokens 1024), while 0 is kept explicit", async () => {
+  const adapter = makeAdapter({ chat: (args) => ({ text: "ok", model: args.model }) });
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: "m" } })],
+    pipelines: [
+      pipeline("pip_defaults", [
+        { id: "ask", type: "llm", prompt: "hi" },
+        { id: "precise", type: "llm", title: "Precise", system: "", prompt: "again", temperature: 0, maxTokens: 16 },
+      ]),
+    ],
+  });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { ollama: adapter } }),
+    demo: false,
+    emit: () => {},
+  });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_defaults" }).id);
+
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.deepEqual(run.inputs, {}, "omitted inputs are stored as an empty object");
+  assert.deepEqual(run.steps.map((s) => s.title), ["Language model", "Precise"]);
+  assert.equal(adapter.calls.length, 2);
+  assert.equal(adapter.calls[0].system, "");
+  assert.equal(adapter.calls[0].prompt, "hi");
+  assert.equal(adapter.calls[0].temperature, 0.7);
+  assert.equal(adapter.calls[0].maxTokens, 1024);
+  assert.equal(adapter.calls[1].system, "");
+  assert.equal(adapter.calls[1].temperature, 0, "temperature 0 must not fall back to the default");
+  assert.equal(adapter.calls[1].maxTokens, 16);
+});
+
+test("error trimming: 400 chars are kept as-is, longer errors end in ... at exactly 400 and stack lines vanish", async () => {
+  const adapter = makeAdapter({
+    chat: (args) => {
+      if (args.prompt === "string") throw "string boom\n    at hidden (/home/me/x.js:1:1)";
+      throw new Error(args.prompt);
+    },
+  });
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: "m" } })],
+    pipelines: [pipeline("pip_err", [{ id: "ask", type: "llm", title: "Ask", prompt: "{{inputs.k}}" }])],
+  });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { ollama: adapter } }),
+    demo: false,
+    emit: () => {},
+  });
+
+  const exact = "y".repeat(400);
+  const kept = await waitFor(store, runner.startRun({ pipelineId: "pip_err", inputs: { k: exact } }).id);
+  assert.equal(kept.status, "failed");
+  assert.equal(kept.error, exact);
+  assert.equal(kept.error.length, 400);
+
+  const long = await waitFor(store, runner.startRun({ pipelineId: "pip_err", inputs: { k: "x".repeat(450) } }).id);
+  assert.equal(long.status, "failed");
+  assert.equal(long.error, "x".repeat(397) + "...");
+  assert.equal(long.error.length, 400);
+  assert.equal(long.steps[0].error, long.error);
+
+  const thrown = await waitFor(store, runner.startRun({ pipelineId: "pip_err", inputs: { k: "string" } }).id);
+  assert.equal(thrown.status, "failed");
+  assert.equal(thrown.error, "string boom");
+  assert.ok(!thrown.error.includes("hidden"));
+});
