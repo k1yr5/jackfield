@@ -1352,6 +1352,20 @@ Full `node --test tests`: 578 tests, 575 pass, 0 fail, 3 skipped (POSIX-only on 
 `docs/SECURITY.md` and root `SECURITY.md` re-read: unchanged and accurate. `SR-020` and `SR-021`
 remain informational for 0.1.x.
 
+Late deltas pulled from `origin/main` while this pass was being pushed, reviewed with no new
+finding:
+- `1fc2d44` `src/store.js` (+ `tests/store.test.js`): `optTimestamp()` normalizes optional
+  `startedAt`/`endedAt` to `null` (absent, `null`, empty string) or `String(value)`, and
+  `saveRun`/`saveArtifact` coerce caller-supplied `createdAt` with `String(...)`, so a numeric
+  value can no longer be bound into a `TEXT` timestamp column; all statements stay parameterized
+  with static `PRAGMA`/`BEGIN IMMEDIATE`/`COMMIT`/`ROLLBACK` strings. `writeTransaction()` keeps
+  joining a caller-managed transaction via `db.isTransaction` when that getter exists; on older
+  Node builds it probes with a static `BEGIN IMMEDIATE` + `ROLLBACK` pair and, only for the fixed
+  "within a transaction" error text, calls `fn()` inside the caller's transaction. No request,
+  path, SQL text or response shape changes; the single-statement writes remain bound.
+- `32eda50` (mailbox illustration PNG), `7856646` (`docs/CREDITS.md`), `cf16e1e`
+  (`docs/ENGINES.md`, `docs/FAQ.md` wording): docs and images only.
+
 ## 8. Reporting
 
 See `docs/SECURITY.md` (pointer: `SECURITY.md` at the repository root) for how to report a
