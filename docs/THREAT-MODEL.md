@@ -8,26 +8,31 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `cf07eb6`, fourth review pass): `src/server.js`,
+Review status at the time of writing (commit `00c8ca8`, fifth review pass): `src/server.js`,
 `src/cli.js`, `src/artifacts.js`, `src/store.js`, `src/engines/http.js`, `src/engines/registry.js`,
 all six engine adapters (`registry.js`, `ollama.js`, `openai.js`, `audio.js`, `comfyui.js`,
 `a1111.js`), the runner (`src/runner.js`, `src/template.js`), the demo engines (`src/demo.js`),
 the static shell (`src/ui/index.html`) and the packaging files are on `main` and have been
 reviewed. Fixed and verified: `SR-001` (opaque session cookie), `SR-004` (`?token=` restricted
 to GET/HEAD), `SR-005` (token page renders with its own CSP), `SR-006` (malformed
-percent-encoding answers 404, not 500), `SR-011` (the audio adapter routes every request through
-`http.js`, so redirects are rejected and response caps apply) and `SR-012` (the ComfyUI/A1111
-`localFetch` fallbacks were removed in `51585b1`; every request in both adapters now goes
-through `http.js`). Open findings: `SR-002` (engine response caps in `http.js` are enforced only
-after the whole body is buffered; all adapters inherit this), `SR-003` (artifact responses
-reflect the stored `Content-Type` inline), `SR-008` (`saveBuffer` has no size cap), `SR-009`
-(packaging token windows), `SR-013` (engine-declared mime accepted into artifact storage, also
-via `runner.js`) and `SR-014` (runner stores and broadcasts engine text output and
-engine-returned model names without a length cap). `SR-007` (data dir modes) was fixed in
-`09cd715` after this pass: data/artifact directories are created `0700` and artifact files
-`0600` on POSIX. `src/ui/app.js` is not on `main` yet (the UI bundle has no script), so every
-UI-side claim in §4.4 about rendering is unverified and is listed in §7 (SR-010). Details and
-line references are in the review notes (`security-findings.md`).
+percent-encoding answers 404, not 500), `SR-007` (data/artifact directories are created `0700`,
+artifact files and the SQLite database with its WAL/SHM sidecars are `0600` on POSIX, `09cd715`),
+`SR-011` (the audio adapter routes every request through `http.js`, so redirects are rejected
+and response caps apply) and `SR-012` (the ComfyUI/A1111 `localFetch` fallbacks were removed in
+`51585b1`; every request in both adapters now goes through `http.js`). `SR-013` is fixed at the
+adapter layer: ComfyUI derives the image type from magic bytes and accepts only PNG/JPEG/GIF/WebP
+(`1e29f6d`), and `speak()` folds known audio types onto a canonical allowlist, sniffs
+missing/generic types and rejects explicit non-audio replies (`00c8ca8`). Open findings:
+`SR-002` (engine response caps in `http.js` are enforced only after the whole body is buffered;
+all adapters inherit this), `SR-003` (artifact responses reflect the stored `Content-Type`
+inline), `SR-008` (`saveBuffer` has no size cap), `SR-009` (packaging token windows), the
+residual of `SR-013` (`runner.js` still stores `result.mime` unconstrained and `artifacts.saveBuffer`
+accepts any mime — no shipped adapter can now produce a non-image/non-audio mime, so this is
+defense in depth behind SR-003) and `SR-014` (runner stores and broadcasts engine text output and
+engine-returned model names without a length cap). `src/ui/app.js` is not on `main` yet (the UI
+bundle still has an empty `js` slot), so every UI-side claim in §4.4 about rendering is
+unverified and is listed in §7 (SR-010). Details and line references are in the review notes
+(`security-findings.md`).
 
 ## 1. What jackfield is (and is not)
 
@@ -175,10 +180,15 @@ rules below are the contract for that file and are verified when it lands.*
 
 ### 4.6 Artifact responses (`GET /api/artifacts/:id`)
 
-Artifacts come from uploads, engines and built-in demo outputs. A hostile or misconfigured
-engine can return bytes with any `Content-Type` (the TTS adapter falls back to the engine's
-response header), and demo/ComfyUI-style outputs can be SVG. Serving those bytes inline with
-their stored type on the app origin would be stored XSS if a user opens the URL directly.
+Artifacts come from uploads, engines and built-in demo outputs. Uploaded types are restricted by
+the allow-list (§4.5) and each shipped adapter now constrains what it reports as the mime of a
+generated artifact: ComfyUI sniffs PNG/JPEG/GIF/WebP magic bytes and never passes through
+`image/svg+xml` or other declared types (`1e29f6d`), and the TTS adapter folds known audio types
+onto a canonical allowlist, sniffs generic replies and rejects explicit non-audio replies
+(`00c8ca8`). The demo engines emit WAV audio and SVG posters by design; the runner still stores
+`result.mime` unconstrained and `artifacts.saveBuffer` accepts any mime, so the serving layer
+must not trust the stored type. Serving generated bytes inline with a script-capable or
+unexpected stored type on the app origin would be stored XSS if a user opens the URL directly.
 
 Controls (specified in `docs/SPEC.md` §8, to be verified in `src/server.js` as it lands):
 
@@ -268,9 +278,17 @@ engine names, prompts and workflow JSON are never interpreted by a shell.
   can read the directory can read every prompt, upload and output.
 - Recommended: run under a dedicated user with a data directory mode `0700` (the systemd unit
   uses `UMask=0077`; the container runs as the unprivileged `node` user with `/data` as the only
-  writable path). New artifact directories are created `0700` and stored artifact files `0600`
-  on POSIX (`mode` option; no-op on Windows), so with the plain CLI other local users cannot
-  read the artifacts even under umask `022` (SR-007, fixed in `09cd715`).
+  writable path). New data and artifact directories are created `0700`, stored artifact files
+  `0600`, and the SQLite database with its `-wal`/`-shm` sidecars `0600` on POSIX (`mode` option
+  on creation, best-effort `chmod` for the database files; no-op on Windows), so with the plain
+  CLI other local users cannot read prompts, uploads or outputs even under umask `022` (SR-007,
+  fixed in `09cd715`, verified in `src/artifacts.js:286,326`, `src/store.js:157-185`,
+  `src/server.js:361`).
+- Upgrading from an earlier 0.1.x build: `mkdir` modes only apply when a directory is created
+  and the artifact directory is not `chmod`-ed afterwards, so `<data>` and `<data>/artifacts`
+  that already existed with wider modes stay wider (new files inside them are still `0600`).
+  Run `chmod 700 <data> <data>/artifacts` once after upgrading, or start with a fresh data
+  directory.
 - SQLite is opened with `foreign_keys = ON` and parameterized statements; JSON columns are
   serialized, not interpolated into SQL.
 - Backups, disk images, swap and crash dumps are outside jackfield's control and may retain
@@ -285,17 +303,17 @@ engine names, prompts and workflow JSON are never interpreted by a shell.
 | Unauthorized API use when token set | Token checked on every route before routing; `timingSafeEqual` compare; opaque HttpOnly cookie (HMAC-derived, never the raw token); `?token=` only on GET/HEAD | In place (`src/server.js`; SR-001, SR-004 fixed in `470de3b`) |
 | Token leaks via `?token=` redirect or errors | 303 to same-path URL with token stripped; no echo in errors/banner | In place (`src/server.js`, `src/cli.js`) |
 | XSS via pipeline/engine/run/model text in UI | `textContent` only, strict CSP, `nosniff` | Server headers in place; `src/ui/app.js` not on `main` yet (pending review) |
-| Stored XSS via artifact (SVG, engine-declared HTML) | Sandbox CSP + `nosniff` on artifact responses; mime allow-list on serve, inline only for image/audio | Sandbox CSP in place; type allow-list pending (SR-003, SR-013) |
+| Stored XSS via artifact (SVG, engine-declared HTML) | Sandbox CSP + `nosniff` on artifact responses; mime allow-list on serve, inline only for image/audio; adapters constrain generated types | Sandbox CSP in place; adapters constrained (SR-013 fixed at adapter layer, `1e29f6d`, `00c8ca8`); serving allow-list and runner/buffer normalization pending (SR-003, SR-013 residual) |
 | Path traversal via artifact ids / `?name=` | Id regex, path containment check, name sanitizer, `Content-Disposition` encoding | In place (`src/artifacts.js`; `src/runner.js` resolves `stt` refs only via `artifacts.read`) |
 | Malicious upload (type, size, name) | Mime allow-list, 20 MB streaming cap, empty rejection, name sanitization | In place (`src/artifacts.js`, `src/server.js`) |
 | Hostile engine: huge bodies, header abuse | Timeouts, response size caps, capped error strings | Caps applied after full buffering in `http.js` only — streaming caps pending (SR-002, HIGH); all adapters go through `http.js` |
 | Hostile engine redirects request elsewhere | `redirect: "error"` in `http.js`, used by every adapter | In place (`src/engines/http.js`; SR-011 fixed in `5e0a959`, SR-012 fixed in `51585b1`) |
-| Hostile engine picks artifact mime (`text/html`, `image/svg+xml`) | Artifact CSP `sandbox` + `nosniff`; mime allow-list on serve | CSP in place; ComfyUI accepts any `image/*`, TTS accepts the response header and the runner stores it with `kind: "audio"/"image"` (SR-013, see SR-003) |
+| Hostile engine picks artifact mime (`text/html`, `image/svg+xml`) | Artifact CSP `sandbox` + `nosniff`; mime allow-list on serve | CSP in place; ComfyUI sniffs raster bytes and TTS rejects non-audio types (SR-013 fixed at adapter layer, `1e29f6d`, `00c8ca8`); the runner still passes `result.mime` through and serve-side allow-list is pending (SR-003) |
 | Hostile engine returns huge chat/transcript text or model names | Runner caps text output and engine-returned model names before storing/broadcasting | Not in place (SR-014): `src/runner.js` stores and streams `result.text` and `result.model` verbatim |
 | SSRF beyond configured engines | Discovery probes are fixed loopback ports only; engine URLs only set by token holder | In place (`src/engines/registry.js`) |
 | Resource exhaustion (SSE, connections, body, history) | 24 SSE clients, 256 connections, 20 s/30 s timeouts, 512 KB JSON body, 300 run history cap, 4 MB per-client SSE queue guard | In place (`src/server.js`); per-run output size pending SR-014 |
 | Brute force of token | 144-bit token, no lockout needed; local-first | By design |
-| Other local users reading data | Dedicated user, `0700` data/artifact dirs, `0600` artifact files and database, `UMask=0077` in systemd unit, container non-root | In place (SR-007 fixed in `09cd715`) |
+| Other local users reading data | Dedicated user, `0700` data/artifact dirs, `0600` artifact files, database and WAL/SHM sidecars, `UMask=0077` in systemd unit, container non-root | In place for directories and files created by this version (SR-007 fixed in `09cd715`, verified); pre-existing directories keep their old modes until `chmod 700` (§4.10) |
 | Token in process list / logs | Prefer `JACKFIELD_TOKEN` env or env file; unit file uses `EnvironmentFile`; banner never echoes | In place (`packaging/jackfield.service`, `src/cli.js`) |
 | Prompt leakage into stored errors | Short error strings (≤ 400 chars, no stack), rendered as text | In place (`http.js` caps engine error echoes; `runner.js` `formatError` verified) |
 
@@ -351,7 +369,9 @@ For each file that lands on `main`, the security review checks:
   stack; text output: **missing, SR-014**), engine-returned model length, artifact id
   validation for `stt` inputs (verified: resolved through `artifacts.read`, which enforces
   `^art_[a-z0-9]{6,32}$`), artifact kind checks (`audio/` prefix for `stt`, verified),
-  engine-declared mime normalization (SR-013), no stack in `run.error`.
+  engine-declared mime normalization (verified at the adapter layer: ComfyUI/audio constrain the
+  mime; missing in the runner, SR-013 residual), model-lookup errors surfaced in `run.error` via
+  `formatError` (<= 400 chars, no stack), no stack in `run.error`.
 - `src/template.js`: single-pass `render`, own-property lookups only (verified); no ReDoS
   (`/\{\{([^{}]*)\}\}/g`, linear).
 - `src/demo.js`: poster SVG contains only clamped numeric dimensions/seed and palette colours,
