@@ -2329,9 +2329,55 @@ const SMALL_TALK_CAPABILITIES = [
   /^help$/,
 ];
 
-function smallTalkKind(prompt) {
+const SMALL_TALK_JOKE = [
+  /^(?:please\s+)?(?:tell|give|share|read)\s+(?:(?:me|us)\s+)?(?:a\s+|one\s+|another\s+)?(?:(?:short|quick|good|funny|clean)\s+)*joke(?:\s+about\s+(.+))?$/,
+  /^(?:please\s+)?(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:tell|give|share|read)\s+(?:(?:me|us)\s+)?(?:a\s+|one\s+|another\s+)?(?:(?:short|quick|good|funny|clean)\s+)*joke(?:\s+about\s+(.+))?$/,
+  /^(?:please\s+)?(?:do\s+you\s+)?know\s+(?:any|a|some)\s+(?:(?:good|funny|short|clean)\s+)*jokes?(?:\s+about\s+(.+))?$/,
+  /^(?:please\s+)?(?:(?:have|got)\s+you\s+got\s+|(?:have|got)\s+you\s+|got\s+)(?:(?:any|a|some)\s+)?(?:(?:good|funny|short|clean)\s+)*jokes?(?:\s+about\s+(.+))?$/,
+  /^(?:please\s+)?(?:what(?:'s|\s+is)\s+(?:a|one)\s+(?:(?:good|funny|short|clean)\s+)*joke|(?:a\s+)?joke(?:\s+please)?|make\s+me\s+laugh|say\s+something\s+funny|something\s+funny|tell\s+(?:me\s+)?something\s+funny)(?:\s+about\s+(.+))?$/,
+];
+const SCRIPTED_JOKES = [
+  {
+    topic: /\b(?:programm(?:er|ers|ing)|cod(?:e|er|ers|ing)|software|developer|developers|computer|computers|tech|engineer|debug(?:ging)?)\b/i,
+    setup: "Why do programmers prefer dark mode?",
+    punchline: "Because light attracts bugs.",
+  },
+  {
+    topic: /\b(?:coffee|tea|espresso)\b/i,
+    setup: "I told my coffee a joke.",
+    punchline: "It didn't laugh, but it did perk up.",
+  },
+  {
+    topic: /\b(?:cat|cats|kitten|kittens)\b/i,
+    setup: "Why did the cat sit on the computer?",
+    punchline: "To keep an eye on the mouse.",
+  },
+  {
+    topic: /\b(?:dog|dogs|puppy|puppies)\b/i,
+    setup: "Why did the dog sit in the shade?",
+    punchline: "It didn't want to be a hot dog.",
+  },
+  {
+    topic: /\b(?:meeting|meetings|work|office|job)\b/i,
+    setup: "Why did the meeting go to therapy?",
+    punchline: "It had too many unresolved issues.",
+  },
+  {
+    topic: /\b(?:pizza|food|lunch|dinner|pasta|noodle|noodles)\b/i,
+    setup: "I wanted to tell a pizza joke.",
+    punchline: "But it was too cheesy.",
+  },
+];
+const GENERAL_JOKES = [
+  ["Why did the scarecrow win an award?", "Because it was outstanding in its field."],
+  ["Why did the bicycle fall over?", "It was two-tired."],
+  ["What do you call a fake noodle?", "An impasta."],
+  ["Why did the math book look sad?", "It had too many problems."],
+];
+
+function smallTalkText(prompt) {
   let s = cleanText(prompt).replace(/\r/g, "").trim().toLowerCase();
-  if (!s || s.length > 80) return "";
+  if (!s || s.length > 80) return { text: "", sawGreeting: false };
   // Only text that actually opened with a greeting counts as small talk once stripped: a prompt
   // that is nothing but punctuation ("?", "...", "!!!") is not a hello.
   let sawGreeting = false;
@@ -2343,9 +2389,16 @@ function smallTalkKind(prompt) {
   }
   s = s
     .replace(/^quick question\s*[:,-]\s*/, "")
+    .replace(/[\s,]+\bplease[\s.!?…]*$/, "")
     .replace(/^[\s"'“”]+|["'“”?\s.!…,]+$/g, "")
     .trim();
+  return { text: s, sawGreeting };
+}
+
+function smallTalkKind(prompt) {
+  const { text: s, sawGreeting } = smallTalkText(prompt);
   if (!s) return sawGreeting ? "greeting" : "";
+  if (SMALL_TALK_JOKE.some((re) => re.test(s))) return "joke";
   if (SMALL_TALK_IDENTITY.some((re) => re.test(s))) return "identity";
   if (SMALL_TALK_CAPABILITIES.some((re) => re.test(s))) return "capabilities";
   if (SMALL_TALK_GREETING.test(s)) return "greeting";
@@ -2385,6 +2438,35 @@ function demoGreetingReply() {
     "",
     DEMO_NOTE_QUESTION,
   ].join("\n");
+}
+
+function jokeTopic(prompt) {
+  const { text } = smallTalkText(prompt);
+  if (!text) return "";
+  for (const re of SMALL_TALK_JOKE) {
+    const match = re.exec(text);
+    if (match) return (match[1] || "").replace(/[\s?.!,;:]+$/g, "").trim();
+  }
+  return "";
+}
+
+function demoJokeReply(prompt) {
+  const topic = jokeTopic(prompt);
+  let joke = null;
+  let fallback = "";
+  if (topic) {
+    const matched = SCRIPTED_JOKES.find((entry) => entry.topic.test(topic));
+    if (matched) joke = [matched.setup, matched.punchline];
+    else {
+      const shown = trimToWord(topic.replace(/^[\s"'“”]+|[\s"'“”?.!]+$/g, ""), 48);
+      if (shown) fallback = `I don't have a scripted joke about ${shown} in my fixed list, so here is a general one instead.`;
+    }
+  }
+  if (!joke) joke = GENERAL_JOKES[hashString(topic || cleanText(prompt)) % GENERAL_JOKES.length];
+  const lines = ["The demo engine keeps a small fixed list of jokes; here is one of them:"];
+  if (fallback) lines.push("", fallback);
+  lines.push("", `${joke[0]} ${joke[1]}`, "", DEMO_NOTE_QUESTION);
+  return lines.join("\n");
 }
 
 // Notes pasted as several statements can end with a question ("... Should we move the release?
@@ -2436,6 +2518,7 @@ function buildChatReply(system, prompt) {
   if (summaryBody) return summaryReply(summaryBody);
 
   const smallTalk = smallTalkKind(core);
+  if (smallTalk === "joke") return demoJokeReply(core);
   if (smallTalk === "identity") return demoIdentityReply();
   if (smallTalk === "capabilities") return demoCapabilitiesReply();
   if (smallTalk === "greeting") return demoGreetingReply();

@@ -263,7 +263,15 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    "Are you a real AI?" or "Are you a demo?" answer with a plain statement that the demo engine is
    a rule-based simulator, not a real language model, and name the four demo models. "What can
    you do?", "How can you help me?", "What can I ask you?" or a bare "help" list the four
-   simulated capabilities with what each one really does. A greeting that opens a real task
+   simulated capabilities with what each one really does. Joke requests ("Tell me a joke",
+   "Make me laugh", "Say something funny", "Know any good jokes?", "What is a good joke?")
+   instead get a short scripted joke from the demo's small fixed list, with the honest note once.
+   A named topic picks a matching joke ("Tell me a joke about programmers" answers with the dark
+   mode joke), while a topic outside the list is admitted rather than invented ("I don't have a
+   scripted joke about volcanoes in my fixed list, so here is a general one instead.") before a
+   general joke. A real task still wins ("Tell me a joke about the launch then extract action
+   items: …" extracts), and a question that only mentions jokes ("What is a good joke tool for a
+   small team?") stays a question. A greeting that opens a real task
    ("Hi, can you summarize this: …", "Hey, extract action items: …", "Hi, how do I …?") is not
    small talk: the greeting is treated as address and the rest is routed normally (summarized,
    extracted, answered as a question), and "Hello, please draft a reply to Sam: Thanks for the

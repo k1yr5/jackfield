@@ -2801,3 +2801,68 @@ test("chat also answers imperative arithmetic requests without a question mark",
   const notes = await demo.chat({ prompt: "Calculate the shipping cost.\n- Priya will send the quote by Friday" });
   assert.match(notes.text, /^Here is a short, structured take/, "plain notes stay on the generic branch");
 });
+
+test("chat tells scripted jokes honestly instead of routing them to the advice shape", async () => {
+  const generalJokes = [
+    "Why did the scarecrow win an award? Because it was outstanding in its field.",
+    "Why did the bicycle fall over? It was two-tired.",
+    "What do you call a fake noodle? An impasta.",
+    "Why did the math book look sad? It had too many problems.",
+  ];
+  for (const prompt of [
+    "Tell me a joke",
+    "Tell me a joke?",
+    "Tell me another joke, please",
+    "Can you tell me a short joke?",
+    "Say something funny",
+    "Make me laugh",
+    "Know any good jokes?",
+    "Have you got any good jokes?",
+    "What is a good joke?",
+    "Tell me a joke.",
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^The demo engine keeps a small fixed list of jokes; here is one of them:\n\n/, prompt);
+    assert.ok(generalJokes.some((joke) => res.text.includes(joke)), `${prompt}: ${res.text}`);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+    assert.ok(!res.text.includes("Your question touches on"), prompt);
+    assert.ok(!res.text.includes("A useful way to approach it"), prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for ${prompt}`);
+  }
+
+  const cases = [
+    "Tell me a joke about programmers",
+    "Can you share a funny joke about software?",
+    "Know any jokes about code?",
+    ["Tell me a joke about cats", "Why did the cat sit on the computer? To keep an eye on the mouse."],
+    ["Hi, tell me a joke about dogs", "Why did the dog sit in the shade? It didn't want to be a hot dog."],
+    ["Have you got any good jokes about coffee?", "I told my coffee a joke. It didn't laugh, but it did perk up."],
+    ["Make me laugh about meetings", "Why did the meeting go to therapy? It had too many unresolved issues."],
+    ["What is a good joke about pizza?", "I wanted to tell a pizza joke. But it was too cheesy."],
+  ];
+  for (const entry of cases) {
+    const [prompt, expected] = Array.isArray(entry)
+      ? entry
+      : [entry, "Why do programmers prefer dark mode? Because light attracts bugs."];
+    const res = await demo.chat({ prompt });
+    assert.ok(res.text.includes(expected), `${prompt}: ${res.text}`);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for ${prompt}`);
+  }
+
+  // A topic outside the fixed list is admitted rather than invented, then a general joke follows.
+  const unknown = await demo.chat({ prompt: "Tell me a joke about volcanoes" });
+  assert.ok(
+    unknown.text.includes("I don't have a scripted joke about volcanoes in my fixed list, so here is a general one instead."),
+    unknown.text
+  );
+  assert.ok(generalJokes.some((joke) => unknown.text.includes(joke)), unknown.text);
+  assert.equal(unknown.text.split(DEMO_NOTE).length - 1, 1);
+
+  // Real tasks still win over a joke request, and a question that mentions jokes stays a question.
+  const tasks = await demo.chat({ prompt: "Tell me a joke about the launch then extract action items: - Ana will send the deck" });
+  assert.match(tasks.text, /^Action items\n1\. Ana will send the deck/);
+  const tool = await demo.chat({ prompt: "What is a good joke tool for a small team?" });
+  assert.match(tool.text, /^Your question touches on/);
+  assert.ok(!tool.text.includes("fixed list of jokes"));
+});
