@@ -49,14 +49,22 @@ function createFakeStore({ engines = [], pipelines = [] } = {}) {
 function createFakeArtifacts(initial = {}) {
   const files = new Map(Object.entries(initial));
   const saves = [];
+  const removals = [];
   let seq = 0;
   return {
     files,
     saves,
+    removals,
     read(id) {
       const found = files.get(id);
       if (!found) return null;
       return { id, buffer: found.buffer, mime: found.mime, name: found.name };
+    },
+    remove(id) {
+      if (!files.has(id)) return false;
+      removals.push(id);
+      files.delete(id);
+      return true;
     },
     saveBuffer(input) {
       seq += 1;
@@ -165,7 +173,7 @@ async function waitFor(store, runId, predicate = (r) => ["succeeded", "failed", 
   for (;;) {
     const run = store.getRun(runId);
     if (run && predicate(run)) return run;
-    if (Date.now() > deadline) throw new Error(`timed out waiting for run ${runId}; last status ${run && run.status}`);
+    if (Date.now() > deadline) throw new Error(`timed out waiting for run ${runId}; last status ${run && run.status}${run && run.error ? " (" + run.error + ")" : ""}`);
     await sleep(2);
   }
 }
@@ -1224,6 +1232,94 @@ test("cancel while tts is in flight saves no artifact and marks the step cancell
   assert.equal(typeof run.steps[0].durationMs, "number");
   assert.equal(run.steps[1].startedAt, null);
   assert.equal(emitted[emitted.length - 1].status, "cancelled");
+});
+
+test("cancel while tts is saving removes the fresh artifact and leaves no step output", async () => {
+  let releaseSave = null;
+  const artifacts = createFakeArtifacts();
+  const realSave = artifacts.saveBuffer.bind(artifacts);
+  artifacts.saveBuffer = (input) =>
+    new Promise((resolve) => {
+      releaseSave = () => resolve(realSave(input));
+    });
+  const store = createFakeStore({
+    engines: [engine("eng_tts", "tts", { config: { defaultModel: "voice-1" } })],
+    pipelines: [
+      pipeline("pip_tts_save_cancel", [
+        { id: "voice", type: "tts", title: "Say", text: "hello there" },
+        { id: "out", type: "output", title: "Out", value: "{{steps.voice.artifact}}" },
+      ]),
+    ],
+  });
+  const speakAdapter = makeAdapter({ speak: () => ({ audio: Buffer.from("RIFF-audio"), mime: "audio/wav", model: "voice-1" }) });
+  const runner = createRunner({
+    store,
+    artifacts,
+    registry: createFakeRegistry({ adapters: { tts: speakAdapter } }),
+    demo: false,
+    emit: () => {},
+  });
+  const started = runner.startRun({ pipelineId: "pip_tts_save_cancel", inputs: {} });
+  await waitFor(store, started.id, (r) => typeof releaseSave === "function");
+  assert.equal(runner.cancel(started.id), true);
+  releaseSave();
+  const run = await waitFor(store, started.id);
+
+  assert.equal(run.status, "cancelled");
+  assert.equal(run.output, null);
+  assert.deepEqual(run.steps.map((s) => s.status), ["cancelled", "cancelled"]);
+  assert.equal(run.steps[0].output, null);
+  assert.equal(artifacts.saves.length, 1);
+  assert.deepEqual(artifacts.removals, [artifacts.saves[0].id], "the artifact saved after cancel is removed again");
+  assert.equal(artifacts.files.size, 0, "no orphan artifact stays in the store");
+});
+
+test("cancel while image is saving removes the artifact; artifacts without a remover still cancel cleanly", async () => {
+  for (const withRemover of [true, false]) {
+    let releaseSave = null;
+    const artifacts = createFakeArtifacts();
+    if (!withRemover) delete artifacts.remove;
+    const realSave = artifacts.saveBuffer.bind(artifacts);
+    artifacts.saveBuffer = (input) =>
+      new Promise((resolve) => {
+        releaseSave = () => resolve(realSave(input));
+      });
+    const store = createFakeStore({
+      engines: [engine("eng_img", "a1111", { config: { defaultModel: "sdxl" } })],
+      pipelines: [
+        pipeline("pip_img_save_cancel", [
+          { id: "poster", type: "image", title: "Paint", prompt: "a bench", width: 640, height: 480 },
+          { id: "out", type: "output", title: "Out", value: "{{steps.poster.artifact}}" },
+        ]),
+      ],
+    });
+    const imageAdapter = makeAdapter({
+      generate: () => ({ image: Buffer.from("<svg/>"), mime: "image/svg+xml", width: 640, height: 480, seed: 7 }),
+    });
+    const runner = createRunner({
+      store,
+      artifacts,
+      registry: createFakeRegistry({ adapters: { a1111: imageAdapter } }),
+      demo: false,
+      emit: () => {},
+    });
+    const started = runner.startRun({ pipelineId: "pip_img_save_cancel", inputs: {} });
+    await waitFor(store, started.id, (r) => typeof releaseSave === "function");
+    assert.equal(runner.cancel(started.id), true);
+    releaseSave();
+    const run = await waitFor(store, started.id);
+
+    assert.equal(run.status, "cancelled");
+    assert.equal(run.output, null);
+    assert.deepEqual(run.steps.map((s) => s.status), ["cancelled", "cancelled"]);
+    assert.equal(run.steps[0].output, null);
+    assert.equal(run.error, null);
+    assert.equal(artifacts.saves.length, 1);
+    if (withRemover) {
+      assert.deepEqual(artifacts.removals, [artifacts.saves[0].id]);
+      assert.equal(artifacts.files.size, 0);
+    }
+  }
 });
 
 test("tts and image default text/prompt to {{prev}}, and output passes a whole step ref through", async () => {

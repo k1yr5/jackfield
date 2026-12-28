@@ -438,6 +438,21 @@ function createRunner(options = {}) {
     }
   }
 
+  // A cancelled step must not leave a saved artifact behind: when the cancel flag is seen after
+  // artifacts.saveBuffer resolves, the fresh artifact is removed again (best effort).
+  function discardArtifact(saved) {
+    if (!saved || typeof saved !== "object" || typeof saved.id !== "string" || !saved.id) return;
+    for (const name of ["remove", "removeArtifact", "deleteArtifact", "delete"]) {
+      if (typeof artifacts[name] !== "function") continue;
+      try {
+        artifacts[name](saved.id);
+        return;
+      } catch {
+        // try the next remover
+      }
+    }
+  }
+
   // ----- registry and adapter access -----
 
   function demoModeEnabled() {
@@ -958,7 +973,10 @@ function createRunner(options = {}) {
       const mime = mediaMime("audio", result.mime, "audio/wav");
       const name = `${def.id}${extForMime(mime)}`;
       const saved = await artifacts.saveBuffer({ buffer: result.audio, mime, kind: "audio", name, runId: state.run.id, stepId: def.id });
-      if (state.cancelled) return { cancelled: true };
+      if (state.cancelled) {
+        discardArtifact(saved);
+        return { cancelled: true };
+      }
       if (!saved || typeof saved !== "object" || !saved.id) throw new Error("The audio artifact could not be saved.");
       const usedModel = capModel(result.model) || model;
       state.run.steps[index].model = usedModel;
@@ -1001,7 +1019,10 @@ function createRunner(options = {}) {
       width: outWidth,
       height: outHeight,
     });
-    if (state.cancelled) return { cancelled: true };
+    if (state.cancelled) {
+      discardArtifact(saved);
+      return { cancelled: true };
+    }
     if (!saved || typeof saved !== "object" || !saved.id) throw new Error("The image artifact could not be saved.");
     const usedModel = capModel(result.model);
     if (usedModel) state.run.steps[index].model = usedModel;
