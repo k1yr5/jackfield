@@ -52,4 +52,8 @@ EXPOSE 4340
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
   CMD ["node", "-e", "const http=require('http');const token=process.env.JACKFIELD_TOKEN||'';const req=http.get({host:'127.0.0.1',port:4340,path:'/api/healthz',headers:token?{'X-Jackfield-Token':token}:{}},res=>{let body='';res.setEncoding('utf8');res.on('data',chunk=>{body+=chunk});res.on('end',()=>{if(!token){process.exit(res.statusCode===401?0:1);return}let data;try{data=JSON.parse(body)}catch{process.exit(1);return}process.exit(data&&data.ok===true&&data.name==='jackfield'?0:1)})});req.setTimeout(2500,()=>{req.destroy();process.exit(1)});req.on('error',()=>process.exit(1))"]
 
+# The base image ships a docker-entrypoint wrapper meant for root-to-node privilege dropping.
+# This image is already USER node, so drop the wrapper and exec the bundle directly as PID 1.
+ENTRYPOINT []
+
 CMD ["node", "jackfield.js", "--host", "0.0.0.0", "--port", "4340", "--no-open", "--data", "/data"]

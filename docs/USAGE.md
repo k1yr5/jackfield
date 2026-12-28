@@ -158,6 +158,21 @@ If you must expose the port, put a TLS-terminating reverse proxy in front of jac
 Running `jackfield.js` directly is the whole install. The repository also carries packaging for machines that prefer something else; all of it runs the same single-file server.
 
 - **Installer script (`scripts/install.sh`).** Downloads `jackfield.js` for `main` (or `VERSION=<tag or branch>`) and puts it at `/usr/local/bin/jackfield` when that directory is writable, otherwise at `./jackfield.js`. Set `DEST=<path>` to choose a destination file, or a directory ending in `/`. It needs Node.js 22.5 or newer and `curl` or `wget`, and does not run npm. Add `SHA256=<64 hex characters>` to check the download against a digest you trust before installing; a mismatch stops the install and leaves any existing file untouched (needs `sha256sum`, `shasum` or `openssl`). The header of the script shows the download and verification commands if you prefer to read it before running it.
+- **GitHub Container Registry (`ghcr.io/k1yr5/jackfield`).** The release image is built for `linux/amd64` and `linux/arm64`, with tags `0.1.0`, `0.1`, `latest` and `sha-<short commit>`. It carries the same bundle, `/data` volume, token handling and health check as the Dockerfile above:
+
+  ```bash
+  docker run --rm -p 127.0.0.1:4340:4340 -v jackfield-data:/data \
+    -e JACKFIELD_TOKEN="$(openssl rand -hex 24)" ghcr.io/k1yr5/jackfield:0.1.0
+  ```
+
+- **GitHub Packages (`@k1yr5/jackfield`).** The npm package installs the `jackfield` command from `https://npm.pkg.github.com`:
+
+  ```bash
+  npm install -g @k1yr5/jackfield --registry=https://npm.pkg.github.com
+  jackfield --demo
+  ```
+
+  GitHub Packages requires an authenticated npm client even for public packages. Add a `~/.npmrc` with `@k1yr5:registry=https://npm.pkg.github.com` and `//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}` (a token with `read:packages`), then run `npm install -g @k1yr5/jackfield`. The package has no dependencies; `jackfield.js` is the same single file as the release asset.
 - **Docker (`Dockerfile`).** `docker build -t jackfield .`, then:
 
   ```bash

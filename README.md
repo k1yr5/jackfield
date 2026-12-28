@@ -84,7 +84,7 @@ Or copy the single file `jackfield.js` anywhere and run `node jackfield.js --dem
 a starter such as *Voice memo → summary* or *Prompt → image*, and press **Run**. Data lands in
 `./jackfield-data` unless you pass `--data <dir>`.
 
-Prefer a container or a service? `Dockerfile`, `docker-compose.yml`, `packaging/jackfield.service` and `scripts/install.sh` are in the repository; [docs/USAGE.md](docs/USAGE.md#install-and-packaging) has the commands.
+Prefer a container, a package or a service? `ghcr.io/k1yr5/jackfield` is published for linux/amd64 and linux/arm64, `@k1yr5/jackfield` is on GitHub Packages (npm), and `Dockerfile`, `docker-compose.yml`, `packaging/jackfield.service` and `scripts/install.sh` are in the repository; [docs/USAGE.md](docs/USAGE.md#install-and-packaging) has the commands.
 
 ## Connect your real engines
 

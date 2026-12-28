@@ -1,14 +1,41 @@
 {
-  "name": "jackfield",
+  "name": "@k1yr5/jackfield",
   "version": "0.1.0",
-  "private": true,
   "description": "Plug your local models together: a single-file, zero-dependency workbench for local LLM, speech and image engines.",
   "license": "MIT",
+  "author": "k1yr5",
+  "homepage": "https://github.com/k1yr5/jackfield#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/k1yr5/jackfield.git"
+  },
+  "bugs": {
+    "url": "https://github.com/k1yr5/jackfield/issues"
+  },
+  "keywords": [
+    "local-ai",
+    "ollama",
+    "comfyui",
+    "whisper",
+    "tts",
+    "pipelines",
+    "self-hosted",
+    "zero-dependency"
+  ],
   "bin": {
     "jackfield": "./jackfield.js"
   },
+  "files": [
+    "jackfield.js",
+    "CHANGELOG.md",
+    "docs/screenshots",
+    "docs/assets/hero.png"
+  ],
   "engines": {
     "node": ">=22.5.0"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
   },
   "scripts": {
     "build": "node scripts/build.mjs",
