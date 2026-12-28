@@ -222,7 +222,7 @@ function formatError(err) {
   }
   let msg = kept.join(" ").replace(/\s+/g, " ").trim();
   if (!msg) msg = "Something went wrong.";
-  if (msg.length > MAX_ERROR) msg = msg.slice(0, MAX_ERROR - 3) + "...";
+  msg = capText(msg, MAX_ERROR, "...");
   return msg;
 }
 
@@ -696,7 +696,10 @@ function createRunner(options = {}) {
         if (typeof reg.modelsFor === "function") {
           try {
             const filtered = reg.modelsFor(status && status.status ? status.status : status, capability);
-            if (Array.isArray(filtered) && filtered.length) models = filtered;
+            // An empty filtered list is an answer too: the registry has no model for this
+            // capability, so the unfiltered status models (which may belong to another
+            // capability) must not leak through as a fallback choice.
+            if (Array.isArray(filtered)) models = filtered;
           } catch {
             // keep the unfiltered list
           }

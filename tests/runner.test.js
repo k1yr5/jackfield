@@ -2263,3 +2263,60 @@ test("error trimming: 400 chars are kept as-is, longer errors end in ... at exac
   assert.equal(thrown.error, "string boom");
   assert.ok(!thrown.error.includes("hidden"));
 });
+
+test("error trimming never splits a surrogate pair at the 400-character boundary", async () => {
+  const adapter = makeAdapter({
+    chat: () => {
+      throw new Error("e".repeat(396) + "\u{1F600}" + "tail");
+    },
+  });
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: "m" } })],
+    pipelines: [pipeline("pip_emoji", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi" }])],
+  });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { ollama: adapter } }),
+    demo: false,
+    emit: () => {},
+  });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_emoji", inputs: {} }).id);
+  assert.equal(run.status, "failed");
+  assert.equal(run.error, "e".repeat(396) + "...");
+  assert.ok(run.error.length <= 400);
+  assert.ok(!/[\uD800-\uDFFF]/.test(run.error), "error must not end in a lone surrogate");
+});
+
+test("modelsFor answers with an empty list: status models from another capability are not used", async () => {
+  const runWith = async (listModels) => {
+    const adapter = makeAdapter({ chat: (args) => ({ text: "ok", model: args.model }) });
+    adapter.listModels = listModels;
+    const store = createFakeStore({
+      engines: [engine("eng_llm", "ollama")],
+      pipelines: [pipeline("pip_m", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi" }])],
+    });
+    const registry = createFakeRegistry({ adapters: { ollama: adapter }, models: { ollama: ["demo-canvas-1", "other-capability-model"] } });
+    registry.modelsFor = (status, capability) => (capability === "llm" ? [] : status.models.map((m) => m.id));
+    const runner = createRunner({ store, artifacts: createFakeArtifacts(), registry, demo: false, emit: () => {} });
+    return { run: await waitFor(store, runner.startRun({ pipelineId: "pip_m", inputs: {} }).id), adapter };
+  };
+
+  const fallback = await runWith(async () => ({ models: [{ id: "adapter-list-model" }] }));
+  assert.equal(fallback.run.status, "succeeded", fallback.run.error || "");
+  assert.equal(fallback.run.steps[0].model, "adapter-list-model");
+  assert.equal(fallback.adapter.calls[0].model, "adapter-list-model");
+
+  const emptyAdapterList = makeAdapter({ chat: () => ({ text: "never", model: "never" }) });
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama")],
+    pipelines: [pipeline("pip_m", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi" }])],
+  });
+  const registry = createFakeRegistry({ adapters: { ollama: emptyAdapterList }, models: { ollama: ["other-capability-model"] } });
+  registry.modelsFor = () => [];
+  const runner = createRunner({ store, artifacts: createFakeArtifacts(), registry, demo: false, emit: () => {} });
+  const failed = await waitFor(store, runner.startRun({ pipelineId: "pip_m", inputs: {} }).id);
+  assert.equal(failed.status, "failed");
+  assert.match(failed.error, /no model/i);
+  assert.equal(emptyAdapterList.calls.length, 0, "the engine must not be called with another capability's model");
+});
