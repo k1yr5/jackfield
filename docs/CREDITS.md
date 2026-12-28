@@ -26,7 +26,6 @@ were created for this project and are distributed under the same license.
 | `docs/assets/illustrations/radio.png` | 1200 × 900 | Mid-century tabletop radio in muted blue with mustard five-slot speaker panel, cream round tuning dial and two knobs, beside one closed teal rolled cable coil |
 | `docs/assets/illustrations/books.png` | 1200 × 900 | Stack of three blank-spined hardback books in mustard, orange and muted blue with a teal swallowtail ribbon bookmark, beside one closed teal rolled cable coil |
 | `docs/assets/illustrations/globe.png` | 1200 × 900 | Muted-blue desk globe with two plain cream landmasses and a mustard half-meridian on a round mustard base, beside one closed signal-orange rolled cable coil |
-| `docs/assets/illustrations/fruit.png` | 1200 × 900 | Cream ceramic bowl with a lighter-teal band holding three oranges and one green leaf, beside one closed mustard rolled cable coil |
 
 Art direction palette: putty `#EFEAE1`, ink `#1C1B18`, signal orange `#E4572E`, teal `#1E7F78`,
 mustard `#D9A21B`, blue `#4C7FB8`.
