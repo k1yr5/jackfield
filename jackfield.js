@@ -274,7 +274,8 @@ function validateUpload(input) {
   let size = opts.size;
   if (size === undefined && opts.bytes !== undefined) {
     if (typeof opts.bytes === "number") size = opts.bytes;
-    else if (opts.bytes && typeof opts.bytes.length === "number") size = opts.bytes.length;
+    else if (opts.bytes instanceof ArrayBuffer) size = opts.bytes.byteLength;
+    else if (ArrayBuffer.isView(opts.bytes)) size = opts.bytes.byteLength;
   }
   // Accept numeric strings ("123") but nothing stranger.
   if (typeof size === "string" && /^\d+$/.test(size.trim())) size = Number(size.trim());

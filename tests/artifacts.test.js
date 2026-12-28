@@ -420,10 +420,29 @@ describe("validateUpload", () => {
     assert.equal(validateUpload({ mime: "image/svg+xml; charset=utf-8", size: 1 }).mime, "image/svg+xml");
   });
 
-  test("accepts bytes as a Buffer or a number", () => {
+  test("accepts bytes as a Buffer, typed array, ArrayBuffer or a number", () => {
     assert.equal(validateUpload({ mime: "audio/ogg", bytes: Buffer.alloc(12) }).size, 12);
+    assert.equal(validateUpload({ mime: "audio/ogg", bytes: new Uint8Array([1, 2, 3]) }).size, 3);
+    assert.equal(validateUpload({ mime: "audio/ogg", bytes: new ArrayBuffer(9) }).size, 9);
+    // A view with a non-zero byteOffset counts only its own bytes, not the whole backing store.
+    const backing = new ArrayBuffer(32);
+    assert.equal(validateUpload({ mime: "audio/ogg", bytes: new Uint8Array(backing, 8, 5) }).size, 5);
+    assert.equal(validateUpload({ mime: "audio/ogg", bytes: new DataView(backing, 4, 6) }).size, 6);
     assert.equal(validateUpload({ mime: "audio/ogg", bytes: 7 }).size, 7);
     assert.equal(validateUpload({ mime: "audio/ogg", size: 7, name: "a.ogg" }).name, "a.ogg");
+    // Oversized views are still capped at 20 MB.
+    assert.throws(
+      () => validateUpload({ mime: "audio/ogg", bytes: new Uint8Array(MAX_UPLOAD_BYTES + 1) }),
+      (err) => err.status === 413
+    );
+    // Strings and plain objects are not byte containers; their "length" is not a file size.
+    for (const bytes of ["abc", { length: 5 }, [], true, null, false]) {
+      assert.throws(
+        () => validateUpload({ mime: "audio/ogg", bytes }),
+        (err) => err.status === 400,
+        JSON.stringify(bytes)
+      );
+    }
   });
 
   test("rejects disallowed types with status 415", () => {
