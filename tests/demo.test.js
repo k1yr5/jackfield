@@ -1471,3 +1471,76 @@ test("transcribe does not repeat a lone topic keyword when the filename gives ju
   const again = await demo.transcribe({ file: { buffer: Buffer.alloc(96000), filename: "standup.ogg" } });
   assert.equal(again.text, res.text);
 });
+
+test("chat comparison answers compare the real subjects, not framing words", async () => {
+  const db = await demo.chat({ prompt: "What are the main differences between SQLite and PostgreSQL for a small local app?" });
+  const dbOpen = db.text.split("\n")[0];
+  assert.match(dbOpen, /^Your question touches on sqlite, postgresql, small, and local, /);
+  assert.ok(dbOpen.includes("judge sqlite and postgresql against the same few criteria"), dbOpen);
+  assert.ok(!/\bmain\b/i.test(dbOpen), "framing word 'main' is not treated as a subject");
+  assert.ok(db.text.includes("- Sqlite: note what it is best at"));
+  assert.ok(db.text.includes("- Postgresql: ask the same two questions"));
+  assert.equal(db.text.split(DEMO_NOTE).length - 1, 1);
+  assert.equal((await demo.chat({ prompt: "What are the main differences between SQLite and PostgreSQL for a small local app?" })).text, db.text);
+
+  const key = await demo.chat({ prompt: "What are the key differences between HTTP and HTTPS?" });
+  assert.match(key.text.split("\n")[0], /^Your question touches on http and https, /);
+  assert.ok(key.text.split("\n")[0].includes("judge http and https"));
+  assert.ok(key.text.includes("- Http: note what it is best at"));
+  assert.ok(key.text.includes("- Https: ask the same two questions"));
+
+  const differ = await demo.chat({ prompt: "How do cats and dogs differ?" });
+  const differOpen = differ.text.split("\n")[0];
+  assert.match(differOpen, /^Your question touches on cats and dogs, /);
+  assert.ok(differOpen.includes("judge cats and dogs against the same few criteria"));
+  assert.ok(!/\bdiffer\b/i.test(differOpen), "the verb 'differ' is not treated as a subject");
+  assert.ok(differ.text.includes("- Cats: note what it is best at"));
+  assert.ok(differ.text.includes("- Dogs: ask the same two questions"));
+  assert.equal(differ.text.split(DEMO_NOTE).length - 1, 1);
+  assert.equal((await demo.chat({ prompt: "How do cats and dogs differ?" })).text, differ.text);
+});
+
+test("chat treats explain, describe and walk-me-through prompts as factual unless they ask how to do something", async () => {
+  const factual = [
+    ["Explain why the sky is blue in one paragraph.", /touches on sky and blue, /],
+    ["Describe how a heat pump works.", /touches on heat and pump, /],
+    ["Walk me through how TCP works.", /touches on tcp, /],
+    ["Explain event loops like I'm five.", /touches on event and loops, /],
+  ];
+  for (const [prompt, opening] of factual) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, opening, prompt);
+    assert.ok(res.text.includes("This reads as a factual prompt"), prompt);
+    assert.ok(res.text.includes("a real model would explain"), prompt);
+    assert.ok(!res.text.includes("A useful way to approach it"), prompt);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+  const tcpOpening = (await demo.chat({ prompt: "Walk me through how TCP works." })).text.split("\n")[0];
+  assert.ok(!/\bwalk\b|\bthrough\b/i.test(tcpOpening), "lead-in words are not keywords");
+
+  const howTo = await demo.chat({ prompt: "Explain how to make bread at home." });
+  assert.ok(howTo.text.includes("A useful way to approach it is to name the goal first"), "how-to prompts stay advice");
+  assert.ok(!howTo.text.includes("This reads as a factual prompt"));
+  assert.equal(howTo.text.split(DEMO_NOTE).length - 1, 1);
+});
+
+test("chat keeps good-choice questions in the advice shape and drops near as filler", async () => {
+  for (const prompt of [
+    "What is a good subject line for a reply email?",
+    "What is the best name for a small coffee shop?",
+    "Where is a good place to eat near the station?",
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Your question touches on /, prompt);
+    assert.ok(res.text.includes("A useful way to approach it is to name the goal first"), prompt);
+    assert.ok(!res.text.includes("This reads as a factual prompt"), prompt);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+
+  const place = await demo.chat({ prompt: "Where is a good place to eat near the station?" });
+  assert.match(place.text.split("\n")[0], /^Your question touches on place, eat, and station, /);
+  assert.ok(!/\bnear\b/i.test(place.text.split("\n")[0]), "near is filler, not a topic");
+  assert.ok(!place.text.startsWith("Draft reply"));
+});

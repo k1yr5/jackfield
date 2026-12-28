@@ -986,8 +986,8 @@ const STOP_WORDS = new Set(
     "simple summarize summary bullet bullets extract question questions wondering " +
     "based using use used better best good great thing things stuff really quite much many lot " +
     "lots okay ok hi hello hey over understand understands say says said something anything " +
-    "between difference differences versus vs way ways keep keeps keeping little turn turns turning " +
-    "new actually basically simply bit sort kind " +
+    "between difference differences differ versus vs way ways keep keeps keeping little turn turns turning " +
+    "new actually basically simply bit sort kind main key near walk through " +
     "someone anyone everyone sentences sentence words word paragraph paragraphs one two three " +
     "four five six seven eight nine ten first second third example examples work works working " +
     "i'm i've i'd i'll you're you've you'll we're we've we'll they're they've they'll " +
@@ -1514,11 +1514,11 @@ function questionShape(prompt) {
     return "comparison";
   }
   const goalOrAdvice =
-    /\b(?:should|could|would|ideas?|suggest\w*|recommend\w*|tips?|advice|help\s+me|how\s+to|how\s+(?:do|can|could|should|would)\s+(?:i|we|you)|start|begin|improve|improving|fix|choose|pick|plan|planning|make|making|get|getting|keep|keeping|avoid|deal|good way|best way|worth it)\b/.test(
+    /\b(?:should|could|would|ideas?|suggest\w*|recommend\w*|tips?|advice|help\s+me|how\s+to|how\s+(?:do|can|could|should|would)\s+(?:i|we|you)|start|begin|improve|improving|fix|choose|pick|plan|planning|make|making|get|getting|keep|keeping|avoid|deal|good\s+(?:way|place|time|option|choice|idea|subject|name|title|approach|tool|strategy|routine)|best\s+(?:way|place|time|option|choice|idea|subject|name|title|approach|tool|strategy|routine)|worth it)\b/.test(
       q
     );
   const factualLead =
-    /^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\s+)*(?:why|when|where|who|whom|whose|what\s+(?:is|are|was|were|does|causes|happens|makes)|how\s+(?:does|do|did|is|are)\b|is|are|does|do|did)\b/.test(
+    /^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\s+)*(?:why|when|where|who|whom|whose|what\s+(?:is|are|was|were|does|causes|happens|makes)|how\s+(?:does|do|did|is|are)\b|is|are|does|do|did|explain|describe|tell\s+me\s+about|walk\s+me\s+through)\b/.test(
       q
     );
   return factualLead && !goalOrAdvice ? "factual" : "advice";

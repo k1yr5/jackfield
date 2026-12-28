@@ -134,12 +134,15 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    is a good way to keep patch cables tidy on a small bench?" answers about `patch`, `cables`,
    `tidy` and `small`.
    The three structured thoughts follow the shape of the opening line: a comparison ("difference
-   between X and Y", "compare X vs Y", "which is better") judges both sides against the same
-   criteria ("judge router and modem against the same few criteria"), and a factual prompt ("Why
-   is the sky blue?", "How does a heat pump work?", "When does the workshop open?") says so and
-   sketches an explanation instead of a goal-setting exercise. Advice questions ("How do I …",
-   "Should I …", "What is a good way to …", "Is X worth it …") keep the goal-first structure, and
-   comparison filler (`between`, `difference`, `versus`) never appears in the opening line.
+   between X and Y", "compare X vs Y", "how do X and Y differ", "which is better") judges both
+   sides against the same criteria ("judge sqlite and postgresql against the same few criteria"),
+   and a factual prompt ("Why is the sky blue?", "How does a heat pump work?", "When does the
+   workshop open?", "Explain why …", "Describe how …", "Walk me through …") says so and sketches
+   an explanation instead of a goal-setting exercise. Advice questions ("How do I …", "Should
+   I …", "What is a good way to …", "What is a good subject line …", "Where is a good place to
+   …", "Is X worth it …", "Explain how to …") keep the goal-first structure. Comparison filler
+   (`between`, `difference`, `differences`, `differ`, `versus`), framing words (`main`, `key`,
+   `top`) and weak lead-ins (`walk`, `through`, `near`) never appear in the opening line.
 5. **Anything else** — a short structured take with the first substantive sentence (list
    markers and heading or label lines such as "Meeting notes" or "Attendees: Ana, Bo" are
    skipped while later sentences remain), theme keywords and a suggested next step. List
