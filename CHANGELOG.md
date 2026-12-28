@@ -52,9 +52,10 @@ The first release: one file that connects the local engines you already run.
   after the `?token=` exchange), JSON body limit of 512 KB, upload cap of 20 MB with a MIME
   allow-list, and no telemetry or outbound calls other than to the engines you register.
   Documented in `docs/SECURITY.md` and `docs/THREAT-MODEL.md`.
-- **Packaging and releases.** A multi-arch container image at `ghcr.io/k1yr5/jackfield`
-  (linux/amd64 and linux/arm64) and the `@k1yr5/jackfield` package on GitHub Packages, both
-  published from a release workflow. The repository also carries a Dockerfile with a health
+- **Packaging and releases.** A release workflow (`.github/workflows/publish.yml`) publishes a
+  multi-arch container image to `ghcr.io/k1yr5/jackfield` (linux/amd64 and linux/arm64) and the
+  `@k1yr5/jackfield` npm package to GitHub Packages whenever a GitHub Release is published, or
+  when started by hand from the Actions tab. The repository also carries a Dockerfile with a health
   check that works with or without a supplied token, a Compose file, a hardened systemd unit
   that creates its data directory on first start, and an install script with optional SHA-256
   verification of the download. Continuous integration covers the build check, the tests, the
