@@ -1,0 +1,964 @@
+"use strict";
+
+// Unit tests for src/runner.js (docs/SPEC.md §7.2) using in-memory fakes for the store,
+// artifact storage and engine adapters.
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { createRunner } = require("../src/runner.js");
+
+const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+
+// ---------- fakes ----------
+
+function createFakeStore({ engines = [], pipelines = [] } = {}) {
+  const engineRows = clone(engines);
+  const pipelineRows = new Map(pipelines.map((p) => [p.id, clone(p)]));
+  const runRows = new Map();
+  const updates = [];
+  return {
+    updates,
+    listEngines() {
+      return clone(engineRows);
+    },
+    getPipeline(id) {
+      const p = pipelineRows.get(id);
+      return p ? clone(p) : null;
+    },
+    addRun(run) {
+      const stored = clone(run);
+      runRows.set(stored.id, stored);
+      return clone(stored);
+    },
+    updateRun(id, patch) {
+      const current = runRows.get(id);
+      if (!current) return null;
+      const next = { ...current, ...clone(patch) };
+      runRows.set(id, next);
+      updates.push({ id, patch: clone(patch) });
+      return clone(next);
+    },
+    getRun(id) {
+      const r = runRows.get(id);
+      return r ? clone(r) : null;
+    },
+  };
+}
+
+function createFakeArtifacts(initial = {}) {
+  const files = new Map(Object.entries(initial));
+  const saves = [];
+  let seq = 0;
+  return {
+    files,
+    saves,
+    read(id) {
+      const found = files.get(id);
+      if (!found) return null;
+      return { id, buffer: found.buffer, mime: found.mime, name: found.name };
+    },
+    saveBuffer(input) {
+      seq += 1;
+      const id = "art_" + String(seq).padStart(10, "0");
+      const name = input.name || "artifact.bin";
+      saves.push({ ...input, id });
+      files.set(id, { buffer: input.buffer, mime: input.mime, name });
+      return {
+        id,
+        name,
+        mime: input.mime,
+        kind: input.kind,
+        bytes: input.buffer ? input.buffer.length : 0,
+        width: input.width ?? null,
+        height: input.height ?? null,
+        runId: input.runId,
+        stepId: input.stepId,
+      };
+    },
+  };
+}
+
+const KIND_CAPABILITIES = {
+  ollama: ["llm"],
+  openai: ["llm"],
+  stt: ["stt"],
+  tts: ["tts"],
+  comfyui: ["image"],
+  a1111: ["image"],
+  demo: ["llm", "stt", "tts", "image"],
+};
+
+const DEMO_DEFAULT_MODELS = { llm: "demo-text-1", stt: "demo-whisper-1", tts: "demo-speech-1", image: "demo-canvas-1" };
+
+function createFakeRegistry({ adapters = {}, models = {} } = {}) {
+  const refreshCalls = [];
+  return {
+    refreshCalls,
+    capabilitiesOf(kind) {
+      return KIND_CAPABILITIES[kind] || [];
+    },
+    capabilityOfKind(kind) {
+      return (KIND_CAPABILITIES[kind] || [])[0] || null;
+    },
+    adapterFor(kind) {
+      return adapters[kind] || null;
+    },
+    demoModels(capability) {
+      if (capability && DEMO_DEFAULT_MODELS[capability]) return [{ id: DEMO_DEFAULT_MODELS[capability] }];
+      return Object.values(DEMO_DEFAULT_MODELS).map((id) => ({ id }));
+    },
+    demoDefaultModel(capability) {
+      return DEMO_DEFAULT_MODELS[capability] || DEMO_DEFAULT_MODELS.llm;
+    },
+    async refreshEngine(engine) {
+      refreshCalls.push(clone(engine));
+      const list = models[engine.kind] || models[engine.id] || [];
+      return { online: list.length > 0, models: list.map((id) => ({ id })), error: list.length ? null : "offline" };
+    },
+  };
+}
+
+function makeAdapter(methods) {
+  const calls = [];
+  const adapter = { calls, listModels: async () => ({ models: [] }) };
+  for (const [name, impl] of Object.entries(methods)) {
+    adapter[name] = async (args) => {
+      calls.push(args);
+      return impl(args, calls.length);
+    };
+  }
+  return adapter;
+}
+
+function makeDemoAdapter(overrides = {}) {
+  return {
+    calls: { chat: [], transcribe: [], speak: [], generate: [] },
+    listModels(capability) {
+      const id = DEMO_DEFAULT_MODELS[capability] || DEMO_DEFAULT_MODELS.llm;
+      return [{ id, name: "Demo" }];
+    },
+    async chat(args) {
+      this.calls.chat.push(args);
+      return { text: "demo reply", model: args.model };
+    },
+    async transcribe(args) {
+      this.calls.transcribe.push(args);
+      return { text: "demo transcript", model: args.model };
+    },
+    async speak(args) {
+      this.calls.speak.push(args);
+      return { audio: Buffer.from("RIFF-demo-audio"), mime: "audio/wav", model: args.model };
+    },
+    async generate(args) {
+      this.calls.generate.push(args);
+      return { image: Buffer.from("<svg></svg>", "utf8"), mime: "image/svg+xml", width: args.width, height: args.height, seed: args.seed };
+    },
+    ...overrides,
+  };
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(store, runId, predicate = (r) => ["succeeded", "failed", "cancelled"].includes(r.status), timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const run = store.getRun(runId);
+    if (run && predicate(run)) return run;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for run ${runId}; last status ${run && run.status}`);
+    await sleep(2);
+  }
+}
+
+function pipeline(id, steps) {
+  return { id, name: "Test pipeline", inputs: [], steps };
+}
+
+function engine(id, kind, extra = {}) {
+  return { id, kind, name: kind + " engine", url: "http://127.0.0.1:1", enabled: true, config: {}, ...extra };
+}
+
+// ---------- tests ----------
+
+test("startRun returns a queued run with pending step records and emits queued", () => {
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: "llama3" } })],
+    pipelines: [pipeline("pip_1", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi" }])],
+  });
+  const emitted = [];
+  const adapter = makeAdapter({ chat: () => ({ text: "ok", model: "llama3" }) });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { ollama: adapter } }),
+    demo: false,
+    emit: (run) => emitted.push(run),
+  });
+  const run = runner.startRun({ pipelineId: "pip_1", inputs: { n: 5, b: true, s: "text", z: null } });
+  assert.match(run.id, /^run_[0-9a-f]{10}$/);
+  assert.equal(run.pipelineId, "pip_1");
+  assert.equal(run.pipelineName, "Test pipeline");
+  assert.equal(run.status, "queued");
+  assert.deepEqual(run.inputs, { n: "5", b: "true", s: "text", z: "" });
+  assert.equal(run.output, null);
+  assert.equal(run.error, null);
+  assert.equal(run.startedAt, null);
+  assert.equal(run.endedAt, null);
+  assert.equal(run.durationMs, null);
+  assert.equal(typeof run.createdAt, "string");
+  assert.deepEqual(run.steps, [
+    {
+      id: "ask",
+      type: "llm",
+      title: "Ask",
+      status: "pending",
+      engine: null,
+      model: null,
+      startedAt: null,
+      endedAt: null,
+      durationMs: null,
+      error: null,
+      output: null,
+    },
+  ]);
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0].status, "queued");
+  assert.deepEqual(store.getRun(run.id), store.addRun ? store.getRun(run.id) : run);
+});
+
+test("llm → output succeeds: emit order, adapter arguments, step records and output", async () => {
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: "llama3" } })],
+    pipelines: [
+      pipeline("pip_1", [
+        { id: "ask", type: "llm", title: "Ask", system: "Be brief", prompt: "Question: {{inputs.q}}", temperature: 0.2, maxTokens: 64 },
+        { id: "out", type: "output", title: "Answer", value: "A: {{prev}}" },
+      ]),
+    ],
+  });
+  const emitted = [];
+  const adapter = makeAdapter({ chat: () => ({ text: "42", model: "llama3" }) });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { ollama: adapter } }),
+    demo: false,
+    emit: (run) => emitted.push(run),
+  });
+  const started = runner.startRun({ pipelineId: "pip_1", inputs: { q: "why?" } });
+  const run = await waitFor(store, started.id);
+
+  assert.equal(run.status, "succeeded");
+  assert.equal(run.error, null);
+  assert.deepEqual(run.output, { kind: "text", text: "A: 42" });
+  assert.deepEqual(run.steps.map((s) => s.status), ["done", "done"]);
+  assert.equal(run.steps[0].engine, "ollama");
+  assert.equal(run.steps[0].model, "llama3");
+  assert.deepEqual(run.steps[0].output, { text: "42", model: "llama3" });
+  assert.equal(run.steps[0].error, null);
+  assert.equal(run.steps[1].engine, null);
+  assert.equal(run.steps[1].model, null);
+  assert.deepEqual(run.steps[1].output, { kind: "text", text: "A: 42" });
+
+  assert.equal(adapter.calls.length, 1);
+  assert.equal(adapter.calls[0].model, "llama3");
+  assert.equal(adapter.calls[0].prompt, "Question: why?");
+  assert.equal(adapter.calls[0].system, "Be brief");
+  assert.equal(adapter.calls[0].temperature, 0.2);
+  assert.equal(adapter.calls[0].maxTokens, 64);
+  assert.equal(adapter.calls[0].engine.id, "eng_llm");
+
+  // Emit order: queued, run running, step running, step done, step running, step done, succeeded.
+  assert.deepEqual(
+    emitted.map((e) => `${e.status}:${e.steps.map((s) => s.status).join(",")}`),
+    [
+      "queued:pending,pending",
+      "running:pending,pending",
+      "running:running,pending",
+      "running:done,pending",
+      "running:done,running",
+      "running:done,done",
+      "succeeded:done,done",
+    ]
+  );
+  for (const e of emitted) assert.equal(e.id, started.id);
+  assert.equal(emitted[emitted.length - 1].output.text, "A: 42");
+
+  // Duration fields are numbers and timestamps are ISO strings.
+  assert.equal(typeof run.durationMs, "number");
+  assert.equal(typeof run.steps[0].durationMs, "number");
+  assert.equal(typeof run.steps[1].durationMs, "number");
+  assert.ok(run.durationMs >= 0 && Number.isFinite(run.durationMs));
+  assert.ok(run.steps[0].durationMs >= 0 && Number.isFinite(run.steps[0].durationMs));
+  assert.equal(new Date(run.startedAt).toISOString(), run.startedAt);
+  assert.equal(new Date(run.endedAt).toISOString(), run.endedAt);
+  assert.equal(new Date(run.steps[0].startedAt).toISOString(), run.steps[0].startedAt);
+  assert.equal(new Date(run.steps[0].endedAt).toISOString(), run.steps[0].endedAt);
+  assert.equal(new Date(run.createdAt).toISOString(), run.createdAt);
+});
+
+test("step failure marks remaining steps skipped, trims error to 400 chars without stack", async () => {
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: "m" } })],
+    pipelines: [
+      pipeline("pip_1", [
+        { id: "ask", type: "llm", title: "Ask", prompt: "hi" },
+        { id: "note", type: "template", title: "Note", template: "never" },
+        { id: "again", type: "llm", title: "Again", prompt: "{{prev}}" },
+      ]),
+    ],
+  });
+  const emitted = [];
+  const adapter = makeAdapter({
+    chat: () => {
+      const err = new Error("engine exploded\n    at secret (/home/me/adapter.js:10:3)\n    at more (/x.js:1:1) " + "x".repeat(600));
+      throw err;
+    },
+  });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { ollama: adapter } }),
+    demo: false,
+    emit: (run) => emitted.push(run),
+  });
+  const started = runner.startRun({ pipelineId: "pip_1", inputs: {} });
+  const run = await waitFor(store, started.id);
+
+  assert.equal(run.status, "failed");
+  assert.equal(typeof run.error, "string");
+  assert.ok(run.error.length <= 400, `error length ${run.error.length}`);
+  assert.ok(run.error.startsWith("engine exploded"), run.error);
+  assert.ok(!run.error.includes("at secret"), "stack frame must be stripped");
+  assert.ok(!run.error.includes("\n"), "error is a single line");
+  assert.equal(run.output, null);
+  assert.deepEqual(run.steps.map((s) => s.status), ["failed", "skipped", "skipped"]);
+  assert.equal(run.steps[0].error, run.error);
+  assert.equal(run.steps[1].error, null);
+  assert.equal(run.steps[1].output, null);
+  assert.equal(run.steps[2].status, "skipped");
+  assert.equal(adapter.calls.length, 1, "later steps must not run");
+  assert.equal(typeof run.steps[0].durationMs, "number");
+  assert.equal(run.steps[0].endedAt !== null, true);
+  assert.equal(store.getRun(started.id).status, "failed");
+  const last = emitted[emitted.length - 1];
+  assert.equal(last.status, "failed");
+  assert.deepEqual(last.steps.map((s) => s.status), ["failed", "skipped", "skipped"]);
+});
+
+test("cancel before step 2 marks the rest cancelled and the run cancelled", async () => {
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: "m" } })],
+    pipelines: [
+      pipeline("pip_1", [
+        { id: "note", type: "template", title: "Note", template: "made {{inputs.x}}" },
+        { id: "ask", type: "llm", title: "Ask", prompt: "{{prev}}" },
+      ]),
+    ],
+  });
+  const emitted = [];
+  const adapter = makeAdapter({ chat: () => ({ text: "late", model: "m" }) });
+  let runner;
+  const cancelResults = [];
+  runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { ollama: adapter } }),
+    demo: false,
+    emit: (run) => {
+      emitted.push(run);
+      if (run.status === "running" && run.steps[0].status === "done" && run.steps[1].status === "pending") {
+        cancelResults.push(runner.cancel(run.id));
+      }
+    },
+  });
+  const started = runner.startRun({ pipelineId: "pip_1", inputs: { x: "1" } });
+  const run = await waitFor(store, started.id);
+
+  assert.deepEqual(cancelResults, [true]);
+  assert.equal(run.status, "cancelled");
+  assert.equal(run.error, null);
+  assert.equal(run.output, null);
+  assert.deepEqual(run.steps.map((s) => s.status), ["done", "cancelled"]);
+  assert.equal(run.steps[0].output.text, "made 1");
+  assert.equal(run.steps[1].startedAt, null);
+  assert.equal(adapter.calls.length, 0, "the engine step must not start after cancel");
+  assert.equal(typeof run.durationMs, "number");
+  assert.equal(typeof run.endedAt, "string");
+  assert.equal(emitted[emitted.length - 1].status, "cancelled");
+  assert.equal(runner.cancel(run.id), false, "cancelling a finished run returns false");
+  assert.equal(runner.cancel("run_missing"), false);
+});
+
+test("cancel while queued cancels immediately; cancel mid-engine call waits for the call to settle", async () => {
+  const llmAdapter = makeAdapter({ chat: async () => ({ text: "late", model: "m" }) });
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: "m" } })],
+    pipelines: [
+      pipeline("pip_q", [
+        { id: "a", type: "llm", title: "A", prompt: "one" },
+        { id: "b", type: "llm", title: "B", prompt: "two" },
+      ]),
+    ],
+  });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { ollama: llmAdapter } }),
+    demo: false,
+    emit: () => {},
+  });
+  const queued = runner.startRun({ pipelineId: "pip_q", inputs: {} });
+  assert.equal(runner.cancel(queued.id), true);
+  const cancelled = store.getRun(queued.id);
+  assert.equal(cancelled.status, "cancelled");
+  assert.deepEqual(cancelled.steps.map((s) => s.status), ["cancelled", "cancelled"]);
+  await sleep(20);
+  assert.equal(llmAdapter.calls.length, 0);
+
+  // Mid-call cancellation: flag is checked right after the engine call resolves.
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const slowCalls = [];
+  const slowAdapter = makeAdapter({
+    chat: async (args) => {
+      slowCalls.push(args);
+      if (slowCalls.length === 1) await gate;
+      return { text: "slow done", model: "m" };
+    },
+  });
+  let slowRunner;
+  const slowEmitted = [];
+  slowRunner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { ollama: slowAdapter } }),
+    demo: false,
+    emit: (run) => slowEmitted.push(run),
+  });
+  const slow = slowRunner.startRun({ pipelineId: "pip_q", inputs: {} });
+  await sleep(10);
+  assert.equal(store.getRun(slow.id).status, "running");
+  assert.equal(store.getRun(slow.id).steps[0].status, "running");
+  assert.equal(slowRunner.cancel(slow.id), true);
+  release();
+  const done = await waitFor(store, slow.id);
+  assert.equal(done.status, "cancelled");
+  assert.deepEqual(done.steps.map((s) => s.status), ["cancelled", "cancelled"]);
+  assert.equal(slowCalls.length, 1, "the second step must not start");
+  assert.equal(done.output, null);
+  assert.equal(done.steps[0].output, null);
+  assert.equal(slowEmitted[slowEmitted.length - 1].status, "cancelled");
+});
+
+test("demo tts creates an audio artifact and output passes it through a single ref", async () => {
+  const demoAdapter = makeDemoAdapter();
+  const store = createFakeStore({
+    engines: [engine("eng_demo", "demo", { name: "Demo engines", url: "", config: {} })],
+    pipelines: [
+      pipeline("pip_voice", [
+        { id: "voice", type: "tts", title: "Say it", text: "Hello {{inputs.name}}", voice: "warm" },
+        { id: "out", type: "output", title: "Reply", value: "{{steps.voice.artifact}}" },
+      ]),
+    ],
+  });
+  const artifacts = createFakeArtifacts();
+  const emitted = [];
+  const runner = createRunner({
+    store,
+    artifacts,
+    registry: createFakeRegistry(),
+    demo: demoAdapter,
+    emit: (run) => emitted.push(run),
+  });
+  const started = runner.startRun({ pipelineId: "pip_voice", inputs: { name: "Ada" } });
+  const run = await waitFor(store, started.id);
+
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.equal(demoAdapter.calls.speak.length, 1);
+  assert.equal(demoAdapter.calls.speak[0].text, "Hello Ada");
+  assert.equal(demoAdapter.calls.speak[0].voice, "warm");
+  assert.equal(demoAdapter.calls.speak[0].model, "demo-speech-1");
+  assert.equal(demoAdapter.calls.speak[0].engine.kind, "demo");
+
+  assert.equal(artifacts.saves.length, 1);
+  const saved = artifacts.saves[0];
+  assert.equal(saved.kind, "audio");
+  assert.equal(saved.mime, "audio/wav");
+  assert.equal(saved.name, "voice.wav");
+  assert.equal(saved.runId, run.id);
+  assert.equal(saved.stepId, "voice");
+  assert.ok(Buffer.isBuffer(saved.buffer));
+  assert.ok(saved.buffer.length > 0);
+
+  assert.equal(run.steps[0].status, "done");
+  assert.equal(run.steps[0].engine, "demo");
+  assert.equal(run.steps[0].model, "demo-speech-1");
+  assert.deepEqual(run.steps[0].output, {
+    kind: "audio",
+    artifactId: saved.id,
+    mime: "audio/wav",
+    name: "voice.wav",
+    text: "Hello Ada",
+  });
+  assert.deepEqual(run.steps[1].output, { kind: "audio", artifactId: saved.id, mime: "audio/wav", name: "voice.wav" });
+  assert.deepEqual(run.output, { kind: "audio", artifactId: saved.id, mime: "audio/wav", name: "voice.wav" });
+  assert.equal(emitted[emitted.length - 1].output.artifactId, saved.id);
+});
+
+test("tts keeps spoken text capped at 2000 chars for display and fails on empty text", async () => {
+  const demoAdapter = makeDemoAdapter();
+  const longText = "a".repeat(2500);
+  const store = createFakeStore({
+    engines: [],
+    pipelines: [
+      pipeline("pip_tts", [{ id: "voice", type: "tts", title: "Say", text: "{{inputs.long}}" }]),
+      pipeline("pip_tts_empty", [{ id: "voice", type: "tts", title: "Say", text: "{{inputs.none}}", engine: "tts" }]),
+    ],
+  });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry(),
+    demo: true,
+    emit: () => {},
+  });
+  const long = await waitFor(store, runner.startRun({ pipelineId: "pip_tts", inputs: { long: longText } }).id);
+  assert.equal(long.status, "succeeded", long.error || "");
+  assert.equal(long.steps[0].output.text.length, 2000);
+  assert.equal(long.output.kind, "audio");
+  assert.equal(demoAdapter.calls.speak.length, 0, "passed demo adapter takes precedence over the fallback");
+
+  const empty = await waitFor(store, runner.startRun({ pipelineId: "pip_tts_empty", inputs: {} }).id);
+  assert.equal(empty.status, "failed");
+  assert.equal(empty.error, "Nothing to read aloud.");
+  assert.equal(empty.steps[0].status, "failed");
+  assert.equal(empty.steps[0].error, "Nothing to read aloud.");
+});
+
+test("image creates an artifact with width/height and output passes it through", async () => {
+  const demoAdapter = makeDemoAdapter();
+  const store = createFakeStore({
+    engines: [engine("eng_demo", "demo", { name: "Demo engines", url: "", config: { workflowJson: "" } })],
+    pipelines: [
+      pipeline("pip_img", [
+        {
+          id: "poster",
+          type: "image",
+          title: "Draw",
+          prompt: "A {{inputs.subject}}",
+          negative: "blurry",
+          width: 640,
+          height: 480,
+          steps: 12,
+          seed: 1234,
+        },
+        { id: "out", type: "output", title: "Picture", value: "{{prev.artifact}}" },
+      ]),
+    ],
+  });
+  const artifacts = createFakeArtifacts();
+  const runner = createRunner({
+    store,
+    artifacts,
+    registry: createFakeRegistry(),
+    demo: demoAdapter,
+    emit: () => {},
+  });
+  const started = runner.startRun({ pipelineId: "pip_img", inputs: { subject: "lighthouse" } });
+  const run = await waitFor(store, started.id);
+
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.equal(demoAdapter.calls.generate.length, 1);
+  assert.deepEqual(
+    { ...demoAdapter.calls.generate[0], engine: undefined },
+    {
+      engine: undefined,
+      model: "demo-canvas-1",
+      prompt: "A lighthouse",
+      negative: "blurry",
+      width: 640,
+      height: 480,
+      steps: 12,
+      seed: 1234,
+      workflowJson: "",
+    }
+  );
+  assert.equal(demoAdapter.calls.generate[0].engine.kind, "demo");
+
+  assert.equal(artifacts.saves.length, 1);
+  const saved = artifacts.saves[0];
+  assert.equal(saved.kind, "image");
+  assert.equal(saved.mime, "image/svg+xml");
+  assert.equal(saved.name, "poster.svg");
+  assert.equal(saved.width, 640);
+  assert.equal(saved.height, 480);
+  assert.equal(saved.runId, run.id);
+  assert.equal(saved.stepId, "poster");
+
+  assert.deepEqual(run.steps[0].output, {
+    kind: "image",
+    artifactId: saved.id,
+    mime: "image/svg+xml",
+    name: "poster.svg",
+    width: 640,
+    height: 480,
+    seed: 1234,
+  });
+  assert.deepEqual(run.output, { kind: "image", artifactId: saved.id, mime: "image/svg+xml", name: "poster.svg" });
+});
+
+test("image defaults width/height/steps and picks a random seed when seed is -1", async () => {
+  const demoAdapter = makeDemoAdapter();
+  const store = createFakeStore({
+    pipelines: [pipeline("pip_img", [{ id: "art", type: "image", title: "Draw", prompt: "{{inputs.p}}" }])],
+  });
+  const artifacts = createFakeArtifacts();
+  const runner = createRunner({
+    store,
+    artifacts,
+    registry: createFakeRegistry(),
+    demo: demoAdapter,
+    emit: () => {},
+  });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_img", inputs: { p: "harbour" } }).id);
+  assert.equal(run.status, "succeeded", run.error || "");
+  const call = demoAdapter.calls.generate[0];
+  assert.equal(call.width, 768);
+  assert.equal(call.height, 512);
+  assert.equal(call.steps, 20);
+  assert.equal(call.negative, "");
+  assert.equal(call.workflowJson, "");
+  assert.ok(Number.isInteger(call.seed) && call.seed >= 0 && call.seed < 2 ** 31, `seed ${call.seed}`);
+  assert.equal(artifacts.saves[0].width, 768);
+  assert.equal(artifacts.saves[0].height, 512);
+  assert.equal(run.output.kind, "image");
+  assert.equal(run.output.artifactId, artifacts.saves[0].id);
+});
+
+test("output step: text vs artifact, last output step wins, fallback to last non-template step", async () => {
+  const demoAdapter = makeDemoAdapter();
+  const store = createFakeStore({
+    pipelines: [
+      pipeline("pip_text", [
+        { id: "voice", type: "tts", title: "Say", text: "spoken" },
+        { id: "out", type: "output", title: "Text", value: "{{steps.voice.text}} / {{inputs.name}}" },
+      ]),
+      pipeline("pip_multi", [
+        { id: "note", type: "template", title: "Note", template: "N {{inputs.name}}" },
+        { id: "out1", type: "output", title: "First", value: "first" },
+        { id: "out2", type: "output", title: "Second", value: "second {{prev}} {{steps.note}}" },
+      ]),
+      pipeline("pip_no_output", [
+        { id: "note", type: "template", title: "Note", template: "hello" },
+        { id: "voice", type: "tts", title: "Say", text: "{{prev}} {{inputs.name}}" },
+        { id: "tail", type: "template", title: "Tail", template: "ignored" },
+      ]),
+      pipeline("pip_output_first", [
+        { id: "out", type: "output", title: "Out", value: "text only" },
+        { id: "voice", type: "tts", title: "Say", text: "{{prev}}" },
+      ]),
+      pipeline("pip_input_ref", [{ id: "out", type: "output", title: "Out", value: "{{inputs.name}}" }]),
+      pipeline("pip_templates", [
+        { id: "a", type: "template", title: "A", template: "one" },
+        { id: "b", type: "template", title: "B", template: "two" },
+      ]),
+    ],
+  });
+  const artifacts = createFakeArtifacts();
+  const runner = createRunner({
+    store,
+    artifacts,
+    registry: createFakeRegistry(),
+    demo: demoAdapter,
+    emit: () => {},
+  });
+
+  const text = await waitFor(store, runner.startRun({ pipelineId: "pip_text", inputs: { name: "Ada" } }).id);
+  assert.equal(text.status, "succeeded", text.error || "");
+  assert.deepEqual(text.steps[1].output, { kind: "text", text: "spoken / Ada" });
+  assert.deepEqual(text.output, { kind: "text", text: "spoken / Ada" });
+
+  const multi = await waitFor(store, runner.startRun({ pipelineId: "pip_multi", inputs: { name: "Ada" } }).id);
+  assert.equal(multi.status, "succeeded", multi.error || "");
+  assert.deepEqual(multi.steps[2].output, { kind: "text", text: "second first N Ada" });
+  assert.deepEqual(multi.output, { kind: "text", text: "second first N Ada" });
+
+  const noOutput = await waitFor(store, runner.startRun({ pipelineId: "pip_no_output", inputs: { name: "Ada" } }).id);
+  assert.equal(noOutput.status, "succeeded", noOutput.error || "");
+  assert.equal(noOutput.steps[1].output.text, "hello Ada");
+  assert.equal(noOutput.steps[2].output.text, "ignored");
+  assert.deepEqual(noOutput.output, {
+    kind: "audio",
+    artifactId: noOutput.steps[1].output.artifactId,
+    mime: "audio/wav",
+    name: "voice.wav",
+  });
+  assert.equal(noOutput.output.artifactId, artifacts.saves[1].id);
+
+  // An output step wins over later steps: the run output is the last output step's output.
+  const outputFirst = await waitFor(store, runner.startRun({ pipelineId: "pip_output_first", inputs: {} }).id);
+  assert.equal(outputFirst.status, "succeeded", outputFirst.error || "");
+  assert.deepEqual(outputFirst.steps[1].output.kind, "audio");
+  assert.deepEqual(outputFirst.output, { kind: "text", text: "text only" });
+
+  const inputRef = await waitFor(store, runner.startRun({ pipelineId: "pip_input_ref", inputs: { name: "Ada" } }).id);
+  assert.equal(inputRef.status, "succeeded");
+  assert.deepEqual(inputRef.output, { kind: "text", text: "Ada" });
+
+  const templates = await waitFor(store, runner.startRun({ pipelineId: "pip_templates", inputs: {} }).id);
+  assert.equal(templates.status, "succeeded");
+  assert.deepEqual(templates.output, { kind: "text", text: "" });
+});
+
+test("prev chaining: {{prev}} is the previous step only, steps.* keeps every completed step", async () => {
+  const store = createFakeStore({
+    pipelines: [
+      pipeline("pip_chain", [
+        { id: "first", type: "template", title: "First", template: "Hello {{inputs.name}}" },
+        { id: "second", type: "template", title: "Second", template: "{{prev}} / {{steps.first.text}}" },
+        { id: "third", type: "template", title: "Third", template: "{{prev}} | {{steps.first}} | {{steps.second}} | {{steps.missing}}" },
+        { id: "out", type: "output", title: "Out", value: "{{prev}}" },
+      ]),
+    ],
+  });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry(),
+    demo: false,
+    emit: () => {},
+  });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_chain", inputs: { name: "Ada" } }).id);
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.equal(run.steps[0].output.text, "Hello Ada");
+  assert.equal(run.steps[1].output.text, "Hello Ada / Hello Ada");
+  assert.equal(run.steps[2].output.text, "Hello Ada / Hello Ada | Hello Ada | Hello Ada / Hello Ada | ");
+  assert.equal(run.output.text, "Hello Ada / Hello Ada | Hello Ada | Hello Ada / Hello Ada | ");
+});
+
+test("stt reads the referenced audio artifact and passes file, language and model", async () => {
+  const sttAdapter = makeAdapter({ transcribe: () => ({ text: "spoken words", model: "whisper-base" }) });
+  const audioBuffer = Buffer.from("RIFF-audio-bytes");
+  const store = createFakeStore({
+    engines: [engine("eng_stt", "stt", { config: { defaultModel: "whisper-base" } })],
+    pipelines: [
+      pipeline("pip_stt", [
+        { id: "hear", type: "stt", title: "Hear", audio: "{{inputs.memo}}", language: "en" },
+        { id: "out", type: "output", title: "Out", value: "{{prev}}" },
+      ]),
+    ],
+  });
+  const artifacts = createFakeArtifacts({ art_audio: { buffer: audioBuffer, mime: "audio/wav", name: "memo.wav" } });
+  const runner = createRunner({
+    store,
+    artifacts,
+    registry: createFakeRegistry({ adapters: { stt: sttAdapter } }),
+    demo: false,
+    emit: () => {},
+  });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_stt", inputs: { memo: "art_audio" } }).id);
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.equal(sttAdapter.calls.length, 1);
+  assert.equal(sttAdapter.calls[0].model, "whisper-base");
+  assert.equal(sttAdapter.calls[0].language, "en");
+  assert.equal(sttAdapter.calls[0].engine.id, "eng_stt");
+  assert.equal(sttAdapter.calls[0].file.buffer, audioBuffer);
+  assert.equal(sttAdapter.calls[0].file.filename, "memo.wav");
+  assert.equal(sttAdapter.calls[0].file.mime, "audio/wav");
+  assert.equal(run.steps[0].engine, "stt");
+  assert.equal(run.steps[0].output.text, "spoken words");
+  assert.deepEqual(run.output, { kind: "text", text: "spoken words" });
+
+  // Non-audio artifact is rejected; missing artifact is rejected.
+  const badStore = createFakeStore({
+    engines: [engine("eng_stt", "stt", { config: { defaultModel: "whisper-base" } })],
+    pipelines: [pipeline("pip_stt", [{ id: "hear", type: "stt", title: "Hear", audio: "{{inputs.memo}}" }])],
+  });
+  const badRunner = createRunner({
+    store: badStore,
+    artifacts: createFakeArtifacts({ art_image: { buffer: Buffer.from("<svg/>"), mime: "image/svg+xml", name: "pic.svg" } }),
+    registry: createFakeRegistry({ adapters: { stt: sttAdapter } }),
+    demo: false,
+    emit: () => {},
+  });
+  const notAudio = await waitFor(badStore, badRunner.startRun({ pipelineId: "pip_stt", inputs: { memo: "art_image" } }).id);
+  assert.equal(notAudio.status, "failed");
+  assert.match(notAudio.error, /not audio/i);
+  const missing = await waitFor(badStore, badRunner.startRun({ pipelineId: "pip_stt", inputs: { memo: "art_nope" } }).id);
+  assert.equal(missing.status, "failed");
+  assert.match(missing.error, /not found/i);
+});
+
+test("no enabled engine for the capability produces a clear error", async () => {
+  const store = createFakeStore({
+    engines: [engine("eng_tts", "tts", { config: { defaultModel: "voice-1" } }), engine("eng_off", "ollama", { enabled: false, config: { defaultModel: "m" } })],
+    pipelines: [
+      pipeline("pip_llm", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi" }]),
+      pipeline("pip_kind", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi", engine: "openai" }]),
+    ],
+  });
+  const registry = createFakeRegistry({ adapters: {} });
+  const runner = createRunner({ store, artifacts: createFakeArtifacts(), registry, demo: false, emit: () => {} });
+
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_llm", inputs: {} }).id);
+  assert.equal(run.status, "failed");
+  assert.match(run.error, /no enabled llm engine/i);
+  assert.ok(run.error.length <= 400);
+  assert.equal(run.steps[0].status, "failed");
+  assert.equal(run.steps[0].error, run.error);
+  assert.deepEqual(run.steps.map((s) => s.status), ["failed"]);
+
+  const wrongKind = await waitFor(store, runner.startRun({ pipelineId: "pip_kind", inputs: {} }).id);
+  assert.equal(wrongKind.status, "failed");
+  assert.match(wrongKind.error, /no enabled llm engine/i);
+  assert.match(wrongKind.error, /openai/);
+});
+
+test("model resolution: step.model, then engine.config.defaultModel, then refreshed models", async () => {
+  const runWith = async ({ stepModel, config, models }) => {
+    const adapter = makeAdapter({ chat: (args) => ({ text: "ok", model: args.model }) });
+    const registry = createFakeRegistry({ adapters: { ollama: adapter }, models: { ollama: models || [] } });
+    const store = createFakeStore({
+      engines: [engine("eng_llm", "ollama", { config })],
+      pipelines: [pipeline("pip_m", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi", model: stepModel }])],
+    });
+    const runner = createRunner({ store, artifacts: createFakeArtifacts(), registry, demo: false, emit: () => {} });
+    const run = await waitFor(store, runner.startRun({ pipelineId: "pip_m", inputs: {} }).id);
+    return { run, adapter, registry };
+  };
+
+  const explicit = await runWith({ stepModel: "mistral", config: { defaultModel: "llama-default" }, models: ["listed-model"] });
+  assert.equal(explicit.run.status, "succeeded", explicit.run.error || "");
+  assert.equal(explicit.adapter.calls[0].model, "mistral");
+  assert.equal(explicit.run.steps[0].model, "mistral");
+  assert.equal(explicit.registry.refreshCalls.length, 0);
+
+  const configured = await runWith({ stepModel: "", config: { defaultModel: "llama-default" }, models: ["listed-model"] });
+  assert.equal(configured.run.status, "succeeded", configured.run.error || "");
+  assert.equal(configured.adapter.calls[0].model, "llama-default");
+  assert.equal(configured.run.steps[0].model, "llama-default");
+  assert.equal(configured.registry.refreshCalls.length, 0);
+
+  const auto = await runWith({ stepModel: "auto", config: { defaultModel: "llama-default" }, models: ["listed-model"] });
+  assert.equal(auto.run.status, "succeeded", auto.run.error || "");
+  assert.equal(auto.adapter.calls[0].model, "llama-default");
+  assert.equal(auto.run.steps[0].model, "llama-default");
+
+  const listed = await runWith({ stepModel: "auto", config: {}, models: ["first-from-refresh", "second"] });
+  assert.equal(listed.run.status, "succeeded", listed.run.error || "");
+  assert.equal(listed.adapter.calls[0].model, "first-from-refresh");
+  assert.equal(listed.run.steps[0].model, "first-from-refresh");
+  assert.equal(listed.registry.refreshCalls.length, 1);
+  assert.equal(listed.registry.refreshCalls[0].id, "eng_llm");
+
+  const none = await runWith({ stepModel: "", config: {}, models: [] });
+  assert.equal(none.run.status, "failed");
+  assert.match(none.run.error, /no model/i);
+  assert.equal(none.adapter.calls.length, 0);
+});
+
+test("live engine selection respects step.engine kind and picks the first enabled match", async () => {
+  const ollama = makeAdapter({ chat: () => ({ text: "from ollama", model: "m" }) });
+  const openai = makeAdapter({ chat: () => ({ text: "from openai", model: "m" }) });
+  const store = createFakeStore({
+    engines: [
+      engine("eng_1", "ollama", { config: { defaultModel: "m" } }),
+      engine("eng_2", "openai", { config: { defaultModel: "m" } }),
+    ],
+    pipelines: [
+      pipeline("pip_first", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi" }]),
+      pipeline("pip_openai", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi", engine: "openai" }]),
+    ],
+  });
+  const registry = createFakeRegistry({ adapters: { ollama, openai } });
+  const runner = createRunner({ store, artifacts: createFakeArtifacts(), registry, demo: false, emit: () => {} });
+
+  const first = await waitFor(store, runner.startRun({ pipelineId: "pip_first", inputs: {} }).id);
+  assert.equal(first.status, "succeeded", first.error || "");
+  assert.equal(first.steps[0].engine, "ollama");
+  assert.equal(first.steps[0].output.text, "from ollama");
+  assert.equal(openai.calls.length, 0);
+
+  const second = await waitFor(store, runner.startRun({ pipelineId: "pip_openai", inputs: {} }).id);
+  assert.equal(second.status, "succeeded", second.error || "");
+  assert.equal(second.steps[0].engine, "openai");
+  assert.equal(second.steps[0].output.text, "from openai");
+  assert.equal(openai.calls.length, 1);
+  assert.equal(ollama.calls.length, 1);
+});
+
+test("two runs can overlap and both persist their own state", async () => {
+  const pending = [];
+  const adapter = makeAdapter({
+    chat: async (args) => {
+      await new Promise((resolve) => {
+        pending.push(resolve);
+        if (pending.length === 2) pending.splice(0).forEach((fn) => fn());
+      });
+      return { text: "echo:" + args.prompt, model: args.model };
+    },
+  });
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: "m" } })],
+    pipelines: [pipeline("pip_1", [{ id: "ask", type: "llm", title: "Ask", prompt: "{{inputs.q}}" }])],
+  });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { ollama: adapter } }),
+    demo: false,
+    emit: () => {},
+  });
+  const a = runner.startRun({ pipelineId: "pip_1", inputs: { q: "one" } });
+  const b = runner.startRun({ pipelineId: "pip_1", inputs: { q: "two" } });
+  assert.notEqual(a.id, b.id);
+  const [ra, rb] = await Promise.all([waitFor(store, a.id), waitFor(store, b.id)]);
+  assert.equal(ra.status, "succeeded", ra.error || "");
+  assert.equal(rb.status, "succeeded", rb.error || "");
+  assert.equal(ra.output.text, "echo:one");
+  assert.equal(rb.output.text, "echo:two");
+  assert.equal(ra.pipelineName, "Test pipeline");
+});
+
+test("demo mode without a supplied adapter uses the bundled demo fallback", async () => {
+  const store = createFakeStore({
+    pipelines: [
+      pipeline("pip_demo", [
+        { id: "ask", type: "llm", title: "Ask", prompt: "Summarize {{inputs.note}}" },
+        { id: "voice", type: "tts", title: "Say", text: "{{prev}}" },
+        { id: "out", type: "output", title: "Out", value: "{{steps.voice.artifact}}" },
+      ]),
+    ],
+  });
+  const artifacts = createFakeArtifacts();
+  const runner = createRunner({ store, artifacts, registry: createFakeRegistry(), demo: true, emit: () => {} });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_demo", inputs: { note: "the bench is tidy" } }).id);
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.equal(run.steps[0].engine, "demo");
+  assert.equal(run.steps[0].model, "demo-text-1");
+  assert.ok(run.steps[0].output.text.includes("the bench is tidy"));
+  assert.equal(run.steps[1].model, "demo-speech-1");
+  assert.equal(run.steps[1].output.kind, "audio");
+  assert.equal(run.steps[1].output.artifactId, artifacts.saves[0].id);
+  assert.equal(run.output.kind, "audio");
+  assert.equal(run.output.artifactId, artifacts.saves[0].id);
+  assert.ok(artifacts.saves[0].buffer.slice(0, 4).toString() === "RIFF");
+});
+
+test("unknown step type fails the step without crashing the runner", async () => {
+  const store = createFakeStore({
+    pipelines: [
+      pipeline("pip_bad", [
+        { id: "weird", type: "teleport", title: "Weird" },
+        { id: "after", type: "template", title: "After", template: "x" },
+      ]),
+    ],
+  });
+  const runner = createRunner({ store, artifacts: createFakeArtifacts(), registry: createFakeRegistry(), demo: false, emit: () => {} });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_bad", inputs: {} }).id);
+  assert.equal(run.status, "failed");
+  assert.match(run.error, /unknown step type/i);
+  assert.deepEqual(run.steps.map((s) => s.status), ["failed", "skipped"]);
+});
