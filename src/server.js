@@ -35,6 +35,32 @@ const SECURITY_HEADERS = {
 };
 
 const ARTIFACT_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+// Artifacts are served with an allowlisted type only, and only allowlisted image/audio types
+// may render inline; anything else (text/html, scripts, unknown media) is always a download.
+const ARTIFACT_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+  "image/svg+xml",
+  "audio/wav",
+  "audio/mpeg",
+  "audio/ogg",
+  "audio/webm",
+  "audio/flac",
+  "audio/mp4",
+  "audio/aac",
+  "audio/opus",
+  "audio/pcm",
+]);
+const ARTIFACT_MIME_ALIASES = { "image/jpg": "image/jpeg", "audio/x-wav": "audio/wav", "audio/wave": "audio/wav" };
+
+function servedArtifactMime(stored) {
+  const base = String(stored || "").split(";")[0].trim().toLowerCase();
+  const mime = Object.prototype.hasOwnProperty.call(ARTIFACT_MIME_ALIASES, base) ? ARTIFACT_MIME_ALIASES[base] : base;
+  return ARTIFACT_MIMES.has(mime) ? mime : "application/octet-stream";
+}
+
 // The token form page has no scripts and uses one inline <style> block, so it needs its own
 // policy instead of the app's `style-src 'self'` (which would leave it unstyled).
 const TOKEN_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
@@ -781,11 +807,14 @@ function createJackfield(config = {}) {
       if (!found) throw new HttpError(404, "No artifact with that id.");
       const a = found;
       const ascii = String(a.name || a.id).replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_") || a.id;
-      const disp = url.searchParams.get("download") === "1" ? "attachment" : "inline";
+      const mime = servedArtifactMime(a.mime);
+      const canInline = ARTIFACT_MIMES.has(mime);
+      const disp = canInline && url.searchParams.get("download") !== "1" ? "inline" : "attachment";
       return send(res, 200, found.buffer, {
         ...SECURITY_HEADERS,
         "Content-Security-Policy": ARTIFACT_CSP,
-        "Content-Type": a.mime,
+        "Cross-Origin-Resource-Policy": "same-origin",
+        "Content-Type": mime,
         "Content-Length": found.buffer.length,
         "Cache-Control": "private, max-age=3600",
         "Content-Disposition": `${disp}; filename="${ascii}"`,
