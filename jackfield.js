@@ -5771,11 +5771,22 @@ function createJackfield(config = {}) {
     state.runnerError = err && err.message ? err.message : String(err);
   }
 
+  // Public EngineWithStatus view (SPEC §8): exactly id, kind, name, url, enabled, config, status.
+  // Store rows also carry createdAt internally; it is not part of the public shape.
+  function publicEngine(engine, status) {
+    return {
+      id: engine.id,
+      kind: engine.kind,
+      name: engine.name,
+      url: engine.url,
+      enabled: engine.enabled,
+      config: engine.config,
+      status: status || state.engineStatus.get(engine.id) || { online: false, models: [], checkedAt: null, error: "Not checked yet." },
+    };
+  }
+
   function enginesWithStatus() {
-    return store.listEngines().map((e) => ({
-      ...e,
-      status: state.engineStatus.get(e.id) || { online: false, models: [], checkedAt: null, error: "Not checked yet." },
-    }));
+    return store.listEngines().map((e) => publicEngine(e));
   }
 
   async function refreshEngineStatus(engine, timeoutMs) {
@@ -5968,7 +5979,7 @@ function createJackfield(config = {}) {
       }
       const engine = store.addEngine(clean);
       const status = await refreshEngineStatus(engine);
-      return sendJson(res, 201, { engine: { ...engine, status }, status });
+      return sendJson(res, 201, { engine: publicEngine(engine, status), status });
     }
     if (pathname === "/api/engines/discover" && method === "POST") {
       const body = await readJsonBody(req, { optional: true });
@@ -6018,7 +6029,7 @@ function createJackfield(config = {}) {
         const enabled = body.enabled === undefined ? existing.enabled : body.enabled;
         const engine = store.updateEngine(id, { ...clean, enabled });
         const status = await refreshEngineStatus(engine);
-        return sendJson(res, 200, { engine: { ...engine, status }, status });
+        return sendJson(res, 200, { engine: publicEngine(engine, status), status });
       }
       if (method === "DELETE") {
         if (!existing) throw new HttpError(404, "No engine with that id.");
@@ -6029,7 +6040,7 @@ function createJackfield(config = {}) {
       if (method === "GET") {
         if (!existing) throw new HttpError(404, "No engine with that id.");
         await refreshEngineStatus(existing);
-        const withStatus = { ...existing, status: state.engineStatus.get(existing.id) };
+        const withStatus = publicEngine(existing, state.engineStatus.get(existing.id));
         return sendJson(res, 200, { engine: withStatus });
       }
     }
@@ -6039,7 +6050,7 @@ function createJackfield(config = {}) {
       if (!existing) throw new HttpError(404, "No engine with that id.");
       await readRawBody(req, 1024).catch(() => null);
       const status = await refreshEngineStatus(existing);
-      return sendJson(res, 200, { engine: { ...existing, status }, status });
+      return sendJson(res, 200, { engine: publicEngine(existing, status), status });
     }
 
     // ----- pipelines -----

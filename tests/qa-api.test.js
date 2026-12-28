@@ -887,26 +887,34 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
     }
   );
 
-  // Regression (F-13, open): SPEC §8 defines EngineWithStatus as exactly
-// {id, kind, name, url, enabled, config, status}; the store mapper also returns `createdAt`,
-// which leaks into /api/state, /api/engines and POST/PATCH engine responses.
-await t.test(
-"engines: EngineWithStatus exposes exactly the SPEC keys (no createdAt)",
-{ skip: "TODO qa-api: src/store.js mapEngine() adds createdAt to every engine row (low); see research/jackfield/qa-api.md F-13" },
-async () => {
-const state = await request(srv.port, "GET", "/api/state");
-for (const e of state.json.engines) assert.deepEqual(Object.keys(e).sort(), ["config", "enabled", "id", "kind", "name", "status", "url"]);
-const list = await request(srv.port, "GET", "/api/engines");
-for (const e of list.json.engines) assert.equal("createdAt" in e, false, "GET /api/engines returned createdAt");
-const created = await postJson(srv.port, "/api/engines", { kind: "stt", name: "QA keys" });
-try {
-assert.equal(created.status, 201, created.text);
-assert.deepEqual(Object.keys(created.json.engine).sort(), ["config", "enabled", "id", "kind", "name", "status", "url"]);
-} finally {
-if (created.json && created.json.engine) await request(srv.port, "DELETE", "/api/engines/" + created.json.engine.id);
-}
-}
-);
+  // Regression (F-13): SPEC §8 defines EngineWithStatus as exactly
+  // Regression (F-13, fixed): the store mapper also returns `createdAt`, which used to leak
+  // into /api/state, /api/engines and every single-engine response. The public EngineWithStatus
+  // view is exactly the SPEC keys.
+  await t.test("engines: EngineWithStatus exposes exactly the SPEC keys (no createdAt)", async () => {
+    const keys = ["config", "enabled", "id", "kind", "name", "status", "url"];
+    const state = await request(srv.port, "GET", "/api/state");
+    for (const e of state.json.engines) assert.deepEqual(Object.keys(e).sort(), keys);
+    const list = await request(srv.port, "GET", "/api/engines");
+    for (const e of list.json.engines) assert.equal("createdAt" in e, false, "GET /api/engines returned createdAt");
+    const created = await postJson(srv.port, "/api/engines", { kind: "stt", name: "QA keys" });
+    try {
+      assert.equal(created.status, 201, created.text);
+      assert.deepEqual(Object.keys(created.json.engine).sort(), keys);
+      const id = created.json.engine.id;
+      const patched = await request(srv.port, "PATCH", "/api/engines/" + id, { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "QA keys renamed" }) });
+      assert.equal(patched.status, 200, patched.text);
+      assert.deepEqual(Object.keys(patched.json.engine).sort(), keys);
+      const got = await request(srv.port, "GET", "/api/engines/" + id);
+      assert.equal(got.status, 200, got.text);
+      assert.deepEqual(Object.keys(got.json.engine).sort(), keys);
+      const refreshed = await request(srv.port, "POST", "/api/engines/" + id + "/refresh");
+      assert.equal(refreshed.status, 200, refreshed.text);
+      assert.deepEqual(Object.keys(refreshed.json.engine).sort(), keys);
+    } finally {
+      if (created.json && created.json.engine) await request(srv.port, "DELETE", "/api/engines/" + created.json.engine.id);
+    }
+  });
 
 // Regression (F-14, open): SPEC §8 / §10 seed the demo engine as {kind:"demo", name:"Demo engines",
 // url:"", config:{defaultModel:""}}; src/server.js currently seeds config: {} (functionally the
