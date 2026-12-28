@@ -305,6 +305,49 @@ describe("sanitizeName", () => {
     assert.equal(sanitizeName("..", "audio.wav"), "audio.wav");
     assert.equal(sanitizeName("ok.wav", "upload.bin"), "ok.wav");
   });
+
+  test("sanitizes the fallback with the same rules", () => {
+    // A caller-supplied fallback (e.g. derived from a free-form kind) is cleaned too.
+    assert.equal(sanitizeName("", "../../evil/note\u0000.txt"), "note.txt");
+    assert.equal(sanitizeName("..", "a".repeat(200) + ".png"), "a".repeat(76) + ".png");
+    assert.equal(sanitizeName("", "b".repeat(90) + ".jpeg"), "b".repeat(75) + ".jpeg");
+    assert.equal(sanitizeName("", ".."), "file");
+    assert.equal(sanitizeName("", "/\\"), "file");
+    assert.equal(sanitizeName("", "con"), "_con");
+    // Unpaired surrogates in the fallback become U+FFFD rather than throwing later.
+    assert.equal(sanitizeName("", "\uD800"), "\uFFFD");
+    // A non-empty, already-clean fallback is untouched; the real name still wins.
+    assert.equal(sanitizeName("", "image.webp"), "image.webp");
+    assert.equal(sanitizeName("real.svg", "fallback.png"), "real.svg");
+  });
+
+  test("holds its invariants for arbitrary input and fallback text", () => {
+    const pieces = ["a", "Z", "0", ".", "..", "...", "/", "\\", "\u0000", "\u001f", "\u007f", "\u200b", "\uD800", "\uDC00", "\u{1F600}", "é", "日", " ", "\t", "\n", ":", "*", "?", "\"", "<", ">", "|", ";", "`", "con", "nul", "_", "-"];
+    let seed = 0x1234567;
+    const rand = (n) => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      return (seed >>> 8) % n;
+    };
+    for (let i = 0; i < 600; i++) {
+      let raw = "";
+      const len = rand(120);
+      for (let j = 0; j < len; j++) raw += pieces[rand(pieces.length)];
+      let fb = "";
+      const fbLen = rand(30);
+      for (let j = 0; j < fbLen; j++) fb += pieces[rand(pieces.length)];
+      for (const out of [sanitizeName(raw), sanitizeName(raw, fb)]) {
+        assert.equal(typeof out, "string");
+        assert.ok(out.length > 0);
+        assert.equal(out.isWellFormed(), true);
+        assert.ok(Array.from(out).length <= 80, JSON.stringify(out));
+        assert.ok(!out.includes("/") && !out.includes("\\"), JSON.stringify(out));
+        assert.ok(!out.includes(".."), JSON.stringify(out));
+        assert.ok(!/^[.\s]|[.\s]$/.test(out), JSON.stringify(out));
+        assert.ok(!/[\u0000-\u001f\u007f]/.test(out), JSON.stringify(out));
+        assert.ok(!/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(out.split(".")[0]), JSON.stringify(out));
+      }
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -562,6 +605,22 @@ describe("saveBuffer", () => {
     assert.ok(!fs.existsSync(path.join(path.dirname(dir), "evil")));
   });
 
+  test("a free-form kind cannot leak into unsafe or oversized default names", (t) => {
+    const { artifacts, dir } = setup(t);
+    const sneaky = artifacts.saveBuffer({ buffer: Buffer.from("x"), mime: "image/png", kind: "../../etc/pass\u0000wd" });
+    assert.equal(sneaky.kind, "../../etc/pass\u0000wd");
+    assert.equal(sneaky.name, "passwd.png");
+    assert.ok(fs.existsSync(path.join(dir, sneaky.id + ".png")));
+
+    const huge = artifacts.saveBuffer({ buffer: Buffer.from("x"), mime: "audio/wav", kind: "k".repeat(200), name: "" });
+    assert.equal(huge.name, "k".repeat(76) + ".wav");
+    assert.equal(Array.from(huge.name).length, 80);
+
+    const junk = artifacts.saveBuffer({ buffer: Buffer.from("x"), mime: "audio/wav", kind: "..", name: ".." });
+    assert.equal(junk.name, "wav"); // dot-only text collapses and loses its leading dot
+    assert.ok(fs.existsSync(path.join(dir, junk.id + ".wav")));
+  });
+
   test("mime is normalized before it is stored", (t) => {
     const { artifacts, dir } = setup(t);
     const out = artifacts.saveBuffer({ buffer: Buffer.from("<svg/>"), mime: "Image/SVG+XML; charset=utf-8", kind: "image", name: "x.svg" });
@@ -767,6 +826,19 @@ describe("read", () => {
     // An absolute path outside the artifacts dir is ignored as well.
     store.rows.get(id).path = secret;
     assert.equal(artifacts.read(id), null);
+
+    // A sibling directory sharing the name prefix ("artifacts-evil") is outside too.
+    const sibling = path.join(dataDir, "artifacts-evil");
+    fs.mkdirSync(sibling, { recursive: true });
+    const decoy = path.join(sibling, id + ".wav");
+    fs.writeFileSync(decoy, "not yours");
+    store.rows.get(id).path = decoy;
+    assert.equal(artifacts.read(id), null);
+    assert.equal(artifacts.filePath(id), path.join(dataDir, "artifacts", id + ".wav"));
+    // Removal cleans up the row and the canonical location only, never the sibling decoy.
+    assert.equal(artifacts.remove(id), true);
+    assert.equal(store.rows.has(id), false);
+    assert.ok(fs.existsSync(decoy));
   });
 
   test("tolerates a row whose file is missing (orphan row)", (t) => {

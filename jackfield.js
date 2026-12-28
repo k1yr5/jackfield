@@ -189,14 +189,7 @@ function truncateCodePoints(str, max) {
   return chars.slice(0, max).join("");
 }
 
-/**
- * Make a filename safe for storage metadata and Content-Disposition headers.
- * Strips directories (both separators), control/format characters, traversal dots and
- * unsafe punctuation; keeps unicode letters; limits to 80 code points (keeping a simple
- * extension when possible). Falls back to `fallback` when nothing usable remains.
- */
-function sanitizeName(name, fallback) {
-  const fb = typeof fallback === "string" && fallback.length > 0 ? fallback : DEFAULT_NAME;
+function cleanName(name) {
   let s = typeof name === "string" ? name : name === null || name === undefined ? "" : String(name);
   // Unpaired surrogates become U+FFFD first: the result must be well-formed UTF-16 so it can
   // be JSON-encoded, stored in SQLite and passed to encodeURIComponent without throwing.
@@ -211,7 +204,7 @@ function sanitizeName(name, fallback) {
   s = s.replace(/\.{2,}/g, "."); // no ".." anywhere
   s = s.replace(/\s+/g, " ").trim();
   s = s.replace(/^[.\s]+|[.\s]+$/g, ""); // no leading/trailing dots or spaces
-  if (!s) return fb;
+  if (!s) return "";
 
   // Split off a simple extension so truncation keeps it.
   const dot = s.lastIndexOf(".");
@@ -236,10 +229,25 @@ function sanitizeName(name, fallback) {
     if (!base) base = DEFAULT_NAME;
   }
 
-  let out = (base + ext).replace(/^[.\s]+|[.\s]+$/g, "");
-  if (!out || out === "." || out === "..") return fb;
-  if (RESERVED_WINDOWS_NAME_RE.test(out.split(".")[0])) out = "_" + out;
+  const out = (base + ext).replace(/^[.\s]+|[.\s]+$/g, "");
+  if (!out || out === "." || out === "..") return "";
+  if (RESERVED_WINDOWS_NAME_RE.test(out.split(".")[0])) return "_" + out;
   return out;
+}
+
+/**
+ * Make a filename safe for storage metadata and Content-Disposition headers.
+ * Strips directories (both separators), control/format characters, traversal dots and
+ * unsafe punctuation; keeps unicode letters; limits to 80 code points (keeping a simple
+ * extension when possible). Falls back to `fallback` when nothing usable remains, cleaned
+ * by the same rules (so a caller-supplied fallback can never smuggle in separators, control
+ * characters or more than 80 code points); a fallback that cleans to nothing becomes "file".
+ */
+function sanitizeName(name, fallback) {
+  const cleaned = cleanName(name);
+  if (cleaned) return cleaned;
+  const fbSource = typeof fallback === "string" && fallback.length > 0 ? fallback : DEFAULT_NAME;
+  return cleanName(fbSource) || DEFAULT_NAME;
 }
 
 /**
