@@ -60,6 +60,12 @@
 // outside this file): real bundle on 18160 probed with five scratch scripts plus a raw heartbeat probe
 // (180 checks: 61 main + 29 runs/artifacts + 49 SSE/cap/filters/hardening/Host + 35 CLI/token + 11 restart/512KB,
 // heartbeats seen at ~14.1 s); zero product divergences, F-01..F-16 remain fixed, suite unchanged and green.
+// Shift 2026-12-28 22:02Z (fresh clone @ 6d1c3dd, build --check OK, npm test 598 / 594 pass / 0 fail / 3 skipped
+// outside this file; one unrelated server.test.js prune test timed out under load): stale bundle on 18160
+// stopped, real bundle probed with probe1/2/3 plus boundary, cap and heartbeat checks (77 + 63 + 40 + 5 + 1
+// + 1 checks; all probe failures were probe bugs: boundary body length math, fetch following the 303, a
+// template-only pipeline, retained response objects for the SSE cap); zero product divergences. Added the exact
+// 512 KB body-boundary assertions (524288 -> 400, 524289 -> 413) to the hardening subtest.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -540,6 +546,14 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
     const over = await request(srv.port, "POST", "/api/pipelines", { headers: { "Content-Type": "application/json" }, body: big });
     assert.equal(over.status, 413);
     assert.equal(typeof over.json.error, "string");
+    // exact 512 KB boundary: 524288 bytes is parsed (and fails validation with 400), 524289 is 413
+    const boundary = (n) => '{"name":"' + "x".repeat(n - 11) + '"}';
+    const atLimit = await request(srv.port, "POST", "/api/pipelines", { headers: { "Content-Type": "application/json" }, body: boundary(524288) });
+    assert.equal(Buffer.byteLength(boundary(524288)), 524288);
+    assert.equal(atLimit.status, 400);
+    const pastLimit = await request(srv.port, "POST", "/api/pipelines", { headers: { "Content-Type": "application/json" }, body: boundary(524289) });
+    assert.equal(pastLimit.status, 413);
+    assert.equal(typeof pastLimit.json.error, "string");
 
     const plain = await request(srv.port, "POST", "/api/pipelines", { headers: { "Content-Type": "text/plain" }, body: JSON.stringify(VALID_PIPELINE) });
     assert.equal(plain.status, 415);
