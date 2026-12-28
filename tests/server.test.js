@@ -14,7 +14,10 @@ const {
   hasServer,
   runnerLoaded,
   skipWithoutRunner,
+  loadServerModule,
   startServer,
+  makeTempDir,
+  safeRm,
   request,
   get,
   post,
@@ -1811,6 +1814,217 @@ describe("jackfield server (demo mode)", { skip }, () => {
       await del(srv.base, `/api/pipelines/${first.json.pipeline.id}`);
       await del(srv.base, `/api/pipelines/${second.json.pipeline.id}`);
       await del(srv.base, `/api/runs/${run.id}`);
+    }
+  });
+
+  // ---------- static method guard, chunked uploads, lifecycle ----------
+
+  test("static routes reject non-GET methods with 405 JSON and Allow: GET, HEAD", async () => {
+    const cases = [
+      ["POST", "/", {}],
+      ["PUT", "/assets/app.css", "body{}"],
+      ["DELETE", "/assets/icon.svg", undefined],
+      ["PATCH", "/favicon.ico", {}],
+    ];
+    for (const [method, pathname, body] of cases) {
+      const res = await request(srv.base, method, pathname, { body });
+      assert.equal(res.status, 405, `${method} ${pathname} should be 405`);
+      assert.match(res.headers.get("content-type") || "", /application\/json/, `${method} ${pathname}: JSON error expected`);
+      assert.equal(typeof res.json.error, "string");
+      const allow = res.headers.get("allow") || "";
+      assert.match(allow, /GET/, `${method} ${pathname}: Allow should list GET`);
+      assert.match(allow, /HEAD/, `${method} ${pathname}: Allow should list HEAD`);
+    }
+    // The guard must not have disturbed normal reads.
+    const home = await get(srv.base, "/");
+    assert.equal(home.status, 200);
+    assert.match(home.headers.get("content-type") || "", /^text\/html/);
+  });
+
+  test("an oversized chunked upload without Content-Length is rejected with 413", { timeout: 25000 }, async () => {
+    const result = await new Promise((resolve, reject) => {
+      let response = null;
+      let settled = false;
+      const finish = (value) => {
+        if (!settled) {
+          settled = true;
+          resolve(value);
+        }
+      };
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port: srv.port,
+          path: "/api/uploads?name=chunked.wav",
+          method: "POST",
+          // No content-length: node sends Transfer-Encoding: chunked.
+          headers: { "content-type": "audio/wav" },
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => {
+            const buf = Buffer.concat(chunks);
+            const text = buf.toString("utf8");
+            let json = null;
+            try {
+              json = JSON.parse(text);
+            } catch {
+              json = null;
+            }
+            response = { status: res.statusCode, headers: res.headers, text, json };
+            finish(response);
+          });
+          res.on("error", () => {
+            if (response) finish(response);
+          });
+        }
+      );
+      req.on("error", (err) => {
+        if (response) finish(response);
+        else if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
+      req.setTimeout(20000, () => req.destroy(new Error("chunked upload: timeout")));
+      const chunk = Buffer.alloc(64 * 1024, 0x41);
+      const limit = 21 * 1024 * 1024;
+      let sent = 0;
+      const pump = () => {
+        while (sent < limit) {
+          if (response) return;
+          sent += chunk.length;
+          if (!req.write(chunk)) {
+            req.once("drain", pump);
+            return;
+          }
+        }
+        try {
+          req.end();
+        } catch {
+          // server may already have answered
+        }
+      };
+      pump();
+    });
+    assert.equal(result.status, 413, `expected 413 for an oversized chunked upload, got ${result.status}: ${result.text.slice(0, 200)}`);
+    assert.match(result.headers["content-type"] || "", /application\/json/);
+    assert.equal(typeof result.json.error, "string");
+    // The server stays healthy and keeps serving after the rejected upload.
+    const health = await get(srv.base, "/api/healthz");
+    assert.equal(health.status, 200);
+    assert.equal(health.json.ok, true);
+  });
+
+  test("stt steps default audio to {{prev}} and keep language; oversized language is rejected", async () => {
+    const created = await post(srv.base, "/api/pipelines", {
+      name: "Memo default wiring",
+      inputs: [{ key: "memo", label: "Memo", type: "audio", required: true }],
+      steps: [
+        { id: "hear", type: "stt", audio: "   " },
+        { id: "say", type: "stt", audio: "{{inputs.memo}}", language: "en-US" },
+        { id: "out", type: "output", value: "{{prev}}" },
+      ],
+    });
+    assert.equal(created.status, 201, created.text);
+    const pipeline = created.json.pipeline;
+    try {
+      const [first, second] = pipeline.steps;
+      assert.equal(first.audio, "{{prev}}", "blank audio should fall back to the previous step");
+      assert.equal(first.language, "");
+      assert.equal(second.audio, "{{inputs.memo}}");
+      assert.equal(second.language, "en-US");
+    } finally {
+      await del(srv.base, `/api/pipelines/${pipeline.id}`);
+    }
+
+    const tooLong = await post(srv.base, "/api/pipelines", {
+      name: "Long language",
+      steps: [{ id: "hear", type: "stt", language: "x".repeat(81) }],
+    });
+    assert.equal(tooLong.status, 400);
+    assert.match(tooLong.json.error, /language/i);
+  });
+
+  test("stopping the app with an open SSE client ends the stream cleanly", { timeout: 25000 }, async () => {
+    const other = await startServer();
+    const controller = new AbortController();
+    let stopped = null;
+    try {
+      const res = await fetch(other.base + "/api/stream", {
+        headers: { accept: "text/event-stream" },
+        signal: controller.signal,
+      });
+      assert.equal(res.status, 200);
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let seen = "";
+      while (!seen.includes("event: hello")) {
+        const { value, done } = await reader.read();
+        assert.ok(!done, "stream ended before the hello event");
+        seen += decoder.decode(value, { stream: true });
+      }
+      const ended = (async () => {
+        try {
+          for (;;) {
+            const { done } = await reader.read();
+            if (done) return "eof";
+          }
+        } catch (err) {
+          return "error:" + (err && err.name ? err.name : "unknown");
+        }
+      })();
+      stopped = other.close();
+      const outcome = await Promise.race([ended, stopped.then(() => sleep(3000)).then(() => "timeout")]);
+      assert.notEqual(outcome, "timeout", "the SSE stream should close shortly after the app stops");
+    } finally {
+      controller.abort();
+      if (!stopped) await other.close();
+      else await stopped;
+    }
+  });
+
+  test("start() rejects with EADDRINUSE when the port is taken and stop() still releases the app", { timeout: 20000 }, async () => {
+    const net = require("node:net");
+    const blocker = net.createServer();
+    await new Promise((resolve, reject) => {
+      blocker.once("error", reject);
+      blocker.listen(0, "127.0.0.1", resolve);
+    });
+    const takenPort = blocker.address().port;
+    const dataDir = makeTempDir("jackfield-port-");
+    let app = null;
+    try {
+      app = await loadServerModule().createJackfield({ demo: true, port: takenPort, host: "127.0.0.1", dataDir, token: null });
+      await assert.rejects(
+        () => app.start(),
+        (err) => Boolean(err && (err.code === "EADDRINUSE" || /EADDRINUSE/.test(String(err.message)))),
+        "starting on a taken port should fail with EADDRINUSE"
+      );
+      await app.stop();
+      // stop() must release what start() acquired: the port and the data directory lock.
+      await new Promise((resolve) => blocker.close(resolve));
+      const probe = net.createServer();
+      await new Promise((resolve, reject) => {
+        probe.once("error", reject);
+        probe.listen(takenPort, "127.0.0.1", resolve);
+      });
+      await new Promise((resolve) => probe.close(resolve));
+    } finally {
+      try {
+        if (blocker.listening) await new Promise((resolve) => blocker.close(resolve));
+      } catch {
+        // already closed
+      }
+      if (app) {
+        try {
+          await app.stop();
+        } catch {
+          // ignore
+        }
+      }
+      safeRm(dataDir);
     }
   });
 });
