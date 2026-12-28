@@ -985,6 +985,8 @@ function createJackfield(config = {}) {
   let lastInfo = null;
   async function start() {
     if (state.started) throw new Error("jackfield runtime already started");
+    // stop() closes the store; open it again so the same runtime can be started once more.
+    if (typeof store.reopen === "function") store.reopen();
     await refreshAllEngines();
     const info = await new Promise((resolve, reject) => {
       const onError = (err) => {

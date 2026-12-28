@@ -181,39 +181,47 @@ function mapArtifact(r) {
 
 function createStore({ dbPath = ":memory:" } = {}) {
   const isMemory = dbPath === ":memory:";
-  if (!isMemory) {
-    fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true, mode: 0o700 });
-    // Pre-create the database file with owner-only permissions; SQLite keeps the mode of an
-    // existing file. Mode is ignored on Windows, and only applies when the file is created.
-    try {
-      for (const suffix of ["", "-wal", "-shm"]) {
-        fs.closeSync(fs.openSync(dbPath + suffix, "a", 0o600));
-      }
-    } catch {
-      // fall through; DatabaseSync reports the real error below
-    }
-  }
-  const db = new DatabaseSync(dbPath);
-  if (!isMemory) {
-    try {
-      db.exec("PRAGMA journal_mode = WAL;");
-    } catch {
-      // some filesystems refuse WAL; the default journal still works
-    }
-  }
-  db.exec("PRAGMA foreign_keys = ON;");
-  db.exec("PRAGMA busy_timeout = 5000;");
-  db.exec(SCHEMA);
-  if (!isMemory) {
-    // WAL/SHM sidecar files are created by SQLite with the default umask; tighten best-effort.
-    for (const suffix of ["", "-wal", "-shm"]) {
+  let db = null;
+  let closed = false;
+
+  function openDb() {
+    if (!isMemory) {
+      fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true, mode: 0o700 });
+      // Pre-create the database file with owner-only permissions; SQLite keeps the mode of an
+      // existing file. Mode is ignored on Windows, and only applies when the file is created.
       try {
-        fs.chmodSync(dbPath + suffix, 0o600);
+        for (const suffix of ["", "-wal", "-shm"]) {
+          fs.closeSync(fs.openSync(dbPath + suffix, "a", 0o600));
+        }
       } catch {
-        // sidecar not created yet or chmod unsupported on this platform
+        // fall through; DatabaseSync reports the real error below
       }
     }
+    const handle = new DatabaseSync(dbPath);
+    if (!isMemory) {
+      try {
+        handle.exec("PRAGMA journal_mode = WAL;");
+      } catch {
+        // some filesystems refuse WAL; the default journal still works
+      }
+    }
+    handle.exec("PRAGMA foreign_keys = ON;");
+    handle.exec("PRAGMA busy_timeout = 5000;");
+    handle.exec(SCHEMA);
+    if (!isMemory) {
+      // WAL/SHM sidecar files are created by SQLite with the default umask; tighten best-effort.
+      for (const suffix of ["", "-wal", "-shm"]) {
+        try {
+          fs.chmodSync(dbPath + suffix, 0o600);
+        } catch {
+          // sidecar not created yet or chmod unsupported on this platform
+        }
+      }
+    }
+    return handle;
   }
+
+  db = openDb();
 
   // Read-modify-write updates run inside one immediate write transaction: another process
   // sharing the database file (e.g. a CLI command next to a running server) cannot commit
@@ -541,14 +549,26 @@ function createStore({ dbPath = ":memory:" } = {}) {
       return true;
     },
 
+    // Reopens the connection after close(), keeping the same store object so components
+    // holding a reference to it (server, runner, artifacts) can keep working.
+    reopen() {
+      if (!closed) return false;
+      db = openDb();
+      closed = false;
+      return true;
+    },
     close() {
+      if (closed) return;
+      closed = true;
       try {
         db.close();
       } catch {
         // ignore double close
       }
     },
-    _db: db,
+    get _db() {
+      return db;
+    },
   };
 
   return store;
