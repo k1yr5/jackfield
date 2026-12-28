@@ -363,6 +363,15 @@ Re-checked at `fac69a7` (eighteenth pass; commits `d348668`..`fac69a7`): **no op
   matches; `node scripts/build.mjs --check` OK (17 modules). `SR-016` fixed; `SR-017` (INFO,
   programmatic-only timeout clamp) accepted for 0.1.x.
 
+Addendum (same eighteenth pass, late deltas `9c1d31c`, `ec89b65`): `9c1d31c` only adds
+`added: 0` to the demo-mode `POST /api/engines/discover` reply (response-shape parity with live
+mode, re-enables the F-15 test; no data or trust-boundary change). `ec89b65` adds demo reply
+shaping for live-information and better-to comparison questions: `LIVE_QUESTION` (built from a
+joined array) and `COMPARISON_QUESTION` are flat alternations of literals with bounded
+`{1,40}` ranges and one `[^?\n]*\bor\b` over a single line; `shape === "live"` / `"comparison"`
+branches build plain strings stored by the runner and rendered as text. No network, fs, token,
+DOM or command surface; no new exposure.
+
 ## 1. What jackfield is (and is not)
 
 jackfield is a single-user, local-first HTTP workbench on Node.js >= 22.5 with zero npm
