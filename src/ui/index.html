@@ -282,7 +282,8 @@
           </div>
         </header>
         <div class="runs-layout">
-          <div class="runs-list-col">
+          <section class="runs-list-col" aria-labelledby="runs-list-heading">
+            <h2 id="runs-list-heading" class="sr-only">All runs</h2>
             <div id="runs-list" class="runs-list">
               <p class="placeholder">Loading runs…</p>
             </div>
@@ -291,7 +292,7 @@
               <p class="empty-body">Run a pipeline from the Desk or the editor and it will show up here with its steps and results.</p>
               <a class="btn" href="#/desk">Go to the Desk</a>
             </div>
-          </div>
+          </section>
           <section class="panel card run-detail-panel" aria-labelledby="run-detail-heading">
             <header class="panel-head">
               <h2 id="run-detail-heading" tabindex="-1">Run detail</h2>
