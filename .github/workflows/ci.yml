@@ -310,6 +310,40 @@ jobs:
       - name: Build image
         run: docker build --tag jackfield:ci .
 
+      - name: Check image contents and runtime settings
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # /app holds exactly the four build-context files: no src, tests, docs, VCS metadata or
+          # .env, and /data exists owned by the unprivileged node user with mode 0700.
+          docker run --rm --network none --entrypoint sh jackfield:ci -c '
+            set -eu
+            test "$(ls -A /app | sort | tr "\n" " ")" = "LICENSE README.md jackfield.js package.json "
+            test ! -e /app/src && test ! -e /app/tests && test ! -e /app/.git && test ! -e /app/.env
+            test -d /data && test "$(stat -c "%U %a" /data)" = "node 700"
+          '
+
+          test "$(docker image inspect --format '{{.Config.User}}' jackfield:ci)" = "node"
+          docker image inspect --format '{{json .Config.Volumes}}' jackfield:ci | grep -q '"/data"'
+          docker image inspect --format '{{json .Config.ExposedPorts}}' jackfield:ci | grep -q '"4340/tcp"'
+          envs="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' jackfield:ci)"
+          for want in JACKFIELD_DATA=/data JACKFIELD_HOST=0.0.0.0 JACKFIELD_PORT=4340; do
+            printf '%s\n' "$envs" | grep -qx "$want"
+          done
+          # No token is baked into the image; it comes from the environment at run time.
+          if printf '%s\n' "$envs" | grep -q '^JACKFIELD_TOKEN='; then
+            echo "::error::JACKFIELD_TOKEN must not be baked into the image"
+            exit 1
+          fi
+          test "$(docker image inspect --format '{{join .Config.Cmd " "}}' jackfield:ci)" \
+            = "node jackfield.js --host 0.0.0.0 --port 4340 --no-open --data /data"
+          hc="$(docker image inspect --format '{{json .Config.Healthcheck}}' jackfield:ci)"
+          test "$hc" != "null"
+          printf '%s' "$hc" | grep -q '/api/healthz'
+          printf '%s' "$hc" | grep -q 'X-Jackfield-Token'
+          echo "image: user node, /data volume, port 4340, runtime env, CMD, HEALTHCHECK, and a minimal /app verified"
+
       - name: Run with a one-time token (no JACKFIELD_TOKEN)
         shell: bash
         run: |
@@ -341,7 +375,7 @@ jobs:
           for _ in $(seq 1 20); do
             docker logs "$name" >onetime.log 2>&1
             if grep -Eq 'http://[^[:space:]]*4340/?\?token=[A-Za-z0-9_-]+' onetime.log \
-              && grep -Eiq 'shown.*once|token.*once|url.*once|one[- ]time token' onetime.log; then
+              && grep -Eq 'token [a-z]+.*shown.*once' onetime.log; then
               logs_ok=1
               break
             fi

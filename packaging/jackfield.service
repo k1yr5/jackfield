@@ -39,7 +39,12 @@ WorkingDirectory=/opt/jackfield
 Environment=NODE_ENV=production
 Environment=JACKFIELD_HOST=127.0.0.1
 Environment=JACKFIELD_PORT=4340
-# JACKFIELD_TOKEN (and optional host/port/data overrides) come from this root-readable file.
+# JACKFIELD_TOKEN is empty unless the root-readable file below sets it. EnvironmentFile values
+# override Environment=, so /etc/jackfield/jackfield.env is the safe place for the shared secret;
+# keeping it out of this unit avoids leaking the token to everyone who can read the unit file.
+# The same file may override JACKFIELD_HOST, JACKFIELD_PORT or JACKFIELD_DATA. Never put the
+# token on ExecStart's command line, where other local users could read it from `ps`.
+Environment=JACKFIELD_TOKEN=
 EnvironmentFile=-/etc/jackfield/jackfield.env
 
 ExecStart=/usr/bin/node /opt/jackfield/jackfield.js --data /var/lib/jackfield --no-open
