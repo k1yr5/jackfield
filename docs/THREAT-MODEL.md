@@ -1294,6 +1294,22 @@ Windows), 0 todo. `docs/SECURITY.md` and root `SECURITY.md` re-read: unchanged a
 (GitHub Security Advisories, 72 h expectation, 0.1.x supported, scope/non-goals). `SR-020` and
 `SR-021` remain informational for 0.1.x; `SR-017`, `SR-018` and `SR-019` are fixed/closed.
 
+Late deltas landed on `origin/main` while this pass was being pushed, reviewed with no new finding:
+- `85197a1` `src/engines/audio.js` (+ rebuilt `jackfield.js`, `tests/engines-audio.test.js`):
+  `speak()` now also recognises legacy-encoded error pages: when the first 512 bytes are not
+  strict UTF-8, `isLegacyTextBytes()` accepts ISO-8859-1/Windows-1252 bytes under a fixed
+  punctuation set (0x80–0x9F printable slots plus 0xA0–0xFF; first non-whitespace byte must be
+  ASCII printable; at least one ASCII printable character) and `utf16Text()` decodes BOM-prefixed
+  UTF-16 (rejecting control code points and bodies with no ASCII printable character). Both are
+  plain byte loops / single `TextDecoder` calls over at most 512 bytes, no regex, no interpolation.
+  Declared `audio/pcm` and sniffed container magic bytes still take precedence, and the rejection
+  preview is `snippet(decodePreviewText(audio.subarray(0, 2048)), 120)` — at most 2,048 bytes,
+  strict UTF-8 / BOM UTF-16 / Latin-1 fallback, bounded to 120 ASCII-safe chars in the normal
+  step-error path. No new request, header, path or DOM surface. Reviewed at `85197a1`.
+- `8c90a4d` updates `CHANGELOG.md`, `CONTRIBUTING.md`, `README.md`, `docs/ENGINES.md`,
+  `docs/FAQ.md`, `docs/USAGE.md` only (text, links and examples; no code, config or install
+  command changes that alter security posture).
+
 ## 8. Reporting
 
 See `docs/SECURITY.md` (pointer: `SECURITY.md` at the repository root) for how to report a
