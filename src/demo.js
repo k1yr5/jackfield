@@ -1001,9 +1001,19 @@ function questionReply(prompt) {
   const k1 = kws[0] || fallback[0];
   const k2 = kws[1] || fallback[1];
   const k3 = kws[2] || fallback[2];
-  const s1 = kws.length
-    ? `Your question touches on ${listWords(kws)}, and the short answer is that it depends on what you want the outcome to be.`
-    : "Your question is broad, and the short answer is that it depends on what you want the outcome to be.";
+  // A factual question is not a goal-setting exercise, so it does not open with the advice
+  // disclaimer ("it depends on what you want the outcome to be"); it says plainly where a real
+  // explanation would start.
+  let s1;
+  if (shape === "factual") {
+    s1 = kws.length
+      ? `Your question touches on ${listWords(kws)}, and a straight answer starts with the key detail itself.`
+      : "Your question is broad, and a straight answer starts with the key detail itself.";
+  } else {
+    s1 = kws.length
+      ? `Your question touches on ${listWords(kws)}, and the short answer is that it depends on what you want the outcome to be.`
+      : "Your question is broad, and the short answer is that it depends on what you want the outcome to be.";
+  }
   let s2;
   let bullets;
   let s3;
@@ -1040,7 +1050,7 @@ function questionReply(prompt) {
     ];
     s3 = `Putting it together: list what matters most to you, weigh ${a} and ${b} against each point, and let the strongest fit decide.`;
   } else if (shape === "factual") {
-    s2 = `This reads as a factual prompt, so the short answer depends on the detail itself: a real model would explain ${k1} step by step and then give one concrete example.`;
+    s2 = `This reads as a factual prompt, so a real model would explain ${k1} step by step and then give one concrete example.`;
     bullets = [
       `- ${capitalize(k1)}: the key idea to explain first, in one plain sentence.`,
       `- ${capitalize(k2)}: the detail or everyday example that makes it click.`,
@@ -1305,16 +1315,20 @@ const SMALL_TALK_CAPABILITIES = [
 function smallTalkKind(prompt) {
   let s = cleanText(prompt).replace(/\r/g, "").trim().toLowerCase();
   if (!s || s.length > 80) return "";
+  // Only text that actually opened with a greeting counts as small talk once stripped: a prompt
+  // that is nothing but punctuation ("?", "...", "!!!") is not a hello.
+  let sawGreeting = false;
   for (let i = 0; i < 2; i++) {
     const next = s.replace(SMALL_TALK_GREETING_LEAD, "").trim();
     if (next === s) break;
+    sawGreeting = true;
     s = next;
   }
   s = s
     .replace(/^quick question\s*[:,-]\s*/, "")
     .replace(/^[\s"'“”]+|["'“”?\s.!…,]+$/g, "")
     .trim();
-  if (!s) return "greeting";
+  if (!s) return sawGreeting ? "greeting" : "";
   if (SMALL_TALK_IDENTITY.some((re) => re.test(s))) return "identity";
   if (SMALL_TALK_CAPABILITIES.some((re) => re.test(s))) return "capabilities";
   if (SMALL_TALK_GREETING.test(s)) return "greeting";

@@ -204,7 +204,9 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    take to boil an egg?", "When does the workshop open?", "What's the capital of France?",
    "Who's Ada Lovelace?", "Explain why …",
    "Describe how …", "Walk me through …") says so and sketches
-   an explanation instead of a goal-setting exercise. Advice questions ("How do I …", "Should
+   an explanation instead of a goal-setting exercise, opening with "a straight answer starts with
+   the key detail itself" rather than the advice wording ("it depends on what you want the outcome
+   to be"). Advice questions ("How do I …", "Should
    I …", "What is a good way to …", "What is a good subject line …", "Where is a good place to
    …", "Is X worth it …", "Is it worth buying …", "Is it worth upgrading …", "Explain how to …") keep the goal-first structure, and so do
    questions framed around the asker with a generic action verb ("How do I start …",
@@ -240,7 +242,8 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    extracted, answered as a question), and "Hello, please draft a reply to Sam: Thanks for the
    update." quotes "Thanks for the update." just like the same request without the greeting. A
    system prompt that asks for action items, a reply or a summary still wins over "Hello" or
-   "Who are you?" in the prompt.
+   "Who are you?" in the prompt. Prompts made only of punctuation are not greetings: a bare "?"
+   gets the question branch, and "…", "..." or "!!!" get the generic structured take.
 6. **Anything else** — a short structured take with the first substantive sentence (list
    markers and heading or label lines such as "Meeting notes" or "Attendees: Ana, Bo" are
    skipped while later sentences remain), theme keywords and a suggested next step. List

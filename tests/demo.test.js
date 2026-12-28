@@ -2551,3 +2551,58 @@ test("chat reads choice questions as comparisons between the named options", asy
     assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
   }
 });
+
+test("chat does not mistake punctuation-only prompts for a greeting", async () => {
+  const note = "This answer comes from the built-in demo engine. Add a real engine in Engines to get real answers.";
+  const ask = await demo.chat({ prompt: "?" });
+  assert.match(ask.text, /^Your question is broad, /);
+  assert.ok(ask.text.includes(note));
+  assert.ok(!ask.text.includes("Hello! I'm the demo engine"));
+  assert.equal(ask.text.split(note).length - 1, 1);
+
+  for (const prompt of ["...", "!!!", "—", "…"]) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Here is a short, structured take on what you shared\./, prompt);
+    assert.ok(res.text.includes("built-in demo engine"), prompt);
+    assert.ok(!res.text.includes("Hello! I'm the demo engine"), prompt);
+    assert.ok(res.text.trim().length > 40, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+
+  // A greeting with trailing punctuation or dots is still a greeting.
+  for (const prompt of ["Hi!", "Hello...", "hey there!!"]) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Hello! I'm the demo engine in jackfield/, prompt);
+  }
+});
+
+test("chat factual questions open with a straight-answer line instead of advice wording", async () => {
+  for (const [prompt, opening] of [
+    ["What is the capital of France?", /^Your question touches on capital and france, and a straight answer starts with the key detail itself\./],
+    ["Why is the sky blue?", /^Your question touches on sky and blue, and a straight answer starts with the key detail itself\./],
+    ["How does a heat pump work?", /^Your question touches on heat and pump, and a straight answer starts with the key detail itself\./],
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, opening, prompt);
+    assert.ok(res.text.includes("This reads as a factual prompt, so a real model would explain"), prompt);
+    assert.ok(!res.text.includes("it depends on what you want the outcome to be"), prompt);
+    assert.ok(!res.text.includes("short answer depends on the detail itself"), prompt);
+    assert.ok(res.text.includes("A useful way to approach it") === false, prompt);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+
+  // A factual question with no usable keywords keeps the same straight-answer opening.
+  const broad = await demo.chat({ prompt: "How does it work?" });
+  assert.match(broad.text, /^Your question is broad, and a straight answer starts with the key detail itself\./);
+  assert.ok(broad.text.includes("This reads as a factual prompt"));
+  assert.ok(broad.text.includes("- The subject:"));
+  assert.equal(broad.text.split(DEMO_NOTE).length - 1, 1);
+
+  // Advice, comparison and live questions keep their original opening line.
+  for (const prompt of ["How do I back up my data?", "Should I learn Rust or Go?", "What time is it in Tokyo right now?"]) {
+    const res = await demo.chat({ prompt });
+    assert.ok(res.text.includes("and the short answer is that it depends on what you want the outcome to be."), prompt);
+    assert.ok(!res.text.includes("and a straight answer starts with the key detail itself."), prompt);
+  }
+});
