@@ -232,7 +232,7 @@ jobs:
           for _ in $(seq 1 20); do
             docker logs "$name" >onetime.log 2>&1
             if grep -Eq 'http://[^[:space:]]*4340/?\?token=[A-Za-z0-9_-]+' onetime.log \
-              && grep -Eiq 'generated.*once|shown.*once|token.*once|url.*once|one[- ]time token' onetime.log; then
+              && grep -Eiq 'shown.*once|token.*once|url.*once|one[- ]time token' onetime.log; then
               logs_ok=1
               break
             fi

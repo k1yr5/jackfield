@@ -96,7 +96,7 @@ tmp="${target}.tmp.$$"
 cleanup() {
 	rm -f "$tmp"
 }
-trap cleanup EXIT
+trap cleanup 0
 trap 'cleanup; exit 129' HUP
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
