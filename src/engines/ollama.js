@@ -190,6 +190,38 @@ function formatOption(value, source) {
   throw new Error(`Ollama chat option ${source} must be "json" or a JSON schema object.`);
 }
 
+// Model keep-alive: Ollama unloads a model 5 minutes after its last request unless told otherwise.
+// A pipeline that calls the same model in several steps (or a person trying it out) can keep it
+// loaded across calls with a top-level `keep_alive` field on /api/chat: a number of seconds
+// (negative keeps it loaded indefinitely, 0 unloads it right after the reply) or a Go-style
+// duration string such as "10m" or "1h30m". It is left out unless the caller passes `keepAlive`
+// or the engine config sets `keepAlive`, so other models and servers see exactly the documented
+// request body. An explicit `keepAlive` argument wins over engine.config.keepAlive and
+// `keepAlive: null` clears it. Whole-number strings ("-1", "0", "300") are sent as numbers because
+// Ollama's duration parser needs a unit; fraction and unit strings pass through trimmed. Anything
+// else is a clear Error instead of a silently ignored typo or a confusing 400 from Ollama.
+const KEEP_ALIVE_DURATION = /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h)(?:(?:\d+(?:\.\d+)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))*$/;
+
+function keepAliveOption(value, source) {
+  const fail = () =>
+    new Error(`Ollama chat option ${source} must be a number of seconds (for example 300, -1 or 0) or a duration string such as "10m" or "1h30m".`);
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw fail();
+    return value;
+  }
+  if (typeof value === "string") {
+    const v = value.trim();
+    if (/^-?\d+$/.test(v)) {
+      const n = Number(v);
+      if (Number.isSafeInteger(n)) return n;
+      throw fail();
+    }
+    if (KEEP_ALIVE_DURATION.test(v)) return v;
+  }
+  throw fail();
+}
+
 // GET /api/tags -> { models: [{ id, name, sizeBytes? }] }
 async function listModels(engine, options = {}) {
   const base = apiBase(engine);
@@ -224,7 +256,7 @@ async function listModels(engine, options = {}) {
 
 // POST /api/chat -> { text, model }
 async function chat(input) {
-  const { engine, model, system, prompt, temperature, maxTokens, timeoutMs, think, format } =
+  const { engine, model, system, prompt, temperature, maxTokens, timeoutMs, think, format, keepAlive } =
     input && typeof input === "object" ? input : {};
   const base = apiBase(engine);
   const modelName = typeof model === "string" ? model.trim() : "";
@@ -253,6 +285,11 @@ async function chat(input) {
   const formatValue = format !== undefined ? format : configuredFormat;
   const formatField = formatOption(formatValue, format !== undefined ? "format" : "config.format");
 
+  const configuredKeepAlive =
+    engine && engine.config && typeof engine.config === "object" ? engine.config.keepAlive : undefined;
+  const keepAliveValue = keepAlive !== undefined ? keepAlive : configuredKeepAlive;
+  const keepAliveField = keepAliveOption(keepAliveValue, keepAlive !== undefined ? "keepAlive" : "config.keepAlive");
+
   const body = {
     model: modelName,
     stream: false,
@@ -261,6 +298,7 @@ async function chat(input) {
   };
   if (thinkField !== undefined) body.think = thinkField;
   if (formatField !== undefined) body.format = formatField;
+  if (keepAliveField !== undefined) body.keep_alive = keepAliveField;
 
   const { json, text: replyText } = await fetchJson(joinUrl(base, "/api/chat"), {
     method: "POST",

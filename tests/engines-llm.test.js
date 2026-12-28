@@ -1,4 +1,4 @@
-"use strict";
+﻿"use strict";
 
 // Contract tests for the LLM engine adapters (src/engines/ollama.js, src/engines/openai.js).
 // Every test talks to a real local HTTP server bound to 127.0.0.1:0 that records each request.
@@ -2632,6 +2632,136 @@ test("openai.chat rejects unusable responseFormat values with a clear message be
         { text: "ok", model: "m" }
       );
       assert.deepEqual(requests[1].json.response_format, { type: "json_object" });
+      assert.equal(requests.length, 2);
+    }
+  );
+});
+
+test("ollama.chat omits keep_alive by default and forwards engine.config.keepAlive", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/api/chat") return sendJson(res, 200, { model: "qwen3:8b", message: { role: "assistant", content: "ok" } });
+      return sendJson(res, 200, { model: "qwen3:8b", choices: [{ message: { role: "assistant", content: "ok" } }] });
+    },
+    async (origin, requests) => {
+      // Default: the documented body only - no keep_alive field at all.
+      const reply = await ollama.chat({ engine: { url: origin, config: {} }, model: "qwen3:8b", prompt: "hi" });
+      assert.deepEqual(reply, { text: "ok", model: "qwen3:8b" });
+      assert.deepEqual(Object.keys(requests[0].json), ["model", "stream", "messages", "options"]);
+      assert.equal("keep_alive" in requests[0].json, false);
+
+      // engine.config.keepAlive: numbers pass as seconds, duration strings are trimmed, whole-number
+      // strings are sent as numbers (Ollama's duration parser needs a unit for strings).
+      const cases = [
+        [0, 0],
+        [-1, -1],
+        [300, 300],
+        [1.5, 1.5],
+        ["0", 0],
+        ["-1", -1],
+        [" 300 ", 300],
+        ["10m", "10m"],
+        [" 1h30m ", "1h30m"],
+        ["30s", "30s"],
+        ["500ms", "500ms"],
+        ["-1m", "-1m"],
+        [".5h", ".5h"],
+      ];
+      for (const [configured, expected] of cases) {
+        const engine = { url: origin, config: { keepAlive: configured } };
+        const result = await ollama.chat({ engine, model: "qwen3:8b", prompt: "hi" });
+        assert.deepEqual(result, { text: "ok", model: "qwen3:8b" });
+        const sent = requests[requests.length - 1].json;
+        assert.strictEqual(sent.keep_alive, expected, `keep_alive for config ${JSON.stringify(configured)}`);
+        assert.deepEqual(Object.keys(sent), ["model", "stream", "messages", "options", "keep_alive"]);
+        assert.deepEqual(sent.options, { temperature: 0.7, num_predict: 1024 });
+        assert.deepEqual(sent.messages, [{ role: "user", content: "hi" }]);
+      }
+
+      // The option belongs to Ollama's native API; the OpenAI-compatible adapter ignores
+      // engine.config.keepAlive and keeps sending only the documented chat-completions body.
+      assert.deepEqual(
+        await openai.chat({ engine: { url: origin, config: { keepAlive: "10m" } }, model: "qwen3:8b", prompt: "hi" }),
+        { text: "ok", model: "qwen3:8b" }
+      );
+      assert.equal(requests.length, 15);
+      assert.deepEqual(Object.keys(requests[14].json), ["model", "messages", "temperature", "max_tokens"]);
+      assert.equal("keep_alive" in requests[14].json, false);
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
+
+test("ollama.chat lets an explicit keepAlive argument override engine.config.keepAlive (null clears it)", async () => {
+  await withServer(
+    (req, res) => sendJson(res, 200, { message: { content: "ok" } }),
+    async (origin, requests) => {
+      const timed = { url: origin, config: { keepAlive: "10m" } };
+      const pinned = { url: origin, config: { keepAlive: -1 } };
+
+      // Explicit value wins in either direction.
+      await ollama.chat({ engine: timed, model: "m", prompt: "hi", keepAlive: 0 });
+      assert.strictEqual(requests[0].json.keep_alive, 0);
+      await ollama.chat({ engine: pinned, model: "m", prompt: "hi", keepAlive: " 2h " });
+      assert.equal(requests[1].json.keep_alive, "2h");
+      assert.deepEqual(Object.keys(requests[1].json), ["model", "stream", "messages", "options", "keep_alive"]);
+
+      // keepAlive combines with think and format in a stable key order.
+      await ollama.chat({ engine: { url: origin, config: { think: false, format: "json", keepAlive: "5m" } }, model: "m", prompt: "hi" });
+      assert.deepEqual(Object.keys(requests[2].json), ["model", "stream", "messages", "options", "think", "format", "keep_alive"]);
+      assert.equal(requests[2].json.keep_alive, "5m");
+
+      // undefined falls back to config; null explicitly clears it and omits the field.
+      await ollama.chat({ engine: timed, model: "m", prompt: "hi", keepAlive: undefined });
+      assert.equal(requests[3].json.keep_alive, "10m");
+      await ollama.chat({ engine: timed, model: "m", prompt: "hi", keepAlive: null });
+      assert.equal("keep_alive" in requests[4].json, false);
+      assert.deepEqual(Object.keys(requests[4].json), ["model", "stream", "messages", "options"]);
+      await ollama.chat({ engine: timed, model: "m", prompt: "hi" });
+      assert.equal(requests[5].json.keep_alive, "10m");
+
+      assert.equal(requests.length, 6);
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
+
+test("ollama.chat rejects unusable keepAlive values with a clear message before sending anything", async () => {
+  await withServer(
+    (req, res) => sendJson(res, 200, { message: { content: "ok" } }),
+    async (origin, requests) => {
+      const message = /Ollama chat option (config\.)?keepAlive must be a number of seconds \(for example 300, -1 or 0\) or a duration string such as "10m" or "1h30m"\./;
+      const badConfigs = ["forever", "", "   ", "m", "10 m", "10minutes", "1h 30m", "1d", "--1", "1e3", "0x10", NaN, Infinity, -Infinity, true, false, {}, [], ["10m"]];
+      for (const keepAlive of badConfigs) {
+        await assert.rejects(
+          ollama.chat({ engine: { url: origin, config: { keepAlive } }, model: "m", prompt: "hi" }),
+          /Ollama chat option config\.keepAlive must be/,
+          `config keepAlive ${JSON.stringify(keepAlive)}`
+        );
+      }
+      for (const keepAlive of ["soon", "", "1 h", NaN, Infinity, true, {}, []]) {
+        await assert.rejects(
+          ollama.chat({ engine: { url: origin, config: { keepAlive: "10m" } }, model: "m", prompt: "hi", keepAlive }),
+          /Ollama chat option keepAlive must be/,
+          `explicit keepAlive ${JSON.stringify(keepAlive)}`
+        );
+      }
+      // A config value too large for a safe whole number is rejected like any other bad value.
+      await assert.rejects(
+        ollama.chat({ engine: { url: origin, config: { keepAlive: "99999999999999999999999" } }, model: "m", prompt: "hi" }),
+        message
+      );
+      // An explicit null clears even an unusable engine.config.keepAlive, and undefined falls back to it.
+      const badConfig = { url: origin, config: { keepAlive: "forever" } };
+      assert.deepEqual(await ollama.chat({ engine: badConfig, model: "m", prompt: "hi", keepAlive: null }), { text: "ok", model: "m" });
+      assert.equal("keep_alive" in requests[0].json, false);
+      await assert.rejects(
+        ollama.chat({ engine: badConfig, model: "m", prompt: "hi", keepAlive: undefined }),
+        /Ollama chat option config\.keepAlive must be/
+      );
+      // A bad config value still yields to a valid explicit one.
+      assert.deepEqual(await ollama.chat({ engine: badConfig, model: "m", prompt: "hi", keepAlive: "5m" }), { text: "ok", model: "m" });
+      assert.equal(requests[1].json.keep_alive, "5m");
       assert.equal(requests.length, 2);
     }
   );
