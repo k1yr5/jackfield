@@ -1,5 +1,11 @@
 ﻿"use strict";
 
+// Shift 2026-12-28 21:16Z (fresh clone @ b791a3c rebased onto d47cbab, build --check OK, npm test 666 tests / 663 pass /
+// 0 fail / 3 skipped on b791a3c and 671 / 668 / 0 / 3 on d47cbab, all outside this file): real bundle on 18160 probed with
+// p1/p2/p3 scratch scripts plus hb (135 main + 97 runs/SSE/Host/cap + 42 token/CLI/restart = 274 pass, heartbeat at
+// 7.5 s / 13.0 s, re-probed on the rebuilt d47cbab bundle with a fresh data dir: same 274 pass); zero product
+// divergences, F-01..F-16 remain fixed, suite unchanged and green.
+
 // Shift 2026-12-28 23:57Z (fresh clone @ d1d37ab rebased onto 2e6fd77, build --check OK, npm test on d1d37ab
 // 653 tests / 650 pass / 0 fail / 3 skipped outside this file): real bundle on 18160 (fresh data dir) probed with
 // p1/p2/p3 scratch scripts (140 main + 73 runs/SSE/cap + 51 token/CLI/restart = 264 pass); one probe expectation
