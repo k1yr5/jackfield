@@ -7919,6 +7919,23 @@ function createStore({ dbPath = ":memory:" } = {}) {
     return result;
   }
 
+  // Strictly increasing ISO stamp per table: a new or updated row never lands on (or behind) the
+  // latest stamp already stored, so "most recently updated/created first" ordering and change
+  // detection stay reliable even when several writes land in the same millisecond. Must be read
+  // inside the write transaction (or on the owning connection) so concurrent writers cannot pick
+  // the same stamp. Artifact and run rows may carry explicit legacy stamps (free text or bare
+  // numeric text) that Date.parse would read as an absurd year; for those tables only plausible
+  // stamps near the current time steer the clock, so one odd value cannot drag every later row
+  // along with it.
+  const STAMP_SKEW_MS = 24 * 60 * 60 * 1000;
+  function nextStamp(table, column, { plausibleOnly = false } = {}) {
+    const latest = db.prepare(`SELECT MAX(${column}) AS ts FROM ${table}`).get();
+    const latestMs = latest && latest.ts ? Date.parse(latest.ts) : NaN;
+    const now = Date.now();
+    const usable = Number.isFinite(latestMs) && (!plausibleOnly || Math.abs(latestMs - now) < STAMP_SKEW_MS);
+    return new Date(usable && latestMs >= now ? latestMs + 1 : now).toISOString();
+  }
+
   const store = {
     // ---------- engines ----------
     listEngines() {
@@ -7987,7 +8004,7 @@ function createStore({ dbPath = ":memory:" } = {}) {
     },
     addPipeline({ id, name, description = "", inputs = [], steps = [], builtin = false } = {}) {
       const pid = id || newId("pip_");
-      const ts = nowIso();
+      const ts = writeTransaction(() => nextStamp("pipelines", "updated_at"));
       db.prepare("INSERT INTO pipelines (id, name, description, builtin, inputs, steps, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
         pid,
         String(name || "Untitled pipeline"),
@@ -8015,10 +8032,7 @@ function createStore({ dbPath = ":memory:" } = {}) {
         // millisecond, or a sibling pipeline was touched in that same millisecond — so change
         // detection and "most recently updated first" ordering stay reliable. The maximum is
         // read inside the write transaction, so two processes can never pick the same stamp.
-        const latest = db.prepare("SELECT MAX(updated_at) AS ts FROM pipelines").get();
-        const latestMs = latest && latest.ts ? Date.parse(latest.ts) : NaN;
-        let ts = nowIso();
-        if (Number.isFinite(latestMs) && Date.parse(ts) <= latestMs) ts = new Date(latestMs + 1).toISOString();
+        const ts = nextStamp("pipelines", "updated_at");
         db.prepare("UPDATE pipelines SET name = ?, description = ?, builtin = ?, inputs = ?, steps = ?, updated_at = ? WHERE id = ?").run(
           next.name,
           next.description,
@@ -8083,7 +8097,7 @@ function createStore({ dbPath = ":memory:" } = {}) {
     // ---------- runs ----------
     addRun(run = {}) {
       const id = run.id || newId("run_");
-      const createdAt = run.createdAt || nowIso();
+      const createdAt = run.createdAt ? String(run.createdAt) : writeTransaction(() => nextStamp("runs", "created_at", { plausibleOnly: true }));
       db.prepare(
         "INSERT INTO runs (id, pipeline_id, pipeline_name, status, inputs, steps, output, error, created_at, started_at, ended_at, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
       ).run(
@@ -8161,7 +8175,7 @@ function createStore({ dbPath = ":memory:" } = {}) {
     // ---------- artifacts ----------
     addArtifact(meta = {}) {
       const id = meta.id || newId("art_");
-      const createdAt = meta.createdAt || nowIso();
+      const createdAt = meta.createdAt ? String(meta.createdAt) : writeTransaction(() => nextStamp("artifacts", "created_at", { plausibleOnly: true }));
       db.prepare(
         "INSERT INTO artifacts (id, run_id, step_id, kind, mime, name, path, bytes, sha256, width, height, duration_sec, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
       ).run(

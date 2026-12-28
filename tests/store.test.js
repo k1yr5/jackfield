@@ -1477,3 +1477,32 @@ test("updates: a joined caller-managed transaction commits or rolls back as a wh
   assert.equal(store.updateEngine(engine.id, { name: "After" }).name, "After");
   assert.equal(store._db.isTransaction, false);
 });
+
+test("ordering: adds advance past the newest stamp so same-millisecond writes stay newest-first", (t) => {
+  const { store } = tempStore(t);
+
+  // An update that lands just before a new pipeline must not leave the older row above the new one.
+  const a = store.addPipeline({ name: "A", builtin: false });
+  store.addPipeline({ name: "B", builtin: false });
+  const touched = store.updatePipeline(a.id, { name: "A2" });
+  const c = store.addPipeline({ name: "C", builtin: false });
+  assert.ok(Date.parse(c.updatedAt) > Date.parse(touched.updatedAt), "a new pipeline is stamped after the latest update");
+  assert.deepEqual(
+    store.listPipelines().filter((p) => !p.builtin).map((p) => p.name),
+    ["C", "A2", "B"]
+  );
+
+  // Runs created back-to-back carry strictly increasing createdAt and list newest first.
+  const runs = [];
+  for (let i = 0; i < 40; i++) runs.push(store.addRun({ pipelineId: "p", status: "queued", inputs: { i } }));
+  for (let i = 1; i < runs.length; i++) assert.ok(Date.parse(runs[i].createdAt) > Date.parse(runs[i - 1].createdAt), "run stamps strictly increase");
+  assert.deepEqual(store.listRuns({ limit: 100 }).map((r) => r.id), runs.map((r) => r.id).reverse());
+
+  // Artifacts of one run keep insertion order with strictly increasing createdAt.
+  const arts = [];
+  for (let i = 0; i < 40; i++) {
+    arts.push(store.addArtifact({ runId: runs[0].id, stepId: "s", kind: "file", mime: "text/plain", name: `f${i}.txt`, path: `/tmp/f${i}.txt`, bytes: 1, sha256: "x" }));
+  }
+  for (let i = 1; i < arts.length; i++) assert.ok(Date.parse(arts[i].createdAt) > Date.parse(arts[i - 1].createdAt), "artifact stamps strictly increase");
+  assert.deepEqual(store.listArtifactsByRun(runs[0].id).map((x) => x.id), arts.map((x) => x.id));
+});
