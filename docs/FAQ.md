@@ -158,6 +158,16 @@ CUDA toolkit, no container. The individual engines you connect may need those th
 jackfield just calls them over HTTP. (A Dockerfile and Compose file exist in the repository if
 containers are how you prefer to run things.)
 
+### Can I register more than one engine of the same kind?
+
+Yes. Add as many as you like and give them clear names ("Ollama — fast", "Ollama — big"). A step
+that leaves `engine` empty uses the first enabled engine, in registration order, with the
+capability it needs; setting `engine` to a kind limits the choice to that kind, and the step's
+`model` or the engine's `config.defaultModel` picks the model. To take an engine out of rotation
+without deleting it, select **Disable** on the Engines page or send
+`PATCH /api/engines/<id>` with `{"enabled":false}`. Discover skips any kind and URL that is
+already registered.
+
 ### Which engines does it support?
 
 Seven kinds: `ollama`, `openai` (any OpenAI-compatible chat server such as llama.cpp server,

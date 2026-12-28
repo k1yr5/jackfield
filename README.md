@@ -99,10 +99,17 @@ talks to a specific, documented HTTP surface:
 | --- | --- | --- | --- |
 | `ollama` | Ollama's own API | `GET /api/tags`, `POST /api/chat` | 11434 |
 | `openai` | OpenAI-compatible chat — llama.cpp server, LM Studio, vLLM | `GET /v1/models`, `POST /v1/chat/completions` | 8080 (llama.cpp), 1234 (LM Studio), 8000 |
-| `stt` | OpenAI-compatible transcription — whisper.cpp server, faster-whisper, speaches | `POST /v1/audio/transcriptions` | 8178 (whisper.cpp server) |
-| `tts` | OpenAI-compatible speech — Kokoro, openedai-speech, Piper HTTP | `POST /v1/audio/speech` | 8880 |
+| `stt` | OpenAI-compatible transcription — whisper.cpp server, faster-whisper, speaches | `GET /v1/models`, `POST /v1/audio/transcriptions` | 8178 (whisper.cpp server) |
+| `tts` | OpenAI-compatible speech — Kokoro, openedai-speech, Piper HTTP | `GET /v1/models`, `POST /v1/audio/speech` | 8880 |
 | `comfyui` | ComfyUI's workflow API | `POST /prompt`, `GET /history/:id`, `GET /view`, `GET /object_info/CheckpointLoaderSimple` | 8188 |
 | `a1111` | AUTOMATIC1111 / Forge started with `--api` | `GET /sdapi/v1/sd-models`, `POST /sdapi/v1/txt2img` | 7860 |
+
+Each engine also takes an optional `config` object: `defaultModel` and `timeoutMs` work for
+every real kind; `ollama` adds `think` and `format`, `openai` adds `responseFormat`, and `comfyui`
+takes a `workflowJson` template. jackfield sends no API-key or `Authorization` header to
+engines and expects a plain URL without `user:pass@`; if an engine insists on a key, put a
+local reverse proxy in front of it. The exact fields are in [docs/ENGINES.md](docs/ENGINES.md)
+and [docs/USAGE.md](docs/USAGE.md#connecting-engines).
 
 **Discover engines** probes `127.0.0.1` on ports 11434 (Ollama), 8080, 1234 and 8000
 (OpenAI-compatible), 8178 (speech to text), 8880 (text to speech), 8188 (ComfyUI) and 7860

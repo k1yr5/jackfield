@@ -354,7 +354,11 @@ limit. A real transcript, including an empty string, still wins. The
 multipart body is assembled by hand (one file
 part, text parts for the fields, a random boundary checked against the payload so it cannot
 collide with the content) so there are no dependencies. Only the file's base name is sent as
-the filename, never a directory path.
+the filename, never a directory path. If the artifact has no usable MIME type, jackfield infers
+the container from the filename extension (`wav`/`wave`, `mp3`/`mpga`/`mpeg`/`mpg`,
+`ogg`/`oga`/`opus`, `webm`/`weba`, `flac`, `m4a`/`mp4`, `aac`, `pcm`/`l16`) and falls back to
+`application/octet-stream` when the extension is unknown or missing. An explicit MIME type
+always wins.
 
 **Quirks**
 
