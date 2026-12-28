@@ -532,6 +532,22 @@ re-request the same HTTPS URL; the `SR-009` residual (no checksum/signature, Bus
 HTTPS-only redirects) is unchanged. `979c71c` (server test for `config.think` over the live stub),
 `bc39b02` (runner tests for tts/stt/image artifact chaining) add tests only; `fdca6ff` is docs;
 `1b49c7f` / `b282659` refresh screenshots; `33421cb` adds a toaster illustration. No open finding.
+Twenty-second pass, on top of `1046a2f` (delta after `02dcb9f`): **no open finding.** `1046a2f`
+adds `tabindex="-1"` to the six static view headings and `autocapitalize="off"
+autocorrect="off"` to the engine settings textarea in `src/ui/index.html` (markup attributes
+only, no new elements, handlers or data paths; `jackfield.js` / `src/ui/bundle.js` regenerated
+and `build.mjs --check` passes, 17 modules). Re-verified against the current tree: sink scan of
+`src/` (no `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write`/`eval`/`new Function`;
+the only `child_process` use is `cli.js:173` `spawn(cmd, args)` for `--open`, fixed command with
+an argument vector and no shell), token gate (`server.js:892-942`: hashed `timingSafeEqual`,
+GET/HEAD-only `?token=`, same-path 303 with `token` stripped and `HttpOnly; SameSite=Strict`
+opaque cookie), Host guard before auth in token-less mode (`server.js:878-886, 923`), artifact
+responses (`server.js:37, 825-842`: allowlisted mime, `ARTIFACT_CSP` with `sandbox` and
+`default-src 'none'`, `nosniff`, `CORP: same-origin`, `Content-Disposition` with sanitized ASCII
+filename, non-allowlisted types forced to attachment `application/octet-stream`), upload cap
+checked on declared length and streamed body (`server.js:807-813`). Tests:
+`node --test tests/demo.test.js tests/server.test.js tests/build.test.js` 135/135 pass. `SR-018`
+stays informational; no code change requested.
 
 ## 1. What jackfield is (and is not)
 
