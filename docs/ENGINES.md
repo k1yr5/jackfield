@@ -13,8 +13,10 @@ All requests go through one small `fetch` layer with these shared rules:
   If an engine requires one, put a small local reverse proxy in front of it and register the
   proxy's URL.
 - **Plain URLs only.** Do not put a username or password in an engine URL
-  (`http://user:pass@host:8080`). The `stt` and `tts` adapters reject such a URL with a clear
-  message, and the other kinds report the engine as unreachable. Register the plain address.
+  (`http://user:pass@host:8080`). The `ollama`, `openai`, `stt` and `tts` adapters reject such a
+  URL up front with a clear message and make no request. The `comfyui` and `a1111` adapters have no
+  separate check: `a1111` shows the engine offline as unreachable, and `comfyui` shows online with
+  an empty model list and fails the image step. Register the plain address.
 - **No redirects.** Requests use `redirect: "error"`; a redirect response is treated as a
   failure. Register the final engine URL.
 - **Base URLs.** Trailing slashes are stripped from the engine URL and the endpoint path is
@@ -125,9 +127,13 @@ jackfield reads the `id` of each entry in `data`.
 ```
 
 jackfield reads `choices[0].message.content` and stores it as the step's text. The content may
-be a string, an array of text parts (`[{ "type": "text", "text": "…" }]`) or a lone part
-object; text parts are joined in order. The `ollama` kind expects a plain string in
-`message.content`.
+be a string, an array of parts (nested arrays flatten), or a lone part object. A part is a plain
+string or an object whose `type` is absent, `text` or `output_text`; its `text` may be a string or
+an object carrying the string in `value` (`{ "type": "text", "text": { "value": "…" } }`), a
+shape some newer servers return. Text pieces are joined in order in a single pass. Non-text parts
+are skipped, and an empty array is a valid empty answer; an array or object that holds no usable
+text at all, or a content value of any other type, is an error rather than an empty answer. The
+`ollama` kind expects a plain string in `message.content`.
 
 **Quirks**
 
@@ -438,7 +444,7 @@ ports or behind a path prefix are added by hand.
 | Ollama | 11434 | `ollama serve` | Model names need their tag; first call may wait for the model to load. |
 | llama.cpp server | 8080 | `llama-server -m model.gguf --port 8080` | The served model is whatever you loaded. |
 | LM Studio | 1234 | Local server in the Developer tab | Use the model ids from `/v1/models`. |
-| vLLM (OpenAI mode) | 8000 | `vllm serve …` | Needs `config.defaultModel` when it serves more than one. |
+| vLLM (OpenAI mode) | 8000 | `vllm serve …` | Serves more than one model: set `config.defaultModel` or name the model on the step. |
 | whisper.cpp server | 8178 | `whisper-server -m ggml-*.bin --port 8178` | Ignores the `model` field; very old builds lack `/v1/audio/transcriptions`. |
 | Kokoro / openedai-speech | 8880 | its usual Docker or Python entry point | Voice names and model ids differ per server. |
 | ComfyUI | 8188 | `python main.py` | API-format workflow JSON, unquoted numeric tokens, a SaveImage node. |

@@ -107,10 +107,11 @@ key vault of its own.
 ### Can I put a username or API key in an engine URL?
 
 No. Engine URLs are plain addresses, and jackfield sends no `Authorization` or API-key header to
-engines. A URL with `user:password@` is rejected by the `stt` and `tts` adapters with a clear
-message, and the other kinds report the engine as unreachable. If an engine insists on a key, put
-a small local reverse proxy in front of it that adds the header, and register the proxy's URL.
-[ENGINES.md](ENGINES.md) lists the calls each kind makes.
+engines. A URL with `user:password@` is rejected before any request by the `ollama`, `openai`,
+`stt` and `tts` adapters with a clear message; `a1111` shows the engine offline as unreachable,
+and `comfyui` shows online with an empty model list and fails when an image step runs. If an
+engine insists on a key, put a small local reverse proxy in front of it that adds the header, and
+register the proxy's URL. [ENGINES.md](ENGINES.md) lists the calls each kind makes.
 
 ### How do I cancel or delete a run?
 
