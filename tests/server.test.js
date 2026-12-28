@@ -33,6 +33,7 @@ const {
   requiresUpload,
   makeWav,
   sleep,
+  waitFor,
 } = require("./helpers.js");
 
 const serverReady = hasServer();
@@ -2400,6 +2401,45 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.match(body.error, /20 MB/);
     const after = fs.existsSync(artifactsDir) ? fs.readdirSync(artifactsDir).sort() : [];
     assert.deepEqual(after, before, "a refused upload must not leave a file behind");
+  });
+
+  test("GET /api/stream sends a ': ping' heartbeat after 15 s and still delivers run events afterwards", { timeout: 30000 }, async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const sse = await openSse(srv.base);
+    try {
+      assert.equal(sse.res.status, 200);
+      const hello = await sse.waitForEvent((e) => e.event === "hello", { timeout: 3000, label: "hello event" });
+      assert.equal(hello.data.mode, "demo");
+      assert.ok(sse.raw().startsWith(": connected to jackfield"), `stream should open with a comment line, got ${JSON.stringify(sse.raw().slice(0, 80))}`);
+
+      const before = Date.now();
+      // Heartbeat is a comment line, not an event: parseSseBlock ignores it and raw() keeps it.
+      await waitFor(() => sse.raw().includes(": ping"), { timeout: 17000, interval: 100, label: "SSE ': ping' heartbeat" });
+      const waited = Date.now() - before;
+      assert.ok(waited <= 17000, `heartbeat should arrive within one 15 s interval, waited ${waited} ms`);
+      assert.ok(
+        sse.events.every((e) => e.event !== "message"),
+        "a heartbeat comment must not be parsed as an event"
+      );
+
+      // The same connection is still alive and receives the full run lifecycle after the idle period.
+      const started = await post(srv.base, "/api/runs", {
+        pipelineId: ctx.quickPipeline.id,
+        inputs: { question: "Is the bench still listening after the heartbeat?" },
+      });
+      assert.equal(started.status, 202, started.text);
+      const runId = started.json.run.id;
+      const done = await pollRun(srv.base, runId, { timeout: 10000 });
+      assert.equal(done.status, "succeeded", `run failed: ${done.error}`);
+      const finalEvent = await sse.waitForEvent(
+        (e) => e.event === "run" && e.data && e.data.id === runId && e.data.status === "succeeded",
+        { timeout: 5000, label: "run succeeded event after heartbeat" }
+      );
+      assert.equal(finalEvent.data.output.kind, "text");
+      assert.ok(finalEvent.data.output.text.trim().length > 0);
+    } finally {
+      await sse.close();
+    }
   });
 });
 
