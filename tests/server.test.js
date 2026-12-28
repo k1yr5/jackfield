@@ -3053,6 +3053,19 @@ describe("jackfield server (live mode with a local Ollama stub)", { skip }, () =
   const STUB_MODEL = "stub-llama:latest";
   const REPLY_MARKER = "STUB-REPLY-7f3a";
   let stubReply = `${REPLY_MARKER}: the bench is warm and the cables are plugged in.`;
+  // When holdChats is true the stub keeps /api/chat requests open until releaseHeldChats()
+  // answers them, so a run can be observed (and cancelled) while its engine call is in flight.
+  let holdChats = false;
+  const heldChats = [];
+
+  function releaseHeldChats(mode = "reply") {
+    holdChats = false;
+    while (heldChats.length > 0) {
+      const held = heldChats.shift();
+      if (mode === "fail") held.fail();
+      else held.reply();
+    }
+  }
 
   function startStub() {
     return new Promise((resolve, reject) => {
@@ -3077,7 +3090,17 @@ describe("jackfield server (live mode with a local Ollama stub)", { skip }, () =
               body = null;
             }
             chatRequests.push(body);
-            return sendJson(200, { model: STUB_MODEL, message: { role: "assistant", content: stubReply }, done: true });
+            const reply = () => sendJson(200, { model: STUB_MODEL, message: { role: "assistant", content: stubReply }, done: true });
+            if (holdChats) {
+              const held = { body, reply, fail: () => sendJson(500, { error: "stub is unavailable on purpose" }) };
+              heldChats.push(held);
+              res.on("close", () => {
+                const idx = heldChats.indexOf(held);
+                if (idx >= 0) heldChats.splice(idx, 1);
+              });
+              return;
+            }
+            return reply();
           }
           return sendJson(404, { error: "not found" });
         });
@@ -3092,6 +3115,8 @@ describe("jackfield server (live mode with a local Ollama stub)", { skip }, () =
   }
 
   async function stopStub() {
+    holdChats = false;
+    releaseHeldChats("fail");
     const s = stub;
     stub = null;
     if (!s) return;
@@ -3282,6 +3307,86 @@ describe("jackfield server (live mode with a local Ollama stub)", { skip }, () =
     assert.equal(chatRequests.length, 1, "the stub should have received exactly one chat request");
     assert.equal(chatRequests[0].model, STUB_MODEL);
     assert.equal(chatRequests[0].messages[chatRequests[0].messages.length - 1].content, "Say hi: Suffix check");
+  });
+
+  test("POST /api/runs/:id/cancel while an engine call is in flight returns 200 and settles the run as cancelled", { timeout: 20000 }, async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const engines = (await get(srv.base, "/api/engines")).json.engines;
+    let engine = engines.find((e) => e.kind === "ollama" && e.url === stubUrl);
+    if (!engine) {
+      const added = await post(srv.base, "/api/engines", { kind: "ollama", name: "Stub Ollama", url: stubUrl });
+      assert.equal(added.status, 201, added.text.slice(0, 300));
+      engine = added.json.engine;
+    }
+    const refreshed = await post(srv.base, `/api/engines/${engine.id}/refresh`, {});
+    assert.equal(refreshed.status, 200, refreshed.text.slice(0, 300));
+    assert.equal(refreshed.json.status.online, true, "the stub engine should be online before the cancel test");
+
+    const created = await post(srv.base, "/api/pipelines", {
+      name: "Held live question",
+      inputs: [{ key: "question", label: "Question", type: "text", required: true }],
+      steps: [
+        { id: "answer", type: "llm", engine: "ollama", prompt: "{{inputs.question}}" },
+        { id: "result", type: "output", value: "{{prev.text}}" },
+      ],
+    });
+    assert.equal(created.status, 201, created.text.slice(0, 300));
+    const pipelineId = created.json.pipeline.id;
+
+    chatRequests.length = 0;
+    heldChats.length = 0;
+    const sse = await openSse(srv.base);
+    try {
+      assert.equal(sse.res.status, 200, "SSE stream should open");
+      await sse.waitForEvent((e) => e.event === "hello", { timeout: 5000, label: "SSE hello" });
+
+      holdChats = true;
+      const started = await post(srv.base, "/api/runs", { pipelineId, inputs: { question: "Please hold the line." } });
+      assert.equal(started.status, 202, started.text.slice(0, 300));
+      const runId = started.json.run.id;
+      assert.equal(started.json.run.status, "queued");
+
+      // The stub keeps the engine call open, so the run stays "running" until this test cancels it.
+      await waitFor(() => heldChats.length === 1, { timeout: 5000, label: "the stub to receive the held chat request" });
+      const running = await get(srv.base, `/api/runs/${runId}`);
+      assert.equal(running.status, 200);
+      assert.equal(running.json.run.status, "running", "the run should be running while its engine call is open");
+      assert.equal(running.json.run.steps[0].status, "running");
+      assert.equal(running.json.run.output, null);
+
+      const cancel = await post(srv.base, `/api/runs/${runId}/cancel`, {});
+      assert.equal(cancel.status, 200, `cancel of a running run should be 200, got ${cancel.status}: ${cancel.text.slice(0, 200)}`);
+      assert.equal(cancel.json.run.id, runId);
+      assert.equal(typeof cancel.json.run.status, "string");
+
+      // Let the held engine call finish with an error: the user's cancel must win over the late failure.
+      releaseHeldChats("fail");
+      const settled = await pollRun(srv.base, runId, { timeout: 10000 });
+      assert.equal(settled.status, "cancelled", `an in-flight cancel must settle as cancelled, got ${settled.status} (${settled.error})`);
+      assert.equal(settled.error, null, "a cancelled run carries no error, even when the engine call failed afterwards");
+      assert.equal(settled.output, null, "a cancelled run has no output");
+      assert.equal(typeof settled.endedAt, "string");
+      assert.ok(settled.steps.every((s) => s.status === "cancelled"), `every step should be cancelled: ${settled.steps.map((s) => s.status).join(",")}`);
+      assert.ok(settled.steps[0].durationMs === null || typeof settled.steps[0].durationMs === "number");
+      assert.equal(chatRequests.length, 1, "the held chat request reached the stub exactly once");
+
+      const cancelledEvent = await sse.waitForEvent((e) => e.event === "run" && e.data && e.data.id === runId && e.data.status === "cancelled", {
+        timeout: 5000,
+        label: "SSE run event with status cancelled",
+      });
+      assert.equal(cancelledEvent.data.output, null);
+      assert.equal(cancelledEvent.data.error, null);
+
+      const again = await post(srv.base, `/api/runs/${runId}/cancel`, {});
+      assert.equal(again.status, 409, "cancelling a cancelled run should be 409");
+      assert.equal(typeof again.json.error, "string");
+      assert.equal((await get(srv.base, `/api/runs/${runId}`)).json.run.status, "cancelled");
+    } finally {
+      holdChats = false;
+      releaseHeldChats("fail");
+      await sse.close();
+      await del(srv.base, `/api/pipelines/${pipelineId}`);
+    }
   });
 
   test("an engine whose server goes away reports offline on refresh and fails runs cleanly", async (t) => {
