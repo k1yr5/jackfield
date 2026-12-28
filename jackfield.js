@@ -4461,53 +4461,65 @@ function createRunner(options = {}) {
     return engine && typeof engine.kind === "string" && engine.kind ? engine.kind : "engine";
   }
 
+  function demoEngine() {
+    return (
+      listEngines().find((e) => e && e.kind === "demo" && e.enabled !== false && e.enabled !== 0) || {
+        id: "demo",
+        kind: "demo",
+        name: "Demo engines",
+        url: "",
+        enabled: true,
+        config: {},
+      }
+    );
+  }
+
   async function selectEngine(capability, step) {
     const demoOn = demoModeEnabled();
     const requestedKind = typeof step.engine === "string" ? step.engine.trim() : "";
 
     if (demoOn) {
-      let adapter = getDemoAdapter();
-      let engine =
-        listEngines().find((e) => e && e.kind === "demo" && e.enabled !== false && e.enabled !== 0) || {
-          id: "demo",
-          kind: "demo",
-          name: "Demo engines",
-          url: "",
-          enabled: true,
-          config: {},
-        };
-      let presetModel = "";
-      if (!adapter) {
-        const viaRegistry = await resolveViaRegistry({ capability, kind: "demo", demo: true });
-        if (viaRegistry) {
-          adapter = viaRegistry.adapter;
-          engine = viaRegistry.engine || engine;
-          presetModel = viaRegistry.model || "";
-        }
-      }
+      const engine = demoEngine();
+      // Prefer registry.resolveEngine when the registry exposes it; otherwise use the demo adapter.
+      const viaRegistry = await resolveViaRegistry({ capability, kind: "demo", demo: true });
+      const adapter = (viaRegistry && viaRegistry.adapter) || getDemoAdapter();
       if (!adapter) throw new Error("Demo mode is not available: no demo adapter was found.");
-      return { adapter, engine, model: presetModel, demoOn: true };
+      return {
+        adapter,
+        engine: (viaRegistry && viaRegistry.engine) || engine,
+        model: (viaRegistry && viaRegistry.model) || "",
+        demoOn: true,
+      };
     }
 
     const engines = listEngines();
     const enabled = engines.filter((e) => e && e.enabled !== false && e.enabled !== 0);
     const capable = enabled.filter((e) => capabilitiesOfKind(e.kind).includes(capability));
     const matching = requestedKind ? capable.filter((e) => e.kind === requestedKind) : capable;
-    if (!matching.length) {
+
+    // Registry-first: resolveEngine({capability, kind, demo}) may pick the engine, adapter and a
+    // default model. Fall back to the store + adapterFor path when it is absent or declines.
+    const viaRegistry = await resolveViaRegistry({ capability, kind: requestedKind, demo: false });
+    let engine = (viaRegistry && viaRegistry.engine) || matching[0] || null;
+    if (!engine) {
       const suffix = requestedKind ? ` for kind "${requestedKind}"` : "";
       throw new Error(`No enabled ${capability} engine configured${suffix}. Register one in Engines, or start with --demo.`);
     }
-    const engine = matching[0];
-    let adapter = getAdapterForKind(engine.kind);
+    let adapter = viaRegistry && viaRegistry.adapter;
+    let presetModel = (viaRegistry && viaRegistry.model) || "";
+    if (!adapter) adapter = getAdapterForKind(engine.kind);
     if (!adapter) {
-      const viaRegistry = await resolveViaRegistry({ capability, kind: engine.kind, demo: false, engine, engines: enabled });
-      if (viaRegistry) adapter = viaRegistry.adapter;
+      const again = await resolveViaRegistry({ capability, kind: engine.kind, demo: false, engine, engines: enabled });
+      if (again) {
+        adapter = again.adapter;
+        if (!presetModel) presetModel = again.model || "";
+      }
     }
     if (!adapter) throw new Error(`No adapter is available for engine kind "${engineLabel(engine)}".`);
-    return { adapter, engine, model: "", demoOn: false };
+    return { adapter, engine, model: presetModel, demoOn: false };
   }
 
-  async function resolveModel({ step, engine, capability, adapter, demoOn }) {
+  async function resolveModel({ step, engine, capability, adapter, demoOn, presetModel }) {
     const rawExplicit = typeof step.model === "string" ? step.model.trim() : step.model;
     if (rawExplicit !== undefined && rawExplicit !== null) {
       const explicit = capModel(String(rawExplicit).trim());
@@ -4516,6 +4528,10 @@ function createRunner(options = {}) {
     const config = engine && engine.config && typeof engine.config === "object" ? engine.config : {};
     const configured = typeof config.defaultModel === "string" ? capModel(config.defaultModel) : "";
     if (configured && configured.toLowerCase() !== "auto") return configured;
+
+    // A model supplied by registry.resolveEngine ranks after step.model and the engine default.
+    const preset = typeof presetModel === "string" ? capModel(presetModel) : "";
+    if (preset && preset.toLowerCase() !== "auto") return preset;
 
     const demoPick = demoOn || (engine && engine.kind === "demo");
     let lookupError = "";
@@ -4752,8 +4768,7 @@ function createRunner(options = {}) {
     let step = state.run.steps[index];
     step.engine = label;
 
-    let model = capModel(selection.model || "");
-    if (!model) model = await resolveModel({ step: def, engine, capability, adapter, demoOn });
+    let model = await resolveModel({ step: def, engine, capability, adapter, demoOn, presetModel: selection.model || "" });
     if (state.cancelled) return { cancelled: true };
     if (!model) {
       throw new Error(`No model is available for engine "${engine.name || label}". Set a default model or choose one in the step.`);

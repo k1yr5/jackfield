@@ -890,6 +890,128 @@ test("live engine selection respects step.engine kind and picks the first enable
   assert.equal(ollama.calls.length, 1);
 });
 
+test("registry.resolveEngine supplies engine, adapter and fallback model with SPEC precedence", async () => {
+  const adapter = makeAdapter({ chat: (args) => ({ text: "via " + args.model, model: args.model }) });
+  const calls = [];
+  const registry = {
+    async resolveEngine(params) {
+      calls.push(clone(params));
+      if (params.kind === "openai") {
+        return {
+          adapter,
+          engine: engine("eng_cfg", "openai", { name: "Resolved OpenAI", config: { defaultModel: "engine-default" } }),
+          model: "registry-model",
+        };
+      }
+      return {
+        adapter,
+        engine: engine("eng_reg", "ollama", { name: "Resolved Ollama", config: {} }),
+        model: "registry-model",
+      };
+    },
+  };
+  const store = createFakeStore({
+    pipelines: [
+      pipeline("pip_explicit", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi", model: "explicit" }]),
+      pipeline("pip_auto", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi", model: "auto" }]),
+      pipeline("pip_cfg", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi", engine: "openai" }]),
+    ],
+  });
+  const runner = createRunner({ store, artifacts: createFakeArtifacts(), registry, demo: false, emit: () => {} });
+
+  const explicit = await waitFor(store, runner.startRun({ pipelineId: "pip_explicit", inputs: {} }).id);
+  assert.equal(explicit.status, "succeeded", explicit.error || "");
+  assert.equal(explicit.steps[0].engine, "ollama");
+  assert.equal(explicit.steps[0].model, "explicit");
+  assert.equal(explicit.output.text, "via explicit");
+
+  const auto = await waitFor(store, runner.startRun({ pipelineId: "pip_auto", inputs: {} }).id);
+  assert.equal(auto.status, "succeeded", auto.error || "");
+  assert.equal(auto.steps[0].model, "registry-model");
+  assert.equal(auto.output.text, "via registry-model");
+
+  const configured = await waitFor(store, runner.startRun({ pipelineId: "pip_cfg", inputs: {} }).id);
+  assert.equal(configured.status, "succeeded", configured.error || "");
+  assert.equal(configured.steps[0].engine, "openai");
+  assert.equal(configured.steps[0].model, "engine-default");
+  assert.equal(configured.output.text, "via engine-default");
+
+  assert.deepEqual(calls[0], { capability: "llm", kind: "", demo: false });
+  assert.deepEqual(calls[1], { capability: "llm", kind: "", demo: false });
+  assert.deepEqual(calls[2], { capability: "llm", kind: "openai", demo: false });
+  assert.equal(adapter.calls.length, 3);
+});
+
+test("demo mode prefers registry.resolveEngine and keeps step.model ahead of its model", async () => {
+  const registryAdapter = makeDemoAdapter();
+  const optionAdapter = makeDemoAdapter();
+  const calls = [];
+  const registry = {
+    async resolveEngine(params) {
+      calls.push(clone(params));
+      return {
+        adapter: registryAdapter,
+        engine: engine("eng_demo_x", "demo", { name: "Resolved demo", url: "", config: {} }),
+        model: "registry-demo-model",
+      };
+    },
+  };
+  const store = createFakeStore({
+    pipelines: [
+      pipeline("pip_default", [{ id: "voice", type: "tts", title: "Say", text: "hello" }]),
+      pipeline("pip_explicit", [{ id: "voice", type: "tts", title: "Say", text: "hello", model: "demo-speech-1" }]),
+    ],
+  });
+  const artifacts = createFakeArtifacts();
+  const runner = createRunner({ store, artifacts, registry, demo: true, emit: () => {} });
+
+  const fallback = await waitFor(store, runner.startRun({ pipelineId: "pip_default", inputs: {} }).id);
+  assert.equal(fallback.status, "succeeded", fallback.error || "");
+  assert.equal(fallback.steps[0].engine, "demo");
+  assert.equal(fallback.steps[0].model, "registry-demo-model");
+  assert.equal(fallback.output.kind, "audio");
+
+  const explicit = await waitFor(store, runner.startRun({ pipelineId: "pip_explicit", inputs: {} }).id);
+  assert.equal(explicit.status, "succeeded", explicit.error || "");
+  assert.equal(explicit.steps[0].model, "demo-speech-1");
+
+  assert.equal(optionAdapter.calls.speak.length, 0, "resolveEngine adapter wins over the demo option adapter");
+  assert.deepEqual(registryAdapter.calls.speak.map((c) => c.model), ["registry-demo-model", "demo-speech-1"]);
+  assert.equal(registryAdapter.calls.speak[0].engine.id, "eng_demo_x");
+  assert.deepEqual(calls[0], { capability: "tts", kind: "demo", demo: true });
+  assert.deepEqual(calls[1], { capability: "tts", kind: "demo", demo: true });
+});
+
+test("registry.resolveEngine declining or failing falls back to store selection and adapterFor", async () => {
+  const adapter = makeAdapter({ chat: (args) => ({ text: "fallback " + args.model, model: args.model }) });
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: "stored-model" } })],
+    pipelines: [pipeline("pip_1", [{ id: "ask", type: "llm", title: "Ask", prompt: "hi" }])],
+  });
+  const registry = createFakeRegistry({ adapters: { ollama: adapter } });
+  let mode = "null";
+  const seen = [];
+  registry.resolveEngine = async (params) => {
+    seen.push(clone(params));
+    if (mode === "throw") throw new Error("not ready");
+    return null;
+  };
+  const runner = createRunner({ store, artifacts: createFakeArtifacts(), registry, demo: false, emit: () => {} });
+
+  const declined = await waitFor(store, runner.startRun({ pipelineId: "pip_1", inputs: {} }).id);
+  assert.equal(declined.status, "succeeded", declined.error || "");
+  assert.equal(declined.steps[0].engine, "ollama");
+  assert.equal(declined.steps[0].model, "stored-model");
+
+  mode = "throw";
+  const failed = await waitFor(store, runner.startRun({ pipelineId: "pip_1", inputs: {} }).id);
+  assert.equal(failed.status, "succeeded", failed.error || "");
+  assert.equal(failed.output.text, "fallback stored-model");
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].capability, "llm");
+  assert.equal(seen[0].demo, false);
+});
+
 test("two runs can overlap and both persist their own state", async () => {
   const pending = [];
   const adapter = makeAdapter({
