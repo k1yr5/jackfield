@@ -8,7 +8,7 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (code at `210ebea`, twenty-sixth review pass; deltas re-checked since `3fefb39`: `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in this pass, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (code at `5a36349`, twenty-sixth review pass; deltas re-checked since `3fefb39`: `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` and late `5a36349`/`3054ed3`/`d0276cf` in this pass, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -1129,6 +1129,22 @@ Re-checked at `210ebea` (twenty-sixth pass; commits `3fefb39`..`210ebea`): **no 
 - Tests/docs/assets only: `tests/engines-audio.test.js`, `tests/engines-llm.test.js`,
   `tests/qa-api.test.js`, `docs/FAQ.md`, `docs/USAGE.md`, `docs/CREDITS.md`, screenshots and
   illustration PNGs.
+
+Late deltas landed on `main` while this pass was being pushed (`5a36349`, `3054ed3`, `d0276cf`;
+this docs commit is rebased on top), reviewed and no new issues:
+- `src/engines/audio.js` (`5a36349`): `isPrintableTextReply()` now decodes the first 512 bytes
+  with a fresh `TextDecoder("utf-8", { fatal: true })` (`stream: true` so a multi-byte character
+  cut by the window is buffered, not an error) and rejects only C0 controls other than tab/LF/CR
+  and C1 controls (`0x7f`–`0x9f`); invalid UTF-8 returns false via the local `catch`. Non-Latin
+  error pages sent as audio are now rejected like ASCII ones; binary audio still fails the
+  strict decode or is sniffed first, and the scan stays linear over ≤ 512 bytes with no shared
+  decoder state.
+- `src/runner.js` (`3054ed3`): stored run inputs are built with `Object.defineProperty` so an
+  input key literally named `__proto__` stays an ordinary own data property instead of mutating
+  the prototype; keys are already validated by the pipeline/run validators and the value still
+  goes through `toInputString()`.
+- `src/ui/app.css` + regenerated bundle (`d0276cf`): stylesheet only (flex-wrap and gap for run
+  step header metadata); no script change.
 - Controls unchanged and matching §4: token gate, Host guard, artifact allow-list + CSP,
   upload caps, body limits, SSE cap, `http.js` (`redirect: "error"`, streaming caps, timeout
   clamp) and the fixed 8-entry `127.0.0.1` discovery list. Sink scan zero matches; full
