@@ -8,8 +8,8 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `274f01a`, seventeenth review pass; deltas re-checked at
-`eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (commit `fac69a7`, eighteenth review pass; deltas re-checked at
+`274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -327,6 +327,42 @@ Re-checked at `274f01a` (seventeenth pass; commits `883531c`..`274f01a`): **no o
   are unchanged since the sixteenth pass (`git diff --stat eec24ae..274f01a` lists only
   `scripts/install.sh`, `src/demo.js`, `src/ui/app.js`, the two bundles, CI, tests and docs).
 
+Re-checked at `fac69a7` (eighteenth pass; commits `d348668`..`fac69a7`): **no open finding.**
+- `src/engines/audio.js` (`fac69a7`): a TTS reply that is all printable text (JSON/HTML/XML error
+  page or prose within its first 512 bytes) and was not sniffed as a known audio container is now
+  rejected even when the engine omitted `Content-Type`, sent `application/octet-stream`, or
+  declared `audio/*`; `looksLikeTextReply()` is a bounded linear scan over at most 512 bytes,
+  runs only after `sniffAudioMime()` finds no WAV/OGG/FLAC/WebM/MP4/MP3/AAC signature, and the
+  error preview is capped at 120 characters and stored like any other step error (<= 400 chars,
+  rendered as text). Real container formats are sniffed first and raw PCM with non-printable
+  leading bytes still falls back to `audio/wav` (the runner's `mediaMime()` and the serving
+  allow-list are unchanged), so this only tightens what can become an artifact. The converse
+  edge (printable-byte raw PCM rejected as text) is a false-negative for headless PCM, not a
+  security exposure.
+- `src/demo.js` (`11ae03e`): new `QUESTION_LEAD_IN` regex and `stripQuestionLeadIn` /
+  `questionCandidate` helpers. The repeated group is a closed literal alternation followed by
+  `\s+`, the `about` clause is bounded `{1,80}`, and at most two passes run; timed at `fac69a7`
+  against 100k-character adversarial prompts (repeated `a `, `quick `, `i have `, `here is `,
+  `the `, `question about `, `question: `) each returned in <= 26 ms. Demo output remains a plain
+  string rendered as text.
+- `.github/workflows/ci.yml` (`3ce46b7`): the container and Compose jobs now run a stored
+  template pipeline and, in the Compose job, upload a small SVG and read it back byte-for-byte.
+  The steps use the throwaway CI token only in quoted `-H` arguments to the local container,
+  parse replies with `jq -n --arg` / `jq -r`, and never interpolate untrusted output into `run:`
+  scripts (all variables are quoted). No new triggers, permissions, secrets or actions.
+- `src/ui/index.html` (`caf5fe2`): brand-mark `width`/`height` 30 -> 28 only; `src/ui/app.css`
+  (`9fe67ed`): wrapping/overflow rules (`min-width: 0`, `overflow-wrap: anywhere`) for the final
+  run output panel, no `url()` or data-driven selectors; bundles rebuilt in sync. `819e4fa`,
+  `d348668`, `24ccc49` are tests only; the remaining commits are docs, screenshots and
+  illustration PNGs.
+- Re-verified at `fac69a7` (unchanged): `src/server.js` token gate before routing,
+  `constantTimeEquals`, HMAC-derived cookie, GET/HEAD-only `?token=` with same-path `Location`,
+  Host guard in token-less mode, artifact allow-list + `ARTIFACT_CSP` sandbox + `nosniff` +
+  same-origin CORP, upload streaming cap, SSE cap and run-history cap; `src/engines/http.js`
+  streaming `readCapped` caps and `redirect: "error"`; `src/ui/app.js` sink scan returns zero
+  matches; `node scripts/build.mjs --check` OK (17 modules). `SR-016` fixed; `SR-017` (INFO,
+  programmatic-only timeout clamp) accepted for 0.1.x.
+
 ## 1. What jackfield is (and is not)
 
 jackfield is a single-user, local-first HTTP workbench on Node.js >= 22.5 with zero npm
@@ -503,8 +539,9 @@ Artifacts come from uploads, engines and built-in demo outputs. Uploaded types a
 the allow-list (§4.5) and each shipped adapter now constrains what it reports as the mime of a
 generated artifact: ComfyUI sniffs PNG/JPEG/GIF/WebP magic bytes and never passes through
 `image/svg+xml` or other declared types (`1e29f6d`), and the TTS adapter folds known audio types
-onto a canonical allowlist, sniffs generic replies and rejects explicit non-audio replies
-(`00c8ca8`). The runner then folds the mime an adapter returns onto the canonical sets it serves
+onto a canonical allowlist, sniffs generic replies, rejects explicit non-audio replies and rejects
+printable-text 200 replies that were not sniffed as audio even when the engine omitted or
+misdeclared the content type (`00c8ca8`, `fac69a7`). The runner then folds the mime an adapter returns onto the canonical sets it serves
 (`mediaMime()` in `src/runner.js`, `25afea8`: audio → WAV/MPEG/OGG/WebM/FLAC/MP4/AAC/Opus/PCM,
 default `audio/wav`; image → PNG/JPEG/WebP/GIF/SVG, default `image/png`), so `image/svg+xml` can
 only come out of the built-in demo poster path. The demo engines emit WAV audio and SVG posters
@@ -680,7 +717,7 @@ dependencies to pull in at build time:
 | Malicious upload (type, size, name) | Mime allow-list, 20 MB streaming cap, empty rejection, name sanitization | In place (`src/artifacts.js`, `src/server.js`) |
 | Hostile engine: huge bodies, header abuse | Timeouts, streaming response size caps (16 MB JSON, 64 MB binary, 64 KB error bodies, cancelled at the cap), capped error strings | In place (`src/engines/http.js` `readCapped`, `77c4c18`); all adapters go through `http.js` |
 | Hostile engine redirects request elsewhere | `redirect: "error"` in `http.js`, used by every adapter | In place (`src/engines/http.js`; SR-011 fixed in `5e0a959`, SR-012 fixed in `51585b1`) |
-| Hostile engine picks artifact mime (`text/html`, `image/svg+xml`) | Artifact CSP `sandbox` + `nosniff` + serve-side allow-list; ComfyUI sniffs raster bytes, TTS rejects non-audio types, runner folds mimes onto canonical sets | In place (SR-003 fixed in `9f1e5bc`; SR-013 fixed in `1e29f6d`, `00c8ca8`, `25afea8`) |
+| Hostile engine picks artifact mime (`text/html`, `image/svg+xml`) | Artifact CSP `sandbox` + `nosniff` + serve-side allow-list; ComfyUI sniffs raster bytes, TTS rejects non-audio types and unsniffed text replies (`fac69a7`), runner folds mimes onto canonical sets | In place (SR-003 fixed in `9f1e5bc`; SR-013 fixed in `1e29f6d`, `00c8ca8`, `25afea8`) |
 | Hostile engine returns huge chat/transcript text or model names | Runner caps text output at 100,000 chars and engine-returned model names at 80 chars, clamps image numbers, before storing/broadcasting | In place (`src/runner.js`; SR-014 fixed in `0bac8b2`) |
 | Hostile engine returns odd JSON shapes (nested content-part arrays) | OpenAI reply parsing tolerates nested arrays and `{ value }` text parts; `collectParts` walks them with an explicit stack, so malformed nesting ends in the normal "without text content" error | In place (`src/engines/openai.js`; `SR-016` fixed in `d3e3bcb`, verified in the fifteenth pass) |
 | Operator sets a huge engine timeout (e.g. `config.timeoutMs: 1e12`) | Validator limits it to 250–600000 ms (`src/engines/registry.js:159-160`); runner passes no step timeout; ollama/openai additionally clamp to the 32-bit timer limit (`3168d3e`) | In place for the HTTP API; audio/image adapters rely on the validator (`SR-017`, INFO, programmatic-only; central clamp in `http.js:49` suggested) |
