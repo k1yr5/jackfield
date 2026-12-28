@@ -8,7 +8,7 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (code at `bce0014`, thirty-second review pass; deltas re-checked since `53d9c3e`: `5e735d3`/`be0944c` late from the previous pass, `cba78f3` docs only, `3a662ec`/`6d1c3dd` assets and credits, then `bce0014` in this pass; before that at `53d9c3e`, thirty-first review pass; deltas re-checked since `8792677`: `e222bf0`/`9c0de09` docs and assets only, then `e8fa73f`/`5e63ade`/`c77f4eb`/`ee4bb3e`/`af90b38`/`f22f20c`/`857508c`/`53d9c3e` in this pass; before that at `8792677` plus late `2f89775`/`1e35be4`, thirtieth review pass; deltas re-checked since `5a76e29`: `b368bc6`/`bc33a33`/`7af1297` late from the previous pass, then `744334e`/`1db1908`/`a2d457e`/`80f3d3a`/`3c16e33`/`3690546`/`8792677` in this pass and `2f89775`/`1e35be4` late during the push; before that `47be0c4`/`e01aaa6`/`a0a8636`/`5180c4f`/`b92d506` in the twenty-ninth, `06b7f5d`/`be70848`/`aff6e04`/`85197a1`/`8c90a4d` in the twenty-eighth, `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd`/`4fbadc7`/`9ff7593` in the twenty-seventh, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (code at `348e42a`, thirty-third review pass; deltas re-checked since `bce0014`: `52ded39` runner test only, `0f6d60c` demo choice-question comparisons, `bf6c9b2` build flag validation, `5d77f8e` compact-rail chip CSS, `348e42a` API boundary test only; before that at `bce0014`, thirty-second review pass; deltas re-checked since `53d9c3e`: `5e735d3`/`be0944c` late from the previous pass, `cba78f3` docs only, `3a662ec`/`6d1c3dd` assets and credits, then `bce0014` in this pass; before that at `53d9c3e`, thirty-first review pass; deltas re-checked since `8792677`: `e222bf0`/`9c0de09` docs and assets only, then `e8fa73f`/`5e63ade`/`c77f4eb`/`ee4bb3e`/`af90b38`/`f22f20c`/`857508c`/`53d9c3e` in this pass; before that at `8792677` plus late `2f89775`/`1e35be4`, thirtieth review pass; deltas re-checked since `5a76e29`: `b368bc6`/`bc33a33`/`7af1297` late from the previous pass, then `744334e`/`1db1908`/`a2d457e`/`80f3d3a`/`3c16e33`/`3690546`/`8792677` in this pass and `2f89775`/`1e35be4` late during the push; before that `47be0c4`/`e01aaa6`/`a0a8636`/`5180c4f`/`b92d506` in the twenty-ninth, `06b7f5d`/`be70848`/`aff6e04`/`85197a1`/`8c90a4d` in the twenty-eighth, `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd`/`4fbadc7`/`9ff7593` in the twenty-seventh, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -796,6 +796,42 @@ SameSite=Strict`), Host guard, artifact allow-list + `ARTIFACT_CSP` + `nosniff` 
 bundles in sync). Full `node --test tests` at `bce0014`: 598 tests, 595 pass, 0 fail, 3 skipped
 (POSIX-only on Windows), 0 todo. `docs/SECURITY.md` and root `SECURITY.md` re-read: unchanged and
 accurate. `SR-020` remains the only informational item for 0.1.x; `SR-017` is closed.
+
+Re-checked at `348e42a` (thirty-third pass; commits `bce0014`..`348e42a`): **no open finding.**
+- `0f6d60c` `src/demo.js` (+ `jackfield.js`, `docs/DEMO.md`, `tests/demo.test.js`): "Should I
+  learn Rust or Go?", "choose between X and Y" and "which should I pick, X or Y?" now route to
+  the comparison reply. `COMPARISON_QUESTION` stays a constant-built alternation of closed
+  literals (`CHOICE_VERBS`, `OPTION_OR`), with `[^?\n]*` followed only by a fixed word-boundary
+  + bounded negative lookahead; the three new `comparisonSides()` patterns use the same lazy
+  single-line capture, closed left alternation and end anchor as the existing ones, and both
+  sides still pass the fixed character-class / 44-char / 6-word allow-list plus the new
+  `NON_OPTION_LEAD` clause filter. `DECISION_VERBS`/`CHOICE_VERB_WORDS` are static `Set`s used
+  for keyword skipping only. Reply text is plain text capped by the runner as before. Timed at
+  100k-char adversarial prompts through `createDemo().chat()`: 1.1-21.3 ms per call (whitespace
+  runs, repeated "or is"/"or are", long option lists, comma runs).
+- `bf6c9b2` `scripts/build.mjs`: rejects unknown CLI arguments and `--check --emit-only` with
+  exit 2 before reading or writing anything; the arguments are only compared against a fixed
+  `Set` and the first unknown one is printed to stderr. Build tooling only, no server change.
+- `5d77f8e` `src/ui/app.css`: one static rule inside the existing compact-rail media query
+  (`flex-direction: column`, `overflow-wrap: anywhere`, `white-space: normal`); no `url()`, no
+  new selector on dynamic content, `src/ui/app.js` unchanged.
+- `52ded39` `tests/runner.test.js`, `348e42a` `tests/qa-api.test.js` (+ its comment block):
+  tests only; the new assertions pin the exact 512 KB body boundary (524288 bytes parsed and
+  rejected with 400, 524289 bytes with 413), confirming the existing `JSON_LIMIT`.
+- `docs/DEMO.md` wording only.
+
+Re-verified unchanged on the tree: token gate `src/server.js:901-951` (hashed `timingSafeEqual`,
+GET/HEAD-only `?token=`, same-path 303 stripping `token`, opaque HMAC cookie with `HttpOnly;
+SameSite=Strict`), Host guard, artifact allow-list + `ARTIFACT_CSP` + `nosniff` +
+`Cross-Origin-Resource-Policy: same-origin`, upload cap, `JSON_LIMIT = 512 * 1024` (`:22`),
+`MAX_SSE_CLIENTS = 24` (`:19`), `MAX_RUNS_KEPT = 300` (`:26`), `maxConnections = 256`;
+`src/engines/http.js`, `registry.js`, all adapters, `runner.js`, `store.js`, `artifacts.js` and
+`src/ui/app.js` untouched since the thirty-second pass; sink scan still only `cli.js:9` (`spawn`
+require for `--open`, fixed argument vector, no shell), `app.js` same-origin `fetch` wrapper and
+the `audio.js` comment. `node scripts/build.mjs --check`: OK (17 modules, bundles in sync). Full
+`node --test tests` at `348e42a`: 604 tests, 601 pass, 0 fail, 3 skipped (POSIX-only on Windows),
+0 todo. `docs/SECURITY.md` and root `SECURITY.md` re-read: unchanged and accurate. `SR-020`
+remains the only informational item for 0.1.x.
 
 ## 1. What jackfield is (and is not)
 
