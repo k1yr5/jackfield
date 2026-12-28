@@ -177,6 +177,19 @@ function thinkOption(value, source) {
   throw new Error(`Ollama chat option ${source} must be true, false, "low", "medium" or "high".`);
 }
 
+// Structured output works the same way: Ollama takes a top-level `format` field on /api/chat,
+// either "json" (JSON mode) or a JSON schema object (structured outputs). It is left out unless
+// the caller passes `format` or the engine config sets `format`, so other models and servers see
+// exactly the documented request body. An explicit `format` argument wins over engine.config.format
+// and `format: null` clears it. "json" is trimmed and lowercased; schema objects pass through as
+// given. Anything else is a clear Error instead of a confusing 400 from Ollama.
+function formatOption(value, source) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string" && value.trim().toLowerCase() === "json") return "json";
+  if (typeof value === "object" && !Array.isArray(value)) return value;
+  throw new Error(`Ollama chat option ${source} must be "json" or a JSON schema object.`);
+}
+
 // GET /api/tags -> { models: [{ id, name, sizeBytes? }] }
 async function listModels(engine, options = {}) {
   const base = apiBase(engine);
@@ -211,7 +224,7 @@ async function listModels(engine, options = {}) {
 
 // POST /api/chat -> { text, model }
 async function chat(input) {
-  const { engine, model, system, prompt, temperature, maxTokens, timeoutMs, think } =
+  const { engine, model, system, prompt, temperature, maxTokens, timeoutMs, think, format } =
     input && typeof input === "object" ? input : {};
   const base = apiBase(engine);
   const modelName = typeof model === "string" ? model.trim() : "";
@@ -236,6 +249,10 @@ async function chat(input) {
   const thinkValue = think !== undefined ? think : configuredThink;
   const thinkField = thinkOption(thinkValue, think !== undefined ? "think" : "config.think");
 
+  const configuredFormat = engine && engine.config && typeof engine.config === "object" ? engine.config.format : undefined;
+  const formatValue = format !== undefined ? format : configuredFormat;
+  const formatField = formatOption(formatValue, format !== undefined ? "format" : "config.format");
+
   const body = {
     model: modelName,
     stream: false,
@@ -243,6 +260,7 @@ async function chat(input) {
     options: { temperature: temp, num_predict: max },
   };
   if (thinkField !== undefined) body.think = thinkField;
+  if (formatField !== undefined) body.format = formatField;
 
   const { json, text: replyText } = await fetchJson(joinUrl(base, "/api/chat"), {
     method: "POST",

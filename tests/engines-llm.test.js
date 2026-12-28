@@ -1733,6 +1733,116 @@ test("ollama.chat explicit think: null clears even an unusable engine.config.thi
   );
 });
 
+test("ollama.chat omits format by default and forwards engine.config.format (JSON mode or schema)", async () => {
+  const schema = {
+    type: "object",
+    properties: { answer: { type: "string" }, confidence: { type: "number" } },
+    required: ["answer"],
+  };
+  await withServer(
+    (req, res) => sendJson(res, 200, { model: "qwen3:8b", message: { role: "assistant", content: "{\"answer\":\"ok\"}" } }),
+    async (origin, requests) => {
+      // Default: the documented body only - no format field at all.
+      const reply = await ollama.chat({ engine: { url: origin, config: {} }, model: "qwen3:8b", prompt: "hi" });
+      assert.deepEqual(reply, { text: "{\"answer\":\"ok\"}", model: "qwen3:8b" });
+      assert.deepEqual(Object.keys(requests[0].json), ["model", "stream", "messages", "options"]);
+      assert.equal("format" in requests[0].json, false);
+
+      // engine.config.format: "json" is trimmed and lowercased; schema objects pass through as given.
+      const cases = [
+        ["json", "json"],
+        [" JSON ", "json"],
+        ["Json", "json"],
+        [schema, schema],
+      ];
+      for (const [configured, expected] of cases) {
+        const engine = { url: origin, config: { format: configured } };
+        const result = await ollama.chat({ engine, model: "qwen3:8b", prompt: "hi" });
+        assert.deepEqual(result, { text: "{\"answer\":\"ok\"}", model: "qwen3:8b" });
+        const sent = requests[requests.length - 1].json;
+        assert.deepEqual(sent.format, expected, `format for config ${JSON.stringify(configured)}`);
+        assert.deepEqual(Object.keys(sent), ["model", "stream", "messages", "options", "format"]);
+        assert.deepEqual(sent.options, { temperature: 0.7, num_predict: 1024 });
+        assert.deepEqual(sent.messages, [{ role: "user", content: "hi" }]);
+      }
+
+      // The option belongs to Ollama's native API; the OpenAI-compatible adapter keeps sending
+      // only the documented chat-completions body and ignores engine.config.format.
+      await openai
+        .chat({ engine: { url: origin, config: { format: "json" } }, model: "qwen3:8b", prompt: "hi" })
+        .then(
+          () => assert.fail("openai.chat must not accept Ollama's message.content reply shape"),
+          (err) => assert.match(err.message, /replied without choices/)
+        );
+      assert.equal(requests.length, 6);
+      assert.deepEqual(Object.keys(requests[5].json), ["model", "messages", "temperature", "max_tokens"]);
+      assert.equal("format" in requests[5].json, false);
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
+
+test("ollama.chat lets an explicit format argument override engine.config.format (null clears it)", async () => {
+  const schema = { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] };
+  await withServer(
+    (req, res) => sendJson(res, 200, { message: { content: "ok" } }),
+    async (origin, requests) => {
+      const jsonMode = { url: origin, config: { format: "json" } };
+      const schemaMode = { url: origin, config: { format: schema } };
+
+      // Explicit value wins in either direction; schema objects and JSON mode can be switched per call.
+      assert.deepEqual(await ollama.chat({ engine: jsonMode, model: "m", prompt: "hi", format: schema }), { text: "ok", model: "m" });
+      assert.deepEqual(requests[0].json.format, schema);
+      assert.deepEqual(await ollama.chat({ engine: schemaMode, model: "m", prompt: "hi", format: "JSON" }), { text: "ok", model: "m" });
+      assert.equal(requests[1].json.format, "json");
+      assert.deepEqual(Object.keys(requests[1].json), ["model", "stream", "messages", "options", "format"]);
+
+      // format and think can be combined, in a stable key order.
+      await ollama.chat({ engine: { url: origin, config: { think: "low", format: "json" } }, model: "m", prompt: "hi" });
+      assert.deepEqual(Object.keys(requests[2].json), ["model", "stream", "messages", "options", "think", "format"]);
+
+      // undefined falls back to config; null explicitly clears it and omits the field.
+      await ollama.chat({ engine: schemaMode, model: "m", prompt: "hi", format: undefined });
+      assert.deepEqual(requests[3].json.format, schema);
+      await ollama.chat({ engine: schemaMode, model: "m", prompt: "hi", format: null });
+      assert.equal("format" in requests[4].json, false);
+      assert.deepEqual(Object.keys(requests[4].json), ["model", "stream", "messages", "options"]);
+
+      assert.equal(requests.length, 5);
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
+
+test("ollama.chat rejects unusable format values with a clear message before sending anything", async () => {
+  await withServer(
+    (req, res) => sendJson(res, 200, { message: { content: "ok" } }),
+    async (origin, requests) => {
+      const badValues = ["xml", "", "   ", 1, true, [], ["json"]];
+      for (const format of badValues) {
+        const engine = { url: origin, config: { format } };
+        await assert.rejects(
+          ollama.chat({ engine, model: "m", prompt: "hi" }),
+          /Ollama chat option config\.format must be "json" or a JSON schema object\./
+        );
+        await assert.rejects(
+          ollama.chat({ engine: { url: origin, config: {} }, model: "m", prompt: "hi", format }),
+          /Ollama chat option format must be "json" or a JSON schema object\./
+        );
+      }
+      // An explicit null clears even an unusable engine.config.format, and undefined falls back to it.
+      const badConfig = { url: origin, config: { format: "xml" } };
+      assert.deepEqual(await ollama.chat({ engine: badConfig, model: "m", prompt: "hi", format: null }), { text: "ok", model: "m" });
+      assert.equal("format" in requests[0].json, false);
+      await assert.rejects(
+        ollama.chat({ engine: badConfig, model: "m", prompt: "hi", format: undefined }),
+        /Ollama chat option config\.format must be "json" or a JSON schema object\./
+      );
+      assert.equal(requests.length, 1);
+    }
+  );
+});
+
 test("ollama.chat rejects unusable think values with a clear message before sending anything", async () => {
   await withServer(
     (req, res) => sendJson(res, 200, { message: { content: "ok" } }),
