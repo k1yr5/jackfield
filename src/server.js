@@ -190,7 +190,7 @@ function bad(message) {
 
 function optString(obj, field, def, max, where) {
   const v = obj[field];
-  if (v === undefined || v === null) return def;
+  if (v === undefined) return def;
   if (typeof v !== "string") bad(`${where}: ${field} must be text.`);
   if (v.length > max) bad(`${where}: ${field} must be at most ${max} characters.`);
   return v;
@@ -198,9 +198,9 @@ function optString(obj, field, def, max, where) {
 
 function optNumber(obj, field, def, min, max, where, { integer = false } = {}) {
   const v = obj[field];
-  if (v === undefined || v === null || v === "") return def;
-  const n = Number(v);
-  if (!Number.isFinite(n)) bad(`${where}: ${field} must be a number.`);
+  if (v === undefined) return def;
+  if (typeof v !== "number" || !Number.isFinite(v)) bad(`${where}: ${field} must be a number.`);
+  const n = v;
   if (integer && !Number.isInteger(n)) bad(`${where}: ${field} must be a whole number.`);
   if (n < min || n > max) bad(`${where}: ${field} must be between ${min} and ${max}.`);
   return n;
@@ -209,15 +209,16 @@ function optNumber(obj, field, def, min, max, where, { integer = false } = {}) {
 function validateStep(raw, index, seenIds) {
   const s = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
   if (!s) bad(`Step ${index + 1} must be an object.`);
-  const id = s.id === undefined ? "" : String(s.id);
-  if (!STEP_ID_RE.test(id)) bad(`Step ${index + 1}: id must match [a-z][a-z0-9_]* (max 25 characters).`);
+  const id = s.id === undefined ? "" : typeof s.id === "string" ? s.id : null;
+  if (id === null || !STEP_ID_RE.test(id)) bad(`Step ${index + 1}: id must match [a-z][a-z0-9_]* (max 25 characters).`);
   if (seenIds.has(id)) bad(`Step ${index + 1}: id "${id}" is used twice.`);
   seenIds.add(id);
   const where = `Step "${id}"`;
   const type = s.type;
   if (!STEP_TYPES.includes(type)) bad(`${where}: type must be one of ${STEP_TYPES.join(", ")}.`);
   const title = optString(s, "title", "", 60, where).trim() || defaultTitle(type, index);
-  const engine = s.engine === undefined || s.engine === null ? "" : String(s.engine);
+  if (s.engine !== undefined && s.engine !== null && typeof s.engine !== "string") bad(`${where}: engine must be text.`);
+  const engine = s.engine === undefined || s.engine === null ? "" : s.engine;
   if (engine && !Object.prototype.hasOwnProperty.call(registry.KINDS, engine)) bad(`${where}: engine kind "${engine}" is not known.`);
   if (engine && engine !== "demo" && STEP_CAPABILITY[type] && registry.capabilityOfKind(engine) !== STEP_CAPABILITY[type]) {
     bad(`${where}: engine kind "${engine}" cannot be used for a ${type} step.`);
@@ -281,7 +282,8 @@ function validatePipeline(input, { existing = null } = {}) {
   const seenKeys = new Set();
   const inputs = rawInputs.map((raw, i) => {
     const it = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-    const key = it.key === undefined ? "" : String(it.key);
+    if (it.key !== undefined && typeof it.key !== "string") bad(`Input ${i + 1}: key must match [a-z][a-z0-9_]* (max 25 characters).`);
+    const key = it.key === undefined ? "" : it.key;
     if (!KEY_RE.test(key)) bad(`Input ${i + 1}: key must match [a-z][a-z0-9_]* (max 25 characters).`);
     if (seenKeys.has(key)) bad(`Input ${i + 1}: key "${key}" is used twice.`);
     seenKeys.add(key);
@@ -291,7 +293,9 @@ function validatePipeline(input, { existing = null } = {}) {
     if (label.length > 40) bad(`Input "${key}": label must be at most 40 characters.`);
     const placeholder = optString(it, "placeholder", "", 120, `Input "${key}"`);
     const def = type === "text" ? optString(it, "default", "", 4000, `Input "${key}"`) : "";
-    return { key, label, type, required: it.required === undefined ? true : Boolean(it.required), placeholder, default: def };
+    if (it.required !== undefined && typeof it.required !== "boolean") bad(`Input "${key}": required must be true or false.`);
+    const required = it.required === undefined ? true : it.required;
+    return { key, label, type, required, placeholder, default: def };
   });
 
   const rawSteps = src.steps !== undefined ? src.steps : existing ? existing.steps : [];
@@ -659,7 +663,10 @@ function createJackfield(config = {}) {
           throw new HttpError(err.status || 400, err.message);
         }
         // enabled is handled separately from validateEngineInput
-        const enabled = body.enabled === undefined ? existing.enabled : Boolean(body.enabled);
+        if (body.enabled !== undefined && typeof body.enabled !== "boolean") {
+          throw new HttpError(400, "enabled must be true or false.");
+        }
+        const enabled = body.enabled === undefined ? existing.enabled : body.enabled;
         const engine = store.updateEngine(id, { ...clean, enabled });
         const status = await refreshEngineStatus(engine);
         return sendJson(res, 200, { engine: { ...engine, status }, status });

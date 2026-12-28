@@ -883,7 +883,7 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
     }
   );
 
-  // Regression (F-09, open): wrong JSON types are coerced instead of rejected:
+  // Regression (F-09, fixed): wrong JSON types used to be coerced instead of rejected:
   // {id: null} -> id "null", {id: true} -> id "true", {key: null} -> key "null",
   // {label: null} -> label = key, required: "false" -> required: true, temperature: true -> 1,
   // "2" -> 2, " 1 " -> 1, maxTokens: "100" -> 100, width: "256" -> 256, seed: "5" -> 5,
@@ -891,7 +891,6 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
   // {name: 7} -> name "7". SPEC §8 lists the field types. Expected: 400 for every variant.
   await t.test(
     "pipelines: wrong JSON types for key/label/required/temperature/maxTokens/width/seed/steps are rejected with 400",
-    { skip: "TODO qa-api: validator coerces id/key:null, id:true, label:null, required:'false', temperature:true/'2'/' 1 ', maxTokens/width/seed/steps numeric strings, PATCH engine enabled:'false'/name:7 instead of 400 (low); see research/jackfield/qa-api.md F-09" },
     async () => {
       assert.equal((await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, inputs: [{ key: null, label: "A", type: "text", required: false }] })).status, 400);
       assert.equal((await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, inputs: [{ key: "a", label: null, type: "text", required: false }] })).status, 400);

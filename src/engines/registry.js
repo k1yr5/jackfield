@@ -118,7 +118,8 @@ function validateEngineInput(input = {}, { partial = false, existing = null } = 
   if (partial && existing && src.kind !== undefined && src.kind !== existing.kind) {
     throw badRequest("An engine's kind cannot be changed. Add a new engine instead.");
   }
-  const rawName = src.name !== undefined ? String(src.name) : existing ? existing.name : KINDS[kind].label;
+  if (src.name !== undefined && typeof src.name !== "string") throw badRequest("Engine name must be 1-60 characters.");
+  const rawName = src.name !== undefined ? src.name : existing ? existing.name : KINDS[kind].label;
   const name = rawName.trim().replace(/\s+/g, " ");
   if (name.length < 1 || name.length > 60) throw badRequest("Engine name must be 1-60 characters.");
 
