@@ -2832,3 +2832,63 @@ test("cancel from inside emit on the last step's done transition marks the run c
   assert.deepEqual(store.getRun(started.id), run);
   assert.equal(runner.cancel(started.id), false, "a cancelled run cannot be cancelled again");
 });
+
+test("cancel while a model lookup is pending skips the engine call and cancels the rest of the run", async () => {
+  const adapter = makeAdapter({ chat: () => ({ text: "should not run", model: "llama3" }) });
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: {} })],
+    pipelines: [
+      pipeline("pip_model_lookup_cancel", [
+        { id: "ask", type: "llm", title: "Ask", prompt: "hello" },
+        { id: "out", type: "output", title: "Out", value: "{{steps.ask.text}}" },
+      ]),
+    ],
+  });
+  const registry = createFakeRegistry({ adapters: { ollama: adapter } });
+  let lookupStarted;
+  const startedLookup = new Promise((resolve) => {
+    lookupStarted = resolve;
+  });
+  let releaseLookup;
+  registry.refreshEngine = (eng) =>
+    new Promise((resolve) => {
+      lookupStarted(eng);
+      releaseLookup = () => resolve({ online: true, models: [{ id: "llama3" }], checkedAt: new Date().toISOString(), error: null });
+    });
+  const emitted = [];
+  const runner = createRunner({ store, artifacts: createFakeArtifacts(), registry, demo: false, emit: (run) => emitted.push(run) });
+
+  const started = runner.startRun({ pipelineId: "pip_model_lookup_cancel", inputs: {} });
+  const lookupEngine = await startedLookup;
+  assert.equal(lookupEngine.kind, "ollama");
+  const before = store.getRun(started.id);
+  assert.equal(before.status, "running");
+  assert.deepEqual(before.steps.map((s) => s.status), ["running", "pending"]);
+  assert.equal(adapter.calls.length, 0);
+
+  assert.equal(runner.cancel(started.id), true, "the cancel lands while the model lookup is in flight");
+  releaseLookup();
+  const run = await waitFor(store, started.id);
+
+  assert.equal(adapter.calls.length, 0, "a cancelled run never reaches the engine after the lookup resolves");
+  assert.equal(run.status, "cancelled");
+  assert.equal(run.error, null);
+  assert.equal(run.output, null);
+  assert.deepEqual(run.steps.map((s) => s.status), ["cancelled", "cancelled"]);
+  assert.equal(run.steps[0].engine, "ollama");
+  assert.equal(run.steps[0].model, null, "no resolved model is recorded for a cancelled step");
+  assert.equal(run.steps[0].output, null);
+  assert.equal(typeof run.steps[0].startedAt, "string");
+  assert.equal(typeof run.steps[0].endedAt, "string");
+  assert.equal(typeof run.steps[0].durationMs, "number");
+  assert.equal(run.steps[1].startedAt, null);
+  assert.equal(run.steps[1].endedAt, null);
+  assert.equal(run.steps[1].durationMs, null);
+  assert.equal(run.steps[1].engine, null);
+  assert.equal(run.steps[1].model, null);
+  assert.equal(typeof run.endedAt, "string");
+  assert.equal(typeof run.durationMs, "number");
+  assert.equal(emitted[emitted.length - 1].status, "cancelled");
+  assert.deepEqual(store.getRun(started.id), run);
+  assert.equal(runner.cancel(started.id), false);
+});
