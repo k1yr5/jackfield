@@ -162,12 +162,15 @@ jobs:
           if [ "$1" = "-v" ]; then printf '%s\n' "${FAKE_NODE_VERSION:-v22.5.0}"; exit 0; fi
           if [ "$1" = "--experimental-sqlite" ]; then shift; fi
           # The installer runs the freshly downloaded bundle with "--version" to prove it starts.
-          # FAKE_BUNDLE_RUN=blank mimics a file that runs but prints nothing useful; any other
+          # FAKE_BUNDLE_RUN=blank mimics a file that runs but prints nothing useful; noisy adds
+          # a second line of output and suffix leaves trailing junk on the version line; any other
           # value besides "ok" mimics a truncated or corrupt file that crashes on startup.
           if [ "${2:-}" = "--version" ]; then
             case "${FAKE_BUNDLE_RUN:-ok}" in
               ok) printf '%s\n' 'jackfield 0.1.0' ;;
               blank) ;;
+              noisy) printf '%s\n' 'jackfield 0.1.0' 'unexpected extra output' ;;
+              suffix) printf '%s\n' 'jackfield 0.1.0 (corrupt)' ;;
               *) exit 1 ;;
             esac
           fi
@@ -267,6 +270,20 @@ jobs:
           test ! -e "$tmp/blank"
           test -z "$(find "$tmp" -maxdepth 1 -name 'keep.tmp.*' -print)"
           test -z "$(find "$tmp" -maxdepth 1 -name 'blank.tmp.*' -print)"
+
+          # A bundle that prints a valid first line plus extra output, or a version line with
+          # trailing junk, is not the single "jackfield x.y.z" line the installer expects: refuse
+          # it and leave nothing behind.
+          for bad_run in noisy suffix; do
+            if PATH="$stub_path" FAKE_BUNDLE_RUN="$bad_run" DEST="$tmp/$bad_run" \
+              sh "$inst" >"$tmp/$bad_run.log" 2>&1; then
+              echo "::error::installer accepted a download whose --version output was '$bad_run'"
+              exit 1
+            fi
+            grep -qF 'did not start on Node.js' "$tmp/$bad_run.log"
+            test ! -e "$tmp/$bad_run"
+            test -z "$(find "$tmp" -maxdepth 1 -name "$bad_run.tmp.*" -print)"
+          done
 
           # The default stub reports v22.5.0. node:sqlite only loads with --experimental-sqlite
           # through Node 22.12 (and 23.3 on the 23.x line), so the printed next steps must include

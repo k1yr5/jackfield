@@ -30,8 +30,9 @@
 # is no npm install and no build step. Transient network failures are retried a few times before
 # giving up (curl: --retry 3; GNU wget: --tries=3); a failed download never replaces an existing
 # install. A truncated or corrupt download that does not start on this Node.js is refused before
-# anything is written: the verified file is run with "--version" and must report "jackfield x.y.z"
-# (with --experimental-sqlite added on Node versions that still need it for node:sqlite).
+# anything is written: the verified file is run with "--version" and must print exactly one line,
+# "jackfield x.y.z" (with --experimental-sqlite added on Node versions that still need it for
+# node:sqlite). Extra output or a version with trailing junk is rejected too.
 # On Node 22.5-22.12 and 23.0-23.3, node:sqlite still needs the
 # --experimental-sqlite flag, so the next-steps output below includes it for those versions
 # (Node 22.13+, 23.4+ and 24+ need no flag). In those hints the installed path is shell-quoted
@@ -242,12 +243,11 @@ if [ "$node_needs_sqlite_flag" -eq 1 ]; then
 else
 	bundle_version="$(node "$tmp" --version 2>/dev/null || true)"
 fi
-case "$bundle_version" in
-	'jackfield '[0-9]*.[0-9]*.[0-9]*) ;;
-	*)
-		fail "the downloaded file did not start on Node.js v$node_version (expected 'jackfield x.y.z' from --version, got '$(printf '%.80s' "${bundle_version:-nothing}")'); nothing was installed."
-		;;
-esac
+bundle_line="$(printf '%s\n' "$bundle_version" | head -n 1)"
+if [ "$bundle_version" != "$bundle_line" ] \
+	|| ! printf '%s\n' "$bundle_version" | grep -Eq '^jackfield [0-9]+\.[0-9]+\.[0-9]+$'; then
+	fail "the downloaded file did not start on Node.js v$node_version (expected one line 'jackfield x.y.z' from --version, got '$(printf '%.80s' "${bundle_version:-nothing}")'); nothing was installed."
+fi
 say "Verified bundle: $bundle_version"
 
 if [ -n "${sha_expected:-}" ]; then
