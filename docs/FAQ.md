@@ -185,8 +185,12 @@ For `stt` and `tts`, an HTTP server that lacks a usable `/v1/models` route still
 with a placeholder model name. If a step then fails, check that the step's model (or the engine's
 `config.defaultModel`) matches what the server expects, and that the voice or language is one the
 server knows. whisper.cpp always uses the model it was started with; very old whisper.cpp builds
-that only expose `/inference` are not supported. For TTS, a server that returns an HTML or JSON
-error page instead of audio makes the step fail with the server's message.
+that only expose `/inference` are not supported. For TTS, a server that answers with an HTML,
+JSON or plain-text error page instead of audio makes the step fail with the server's message.
+That holds even when the server forgets to set `Content-Type` or sends `application/octet-stream`:
+a 200 reply that is entirely printable text and carries no audio header is rejected, either as
+`replied with text instead of audio` (no type declared) or naming the declared type. A real WAV,
+MP3, Ogg or FLAC file is unaffected.
 
 ### The API returns 401, 415 or 413
 

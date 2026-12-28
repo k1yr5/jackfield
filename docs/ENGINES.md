@@ -239,9 +239,14 @@ reason, so an address where nothing is listening no longer shows as online.
     the first bytes (WAV, Ogg, FLAC, WebM, MP4, MP3/ID3); if the bytes are not recognisable the
     artifact is recorded as `audio/wav`.
   - A reply that explicitly declares something else, such as `text/html`, `application/json` or
-    `image/*`, is rejected as an error even when the status code is 200. The step fails with
-    `speak: the engine replied with text/html instead of audio: …` (a short text preview is
-    included for text-like replies) and nothing is saved.
+    `image/*`, is rejected as an error even when the status code is 200. So is a reply whose type
+    is missing or `application/octet-stream` when nothing in the first bytes looks like an audio
+    container and the body is plain printable text (a JSON error, an HTML/XML error page or a
+    line of prose from the server). The step fails with
+    `speak: the engine replied with text/html instead of audio: …` (the declared type appears
+    there; when the reply had no `Content-Type` at all it says `with text instead of audio`,
+    and `application/octet-stream` is named as such). A short text preview is included and
+    nothing is saved. Real containers start with non-printable header bytes and pass this check.
   The bytes are saved unchanged as `artifacts/<id>.<ext>` and shown as an audio player in the run
   view.
 
