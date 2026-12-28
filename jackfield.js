@@ -1871,7 +1871,131 @@ const QUESTION_FALLBACKS = Object.freeze({
   advice: Object.freeze(["the main goal", "the options in front of you", "the trade-offs"]),
 });
 
+// Plain arithmetic ("What is 17 * 23?", "Calculate (12 + 8) / 4"): the demo engine cannot reason,
+// but it can evaluate a bare expression exactly with a small parser, so it gives the real number
+// instead of only describing how to approach the sum. Word problems and anything else fall through.
+const ARITH_LEAD =
+  /^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\s+)*(?:what(?:'s|s|\s+is|\s+does|\s+do\s+you\s+get\s+(?:for|when\s+you\s+\w+))|how\s+much\s+is|calculate|compute|work\s+out|evaluate|solve)\s+(.+)$/i;
+
+function arithmeticExpression(prompt) {
+  const first = questionCandidate(prompt);
+  if (!first || first.length > 160) return null;
+  const lead = ARITH_LEAD.exec(first);
+  if (!lead) return null;
+  let expr = lead[1]
+    .trim()
+    .replace(/[?.!\s]+$/, "")
+    .toLowerCase()
+    .replace(/(\d),(?=\d{3}\b)/g, "$1")
+    .replace(/[×✕]/g, "*")
+    .replace(/÷/g, "/")
+    .replace(/[−–]/g, "-")
+    .replace(/\bmultiplied\s+by\b/g, "*")
+    .replace(/\bdivided\s+by\b/g, "/")
+    .replace(/\bplus\b/g, "+")
+    .replace(/\bminus\b/g, "-")
+    .replace(/\btimes\b/g, "*")
+    .replace(/(\d)\s*x\s*(?=[\d(])/g, "$1*")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (expr.length > 120 || !/^[\d\s+\-*/().]+$/.test(expr) || !/\d/.test(expr) || !/[+\-*/]/.test(expr)) return null;
+  return expr;
+}
+
+function parseArithmetic(src) {
+  let i = 0;
+  const skip = () => {
+    while (i < src.length && src[i] === " ") i++;
+  };
+  function primary() {
+    skip();
+    if (src[i] === "(") {
+      i++;
+      const v = sum();
+      skip();
+      if (src[i] !== ")") throw new Error("paren");
+      i++;
+      return v;
+    }
+    const m = /^\d+(?:\.\d+)?|^\.\d+/.exec(src.slice(i));
+    if (!m) throw new Error("number");
+    i += m[0].length;
+    return Number(m[0]);
+  }
+  function unary() {
+    skip();
+    if (src[i] === "-") {
+      i++;
+      return -unary();
+    }
+    if (src[i] === "+") {
+      i++;
+      return unary();
+    }
+    return primary();
+  }
+  function product() {
+    let v = unary();
+    for (;;) {
+      skip();
+      const op = src[i];
+      if (op !== "*" && op !== "/") return v;
+      i++;
+      const rhs = unary();
+      if (op === "/" && rhs === 0) throw new Error("zero");
+      v = op === "*" ? v * rhs : v / rhs;
+    }
+  }
+  function sum() {
+    let v = product();
+    for (;;) {
+      skip();
+      const op = src[i];
+      if (op !== "+" && op !== "-") return v;
+      i++;
+      const rhs = product();
+      v = op === "+" ? v + rhs : v - rhs;
+    }
+  }
+  const value = sum();
+  skip();
+  if (i !== src.length || !Number.isFinite(value)) throw new Error("syntax");
+  return value;
+}
+
+function formatArithmetic(value) {
+  if (Number.isInteger(value)) return String(value);
+  const tidy = Number(value.toPrecision(12));
+  return String(tidy);
+}
+
+function arithmeticReply(prompt) {
+  const expr = arithmeticExpression(prompt);
+  if (!expr) return null;
+  let value;
+  try {
+    value = parseArithmetic(expr);
+  } catch {
+    return null;
+  }
+  if (!Number.isFinite(value) || Math.abs(value) >= 1e15) return null;
+  const result = formatArithmetic(value);
+  return [
+    `The demo engine can work that one out exactly: ${expr} = ${result}.`,
+    "",
+    `- Expression: ${expr}`,
+    `- Result: ${result}`,
+    "- To check it: work from the inside out — parentheses first, then multiplication and division, then addition and subtraction.",
+    "",
+    "This is a rule-based calculation, not a language model, so a real engine in Engines is still the better choice for word problems or anything beyond plain numbers.",
+    "",
+    DEMO_NOTE_QUESTION,
+  ].join("\n");
+}
+
 function questionReply(prompt) {
+  const arithmetic = arithmeticReply(prompt);
+  if (arithmetic) return arithmetic;
   const shape = questionShape(prompt);
   const kws = questionKeywords(prompt, 4, shape);
   const fallback = QUESTION_FALLBACKS[shape] || QUESTION_FALLBACKS.advice;

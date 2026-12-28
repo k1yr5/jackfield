@@ -231,12 +231,19 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    as a comparison, while other `Is it better to …` and `Would it be better to …` questions use
    the advice structure rather than the factual one. Time and freshness fillers (`right`, `now`,
    `latest`, `current`, `currently`, `today`, `tomorrow`, `yesterday`, `tonight`) are skipped
-   when picking keywords. A question too short to supply enough keywords ("Why?", "What is
-   2 + 2?", "Which is better?", "Should I?") falls back to topics that fit its shape instead of
+   when picking keywords. A question too short to supply enough keywords ("Why?",
+   "What is it?", "Which is better?", "Should I?") falls back to topics that fit its shape instead of
    reusing one generic set: factual answers talk about the subject, a concrete example and the
    wider context; comparisons weigh the first option against the second; advice questions name
    the main goal and the options in front of you; live questions point at real-time facts and
    your next step.
+   Plain arithmetic is the one thing the demo engine computes for real: a question that is just
+   an expression — "What is 17 * 23?", "What's 100 divided by 8?", "Calculate (12 + 8) × 3?",
+   "What is 0.1 + 0.2?" — is evaluated exactly by a small parser (parentheses, then `*` `/`, then
+   `+` `-`, with `x`/`×`, `÷`, `plus`, `minus`, `times`, `divided by` accepted) and answered with
+   the expression, the result (`391`, `12.5`, `60`, `0.3`) and a one-line check, plus the usual
+   honest note. It handles no variables, units, percentages or word problems: "What is 17 * 23
+   in binary?", "What is 6/2(1+2)?" and "What is 5 / 0?" fall back to the ordinary question reply.
 5. **Small talk about the demo itself** — a prompt that is nothing but a greeting ("Hi",
    "Hello!", "hey there", "Good morning") gets a short hello that names the demo engine, lists
    what it can help with and closes with the honest note. "Who are you?", "What model are you?",

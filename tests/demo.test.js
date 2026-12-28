@@ -2419,8 +2419,8 @@ test("chat factual questions keep factual fallback wording when keywords run out
   assert.ok(one.text.includes("- The wider context: a common misconception worth ruling out."));
   assert.ok(!one.text.includes("The trade-offs"));
 
-  // No keywords at all ("What is 2 + 2?"): still factual, still non-empty and honest.
-  const none = await demo.chat({ prompt: "What is 2 + 2?" });
+  // No keywords at all ("What is it?"): still factual, still non-empty and honest.
+  const none = await demo.chat({ prompt: "What is it?" });
   assert.match(none.text, /^Your question is broad, /);
   assert.ok(none.text.includes("This reads as a factual prompt"));
   assert.ok(none.text.includes("- The subject: the key idea to explain first, in one plain sentence."));
@@ -2636,5 +2636,42 @@ test("chat extracts action items from pasted notes that end with an embedded que
     const answer = await demo.chat({ prompt });
     assert.match(answer.text, /^Your question/, prompt);
     assert.equal(answer.text.split(DEMO_NOTE).length - 1, 1, prompt);
+  }
+});
+
+test("chat answers plain arithmetic questions exactly and leaves word problems to the question shape", async () => {
+  const simple = await demo.chat({ prompt: "What is 17 * 23?" });
+  assert.ok(simple.text.includes("17 * 23 = 391"));
+  assert.ok(simple.text.includes("- Expression: 17 * 23"));
+  assert.ok(simple.text.includes("- Result: 391"));
+  assert.ok(simple.text.includes("rule-based calculation, not a language model"));
+  assert.equal(simple.text.split(DEMO_NOTE).length - 1, 1, "honest demo note appears once");
+  assert.equal((await demo.chat({ prompt: "What is 17 * 23?" })).text, simple.text, "deterministic");
+
+  const cases = [
+    ["Quick question: calculate (12 + 8) × 3?", "60"],
+    ["What's 100 divided by 8?", "12.5"],
+    ["What is 0.1 + 0.2?", "0.3"],
+    ["What is 7 x 6?", "42"],
+    ["what is -5 + 12?", "7"],
+    ["What is 2 + 2?", "4"],
+  ];
+  for (const [prompt, expected] of cases) {
+    const res = await demo.chat({ prompt });
+    assert.ok(res.text.includes(`- Result: ${expected}`), `${prompt} → ${expected}: ${res.text}`);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+  }
+
+  // Division by zero, malformed expressions and word problems stay on the regular question reply.
+  for (const prompt of [
+    "What is 5 / 0?",
+    "What is 17 * 23 in binary?",
+    "What is 6/2(1+2)?",
+    "What is the capital of France?",
+    "The estimate is 2 * 3 * 4 euros for the bench.",
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.ok(!res.text.includes("- Result:"), prompt);
+    assert.ok(res.text.length > 0, prompt);
   }
 });
