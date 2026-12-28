@@ -296,6 +296,24 @@ jobs:
           test -x "$tmp/hyphen space/-odd name"
           grep -qF '  "./-odd name" --demo' "$tmp/hyphen-space.log"
 
+          # "=" is quoted too: a bare relative name like jack=field would otherwise be read by the
+          # shell as a variable assignment followed by a command called "--demo" (or "--help").
+          mkdir -p "$tmp/equals"
+          (cd "$tmp/equals" && PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 DEST='jack=field' sh "$inst" >"$tmp/equals.log")
+          test -x "$tmp/equals/jack=field"
+          grep -qF '  "jack=field" --demo' "$tmp/equals.log"
+          grep -qF '  "jack=field" --help' "$tmp/equals.log"
+          grep -qF '  "jack=field"              start on http://127.0.0.1:4340' "$tmp/equals.log"
+          if grep -qF '  jack=field' "$tmp/equals.log"; then
+            echo "::error::installer printed an unquoted path containing '='"
+            exit 1
+          fi
+          # An absolute path with "=" is not a shell assignment, but quoting it consistently keeps
+          # the next-step commands uniform and still copy-pasteable.
+          PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 DEST="$tmp/with=equals/jackfield" sh "$inst" >"$tmp/with-equals.log"
+          test -x "$tmp/with=equals/jackfield"
+          grep -qF "  \"$tmp/with=equals/jackfield\" --demo" "$tmp/with-equals.log"
+
           # Optional SHA256: the right digest (any case) installs; a wrong digest, bad format
           # and failed or empty downloads are refused without touching an existing install.
           digest="$(sha256sum "$tmp/out/jackfield" | awk '{print $1}')"

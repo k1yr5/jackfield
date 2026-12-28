@@ -32,8 +32,8 @@
 # install. On Node 22.5-22.12 and 23.0-23.3, node:sqlite still needs the
 # --experimental-sqlite flag, so the next-steps output below includes it for those versions
 # (Node 22.13+, 23.4+ and 24+ need no flag). In those hints the installed path is shell-quoted
-# when it contains whitespace or characters a shell would expand, so the commands can be copied
-# as-is.
+# when it contains whitespace, characters a shell would expand, or "=" (which would turn a bare
+# name like jack=field into an assignment), so the commands can be copied as-is.
 
 set -eu
 
@@ -50,15 +50,17 @@ fail() {
 }
 
 # Print a path for the copy-paste commands in the next steps. Ordinary paths stay bare; anything
-# with whitespace, quotes, a dollar sign or another shell metacharacter is wrapped in double
-# quotes with backslash, double quote, dollar and backtick escaped. A relative path starting with
-# "-" gets a "./" prefix so the shell never mistakes the command name for an option.
+# with whitespace, quotes, a dollar sign, "=" or another shell metacharacter is wrapped in double
+# quotes with backslash, double quote, dollar and backtick escaped. "=" is never left bare: a
+# relative command name such as jack=field would otherwise be read as a variable assignment followed
+# by a command called "--demo". A relative path starting with "-" gets a "./" prefix so the shell
+# never mistakes the command name for an option.
 quote_target() {
 	case "$1" in
 		-*) set -- "./$1" ;;
 	esac
 	case "$1" in
-		'' | *[!A-Za-z0-9._/@:+,=-]*)
+		'' | *[!A-Za-z0-9._/@:+-]*)
 			printf '"%s"' "$(printf '%s' "$1" | sed -e 's/[\\"$`]/\\&/g')"
 			;;
 		*)
