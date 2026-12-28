@@ -80,12 +80,17 @@ function defaultFilename(mime) {
   }
 }
 
+const MIME_TOKEN = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/;
+
 function normalizeMime(value, fallback) {
-  const mime = String(value || "")
-    .split(";")[0]
-    .trim()
-    .toLowerCase();
-  return mime || fallback;
+  // Drop parameters and anything after the first ";". The remaining type/subtype must be a
+  // plain token pair without control characters, so a crafted value (for example
+  // "audio/wav\r\nX-Injected: 1") can never add header lines to a multipart part, and
+  // anything else falls back instead of being echoed.
+  const head = String(value == null ? "" : value).split(";")[0].trim();
+  if (/[\x00-\x1f\x7f]/.test(head)) return fallback;
+  const mime = head.toLowerCase();
+  return MIME_TOKEN.test(mime) ? mime : fallback;
 }
 
 // ---------------------------------------------------------------------------

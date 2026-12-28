@@ -186,6 +186,39 @@ test("buildMultipart: random boundary, fields, file bytes, filename and mime", (
   assert.throws(() => buildMultipart({ model: "m" }, { filename: "a.wav" }), /buffer/i);
 });
 
+test("buildMultipart: file mime is reduced to a plain type/subtype and cannot inject part headers", () => {
+  const fileBytes = Buffer.from("RIFFdata");
+  const ok = buildMultipart(
+    { model: "m" },
+    { buffer: fileBytes, filename: "a.wav", mime: "Audio/WAV; charset=binary" }
+  );
+  let parts = parseMultipart(ok.body, boundaryOf(ok.contentType));
+  assert.equal(parts[1].headers["content-type"], "audio/wav");
+  assert.deepEqual(parts[1].content, fileBytes);
+
+  const rejected = [
+    "audio/wav\r\nX-Injected: yes",
+    "audio/wav\nX-Injected: yes",
+    "audio/wav\r\n\tX-Injected: yes",
+    "text/plain\r\n\r\nnot-a-file",
+    "audio: /wav",
+    "not a mime",
+    "",
+    null,
+    undefined,
+  ];
+  for (const evil of rejected) {
+    const r = buildMultipart({ model: "m" }, { buffer: fileBytes, filename: "a.wav", mime: evil });
+    parts = parseMultipart(r.body, boundaryOf(r.contentType));
+    assert.equal(parts.length, 2, "mime " + JSON.stringify(evil));
+    assert.equal(parts[1].headers["content-type"], "application/octet-stream", "mime " + JSON.stringify(evil));
+    assert.equal(parts[1].headers["x-injected"], undefined, "no injected header for " + JSON.stringify(evil));
+    assert.deepEqual(parts[1].content, fileBytes, "file bytes untouched for " + JSON.stringify(evil));
+    const rawHead = r.body.subarray(0, r.body.indexOf("\r\n\r\n")).toString("latin1");
+    assert.equal(/\r\nX-Injected/i.test(rawHead), false);
+  }
+});
+
 test("constants: default timeouts follow the spec", () => {
   assert.equal(DEFAULT_TIMEOUT_MS, 60000);
   assert.equal(LIST_TIMEOUT_MS, 4000);
