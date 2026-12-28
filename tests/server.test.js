@@ -2443,6 +2443,86 @@ describe("jackfield server (demo mode)", { skip }, () => {
       await sse.close();
     }
   });
+
+  test("refusals and malformed request targets still carry the security headers", async () => {
+    const host = `127.0.0.1:${srv.port}`;
+    const deniedApi = await rawRequest(srv.port, { method: "GET", path: "/api/state", headers: { Host: "evil.example" } });
+    assert.equal(deniedApi.status, 403);
+    const deniedPage = await rawRequest(srv.port, { method: "GET", path: "/", headers: { Host: "evil.example" } });
+    assert.equal(deniedPage.status, 403);
+    const wrongMethod = await post(srv.base, "/api/healthz", {});
+    assert.equal(wrongMethod.status, 405);
+    const hget = (res, name) => (res.headers.get ? res.headers.get(name) : res.headers[name]);
+    for (const [label, res] of [["403 api", deniedApi], ["403 page", deniedPage], ["405", wrongMethod]]) {
+      assert.equal(hget(res, "x-content-type-options"), "nosniff", `${label}: nosniff`);
+      assert.equal(hget(res, "x-frame-options"), "DENY", `${label}: x-frame-options`);
+      assert.ok(hget(res, "referrer-policy"), `${label}: referrer-policy`);
+      const csp = hget(res, "content-security-policy") || "";
+      assert.match(csp, /default-src\s+'self'/, `${label}: CSP should restrict default-src to 'self'`);
+      assert.match(csp, /frame-ancestors\s+'none'/, `${label}: CSP should set frame-ancestors 'none'`);
+    }
+
+    // Request targets that do not parse as URLs are answered with a plain 400, not a crash.
+    for (const target of ["//[", "//", "http://[::1"]) {
+      const res = await rawRequest(srv.port, { method: "GET", path: target, headers: { Host: host } });
+      assert.equal(res.status, 400, `target ${JSON.stringify(target)} should be 400, got ${res.status}`);
+      assert.match(res.headers["content-type"] || "", /^text\/plain/);
+      assert.equal(res.text, "Bad request.");
+      assert.equal(res.headers["x-content-type-options"], "nosniff");
+      assert.ok(res.headers["content-security-policy"], "even a 400 keeps the CSP header");
+    }
+    // A malformed percent-encoded path segment is simply an unknown id.
+    const oddApi = await rawRequest(srv.port, { method: "GET", path: "/api/%", headers: { Host: host } });
+    assert.equal(oddApi.status, 404);
+    assert.match(oddApi.headers["content-type"] || "", /application\/json/);
+    const oddPage = await rawRequest(srv.port, { method: "GET", path: "/%E0%A4%A", headers: { Host: host } });
+    assert.equal(oddPage.status, 404);
+    assert.match(oddPage.headers["content-type"] || "", /^text\/plain/);
+  });
+
+  test("duplicating a pipeline still yields a unique, bounded name once every numbered suffix is taken", async () => {
+    const store = srv.app.store;
+    const created = await post(srv.base, "/api/pipelines", samplePipeline({ name: "Crowded bench" }));
+    assert.equal(created.status, 201, created.text);
+    const sourceId = created.json.pipeline.id;
+    const taken = new Set();
+    const extraIds = [];
+    try {
+      // "Crowded bench copy" plus " 2" .. " 99" are the names the numbered suffix walk tries first.
+      for (let n = 1; n <= 99; n++) {
+        const name = n === 1 ? "Crowded bench copy" : `Crowded bench copy ${n}`;
+        taken.add(name);
+        const p = store.addPipeline({
+          name,
+          description: "",
+          inputs: [],
+          steps: [{ id: "note", type: "template", template: "x" }],
+          builtin: false,
+        });
+        extraIds.push(p.id);
+      }
+      // A template-only pipeline is still rejected on the normal create path.
+      const templateOnly = await post(srv.base, "/api/pipelines", { name: "Only a template", steps: [{ id: "note", type: "template", template: "x" }] });
+      assert.equal(templateOnly.status, 400, "a pipeline without a working step must be rejected");
+      assert.match(templateOnly.json.error, /working step/i);
+
+      const dup = await post(srv.base, `/api/pipelines/${sourceId}/duplicate`, {});
+      assert.equal(dup.status, 201, dup.text);
+      const copy = dup.json.pipeline;
+      extraIds.push(copy.id);
+      assert.equal(copy.builtin, false);
+      assert.equal(copy.id === sourceId, false);
+      assert.ok(copy.name.length <= 80, `duplicate name must stay within 80 characters, got ${copy.name.length}`);
+      assert.ok(!taken.has(copy.name), `duplicate name "${copy.name}" collides with an existing pipeline`);
+      assert.match(copy.name, /^Crowded bench copy [0-9a-f]{4}$/);
+      const list = await get(srv.base, "/api/pipelines");
+      const names = list.json.pipelines.map((p) => p.name);
+      assert.equal(new Set(names).size, names.length, "pipeline names must remain unique");
+    } finally {
+      for (const id of extraIds) store.deletePipeline(id);
+      store.deletePipeline(sourceId);
+    }
+  });
 });
 
 // Run history pruning: keep the newest 300 runs and drop older finished ones with their artifacts.
@@ -2620,6 +2700,43 @@ describe("jackfield server (token mode)", { skip }, () => {
 
     const tampered = await get(srv.base, "/api/state", { headers: { cookie: `${cookiePair}x` } });
     assert.equal(tampered.status, 401);
+  });
+
+  test("the token challenge page is clean, and malformed cookies or bearer variants are refused with 401", async () => {
+    const page = await get(srv.base, "/");
+    assert.equal(page.status, 401);
+    assert.match(page.headers.get("content-type") || "", /^text\/html/);
+    assert.match(page.headers.get("content-security-policy") || "", /default-src\s+'none'/);
+    assert.equal(page.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(page.headers.get("cache-control"), "no-store");
+    assert.ok(!page.headers.get("set-cookie"), "the challenge page must not set a cookie");
+    assert.ok(!page.text.includes(TOKEN), "the challenge page must not echo the token");
+    assert.match(page.text, /<form[^>]+method="GET"[^>]+action="\/"/);
+    assert.match(page.text, /<input[^>]+name="token"[^>]+type="password"/);
+    assert.ok(!/That token is not right/.test(page.text), "no error message should show before a token is submitted");
+    assert.ok(!/<script/i.test(page.text), "the token page must not need scripts");
+
+    const wrong = await get(srv.base, "/?token=wrong-token");
+    assert.equal(wrong.status, 401);
+    assert.match(wrong.text, /That token is not right/, "a rejected submission should explain itself");
+    assert.ok(!wrong.text.includes("wrong-token"), "the rejected token must not be echoed back");
+
+    for (const cookie of ["jf_token=%E0%A4%A", "jf_token=", "jf_token=%", "other=1; jf_token=%E0%A4%A; x=2", "jf_token"]) {
+      const api = await get(srv.base, "/api/state", { headers: { cookie } });
+      assert.equal(api.status, 401, `cookie ${JSON.stringify(cookie)} must be refused with 401, got ${api.status}`);
+      assert.equal(typeof api.json.error, "string");
+      assert.ok(!api.text.includes(TOKEN));
+      const html = await get(srv.base, "/", { headers: { cookie } });
+      assert.equal(html.status, 401, `cookie ${JSON.stringify(cookie)} on / must be 401, got ${html.status}`);
+      assert.match(html.headers.get("content-type") || "", /^text\/html/);
+    }
+
+    const lower = await get(srv.base, "/api/healthz", { headers: { authorization: `bearer ${TOKEN}` } });
+    assert.equal(lower.status, 200, `a lower-case bearer scheme should be accepted, got ${lower.status}`);
+    const wrongCase = await get(srv.base, "/api/healthz", { headers: { authorization: `Bearer ${TOKEN.toUpperCase()}` } });
+    assert.equal(wrongCase.status, 401, "the token comparison must stay case-sensitive");
+    const bare = await get(srv.base, "/api/healthz", { headers: { authorization: TOKEN } });
+    assert.equal(bare.status, 401, "a bare token without the Bearer scheme must not authenticate");
   });
 
   test("Host header guard is token-less only: with a token, auth decides regardless of Host", async () => {
