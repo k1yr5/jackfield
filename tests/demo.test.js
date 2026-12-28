@@ -1664,3 +1664,61 @@ test("chat reads imperative openings as instructions, not questions", async () =
     assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
   }
 });
+
+test("chat live questions admit the demo cannot fetch current facts", async () => {
+  const time = await demo.chat({ prompt: "What time is it in Tokyo right now?" });
+  assert.match(time.text, /^Your question touches on time and tokyo, /);
+  assert.ok(time.text.includes("This asks for live information, and the demo engine has no clock, weather feed or news access"));
+  assert.ok(time.text.includes("cannot look up live details about time or tokyo for you"));
+  assert.ok(time.text.includes("check a live source for current time information about tokyo"));
+  assert.ok(!time.text.includes("A useful way to approach it"));
+  assert.equal(time.text.split(DEMO_NOTE).length - 1, 1);
+  assert.equal(time.text.split("built-in demo engine").length - 1, 1);
+  assert.equal((await demo.chat({ prompt: "What time is it in Tokyo right now?" })).text, time.text);
+
+  const weather = await demo.chat({ prompt: "What's the weather in Paris tomorrow?" });
+  assert.match(weather.text, /^Your question touches on weather and paris, /);
+  assert.ok(weather.text.includes("cannot look up live details about weather or paris"));
+  assert.ok(!weather.text.includes("This reads as a factual prompt"));
+  assert.equal(weather.text.split("built-in demo engine").length - 1, 1);
+
+  for (const prompt of ["What's the latest news on the election?", "Will it rain tomorrow?", "What's the forecast for Friday?"]) {
+    const res = await demo.chat({ prompt });
+    assert.ok(res.text.includes("This asks for live information"), prompt);
+    assert.match(res.text, /^Your question touches on /, prompt);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+  }
+
+  // A question with no topic keywords still gets neutral wording instead of "undefined".
+  const bare = await demo.chat({ prompt: "What time is it?" });
+  assert.ok(bare.text.includes("cannot look up live details about time for you"));
+  assert.ok(bare.text.includes("- Time: check a live source"));
+  assert.ok(bare.text.includes(DEMO_NOTE));
+
+  // General questions about weather, forecasts or routines are not live lookups.
+  const how = await demo.chat({ prompt: "How does weather forecasting work?" });
+  assert.ok(how.text.includes("This reads as a factual prompt"));
+  const habit = await demo.chat({ prompt: "What is a good way to start the morning?" });
+  assert.ok(habit.text.includes("A useful way to approach it"));
+});
+
+test("chat reads 'is it better to X or Y' as a comparison and other better questions as advice", async () => {
+  const choice = await demo.chat({ prompt: "Is it better to rent or buy a car?" });
+  assert.match(choice.text, /^Your question touches on rent, buy, and car, /);
+  assert.ok(choice.text.includes("Since this is a comparison, judge rent and buy against the same few criteria"));
+  assert.ok(!choice.text.includes("This reads as a factual prompt"));
+  assert.equal(choice.text.split(DEMO_NOTE).length - 1, 1);
+  assert.equal((await demo.chat({ prompt: "Is it better to rent or buy a car?" })).text, choice.text);
+
+  for (const prompt of ["Is it better to exercise in the morning?", "Would it be better to take the train?"]) {
+    const res = await demo.chat({ prompt });
+    assert.ok(res.text.includes("A useful way to approach it"), prompt);
+    assert.ok(!res.text.includes("This reads as a factual prompt"), prompt);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+  }
+
+  // Other "is" questions stay factual and are untouched by the comparison rule.
+  const fact = await demo.chat({ prompt: "Is water heavier than ice?" });
+  assert.ok(fact.text.includes("This reads as a factual prompt"));
+  assert.ok(!fact.text.includes("Since this is a comparison"));
+});

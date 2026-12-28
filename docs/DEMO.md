@@ -151,6 +151,15 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    …", "Is X worth it …", "Explain how to …") keep the goal-first structure. Comparison filler
    (`between`, `difference`, `differences`, `differ`, `versus`), framing words (`main`, `key`,
    `top`) and weak lead-ins (`walk`, `through`, `near`) never appear in the opening line.
+   Questions that need live facts ("What time is it in Tokyo right now?", "What's the weather in
+   Paris tomorrow?", "Will it rain tomorrow?", "What's the latest news on the election?", "What's
+   the forecast for Friday?") get an honest live-information answer instead: the demo engine has
+   no clock, weather feed or news access, so it says plainly that it cannot look those up, names
+   a live source to check, and keeps the same closing note. `Is it better to X or Y?` is treated
+   as a comparison, while other `Is it better to …` and `Would it be better to …` questions use
+   the advice structure rather than the factual one. Time and freshness fillers (`right`, `now`,
+   `latest`, `current`, `currently`, `today`, `tomorrow`, `yesterday`, `tonight`) are skipped
+   when picking keywords.
 5. **Anything else** — a short structured take with the first substantive sentence (list
    markers and heading or label lines such as "Meeting notes" or "Attendees: Ana, Bo" are
    skipped while later sentences remain), theme keywords and a suggested next step. List

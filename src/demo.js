@@ -116,6 +116,7 @@ const STOP_WORDS = new Set(
     "lots okay ok hi hello hey over understand understands say says said something anything " +
     "between difference differences differ versus vs way ways keep keeps keeping little turn turns turning " +
     "new actually basically simply bit sort kind main key near walk through " +
+    "right now latest current currently today tomorrow yesterday tonight " +
     "someone anyone everyone sentences sentence words word paragraph paragraphs one two three " +
     "four five six seven eight nine ten first second third example examples work works working " +
     "i'm i've i'd i'll you're you've you'll we're we've we'll they're they've they'll " +
@@ -656,21 +657,45 @@ function summaryReply(prompt) {
 
 // Shape of a question, so the structured thoughts fit what is being asked instead of repeating
 // one generic take on every prompt. Only the opening line decides.
-// - comparison: "difference between X and Y", "compare X vs Y", "which is better"
+// - live: "what time is it in Tokyo", "what's the weather in Paris", "the latest news on …" — things
+//   that need a clock, a feed or the internet, which the demo engine does not have.
+// - comparison: "difference between X and Y", "compare X vs Y", "which is better", "is it better to X or Y"
 // - factual: "why …", "what is …", "how does …", "when …" that does not ask for advice or a plan
 // - advice: everything else ("how do I …", "should I …", "what is a good way to …")
+const LIVE_QUESTION = new RegExp(
+  [
+    // clock and calendar
+    "\\bwhat\\s+time\\s+(?:is\\s+it\\b|is\\s+it\\s+in\\b|in\\b[^?\\n]{1,40}\\bis\\s+it\\b)",
+    "\\bwhat(?:'s| is| was)\\s+the\\s+(?:time|date|day)\\b",
+    "\\bwhat\\s+day\\s+is\\s+(?:it|today)\\b",
+    "\\bwhat(?:'s| is| was)\\s+today(?:'s)?\\s+date\\b",
+    // weather
+    "\\bwhat(?:'s| is| will| does)\\s+(?:the\\s+)?(?:weather|forecast)\\b",
+    "\\bhow(?:'s| is)\\s+the\\s+weather\\b",
+    "\\bweather\\s+(?:like\\s+)?(?:in|for|today|tomorrow|this\\s+(?:morning|afternoon|evening|week|weekend)|right\\s+now)\\b",
+    "\\bforecast\\s+(?:for|in|today|tomorrow)\\b",
+    "\\bis\\s+it\\s+(?:going\\s+to\\s+|gonna\\s+)?(?:rain|snow|sunny|hot|cold|windy)\\b",
+    "\\bwill\\s+it\\s+(?:rain|snow|be\\s+(?:hot|cold|sunny|warm|windy))\\b",
+    "\\btemperature\\s+(?:in|today|tomorrow|right\\s+now)\\b",
+    // news, scores, markets
+    "\\b(?:latest|today(?:'s)?|breaking|current|live)\\s+(?:news|headlines?|scores?|stock\\s+prices?|share\\s+prices?|weather|exchange\\s+rates?)\\b",
+    "\\b(?:news|headlines?|scores?|stock\\s+prices?|share\\s+prices?|exchange\\s+rates?)\\s+(?:of|for|on|in|from|today|right\\s+now|this\\s+(?:morning|week|weekend))\\b",
+    "\\bstock\\s+price\\s+(?:of|for)\\b",
+  ].join("|"),
+  "i"
+);
+const COMPARISON_QUESTION =
+  /\b(?:difference between|differences?|differ|compare|comparison|versus|vs\.?|better than|worse than|which is (?:better|faster|cheaper|safer|easier|more))\b|\bis\s+(?:it|this|that)\s+better\s+to\b[^?\n]*\bor\b/;
+
 function questionShape(prompt) {
   const first = questionCandidate(prompt);
   const q = collapse(first).toLowerCase();
-  if (
-    /\b(?:difference between|differences?|differ|compare|comparison|versus|vs\.?|better than|worse than|which is (?:better|faster|cheaper|safer|easier|more))\b/.test(
-      q
-    )
-  ) {
+  if (LIVE_QUESTION.test(q)) return "live";
+  if (COMPARISON_QUESTION.test(q)) {
     return "comparison";
   }
   const goalOrAdvice =
-    /\b(?:should|could|would|ideas?|suggest\w*|recommend\w*|tips?|advice|help\s+me|how\s+to|how\s+(?:do|can|could|should|would)\s+(?:i|we|you)|start|begin|improve|improving|fix|choose|pick|plan|planning|make|making|get|getting|keep|keeping|avoid|deal|good\s+(?:way|place|time|option|choice|idea|subject|name|title|approach|tool|strategy|routine)|best\s+(?:way|place|time|option|choice|idea|subject|name|title|approach|tool|strategy|routine)|worth it)\b/.test(
+    /\b(?:should|could|would|ideas?|suggest\w*|recommend\w*|tips?|advice|help\s+me|how\s+to|how\s+(?:do|can|could|should|would)\s+(?:i|we|you)|start|begin|improve|improving|fix|choose|pick|plan|planning|make|making|get|getting|keep|keeping|avoid|deal|good\s+(?:way|place|time|option|choice|idea|subject|name|title|approach|tool|strategy|routine)|best\s+(?:way|place|time|option|choice|idea|subject|name|title|approach|tool|strategy|routine)|worth it|(?:is|would)\s+(?:it|this|that)\s+better\s+(?:to|for))\b/.test(
       q
     );
   const factualLead =
@@ -692,7 +717,22 @@ function questionReply(prompt) {
   let s2;
   let bullets;
   let s3;
-  if (shape === "comparison") {
+  if (shape === "live") {
+    // The demo engine has no clock, weather feed or internet access, so say that plainly instead
+    // of pretending to answer. Fall back to neutral wording when the question has no keywords.
+    const topic = kws[0] || "real-time facts";
+    const also = kws.length >= 2 ? ` or ${kws[1]}` : "";
+    const about = kws.length >= 2 ? ` about ${kws[1]}` : "";
+    const second = kws[1] || "the context around it";
+    const third = kws[2] || "your next step";
+    s2 = `This asks for live information, and the demo engine has no clock, weather feed or news access, so it cannot look up live details about ${topic}${also} for you.`;
+    bullets = [
+      `- ${capitalize(topic)}: check a live source such as a clock, weather service or news site, because the demo only answers from fixed rules offline.`,
+      `- ${capitalize(second)}: a real model can help you reason about it, but only when it is connected to fresh data.`,
+      `- ${capitalize(third)}: write down what you already know, so the next step is easier to judge once you have the current facts.`,
+    ];
+    s3 = `Putting it together: check a live source for current ${topic} information${about}, then bring the result to a real engine in Engines if you want help reasoning about it.`;
+  } else if (shape === "comparison") {
     // Keep "between", "difference" and "versus" out of this sentence: they are filler, not topics.
     s2 =
       kws.length >= 2
