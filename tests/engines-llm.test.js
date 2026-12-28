@@ -2061,3 +2061,35 @@ test("both adapters accept an uppercase scheme in engine.url and fall back when 
     }
   );
 });
+
+test("both adapters reject non-string system prompts before sending anything and treat null as absent", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/api/chat") return sendJson(res, 200, { message: { content: "ok" } });
+      return sendJson(res, 200, { choices: [{ message: { content: "ok" } }] });
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      const bad = [42, 0, true, false, ["You are terse."], { role: "system", content: "x" }, { text: "x" }];
+      for (const system of bad) {
+        await assert.rejects(
+          ollama.chat({ engine, model: "m1", system, prompt: "hi" }),
+          /Ollama chat option system must be a string\./
+        );
+        await assert.rejects(
+          openai.chat({ engine, model: "m1", system, prompt: "hi" }),
+          /OpenAI-compatible engine chat option system must be a string\./
+        );
+      }
+      assert.equal(requests.length, 0, "invalid system prompts must be rejected before any request is sent");
+
+      assert.deepEqual(await ollama.chat({ engine, model: "m1", system: null, prompt: "hi" }), { text: "ok", model: "m1" });
+      assert.deepEqual(await openai.chat({ engine, model: "m1", system: null, prompt: "hi" }), { text: "ok", model: "m1" });
+      assert.deepEqual(requests.map((r) => r.url), ["/api/chat", "/v1/chat/completions"]);
+      for (const record of requests) {
+        assert.deepEqual(record.json.messages, [{ role: "user", content: "hi" }]);
+        assertNoAuthHeaders(record);
+      }
+    }
+  );
+});

@@ -243,6 +243,11 @@ async function chat(input) {
   const modelName = typeof model === "string" ? model.trim() : "";
   if (!modelName) throw new Error(`Choose a model before sending a chat request to the ${LABEL.toLowerCase()}.`);
   if (typeof prompt !== "string") throw new Error(`${LABEL} chat needs a prompt string.`);
+  // An omitted, null or blank system prompt means "no system message" (contract). Any other
+  // non-string value is a caller mistake: reject it up front instead of silently dropping it.
+  if (system !== undefined && system !== null && typeof system !== "string") {
+    throw new Error(`${LABEL} chat option system must be a string.`);
+  }
 
   const messages = [];
   if (typeof system === "string" && system.trim()) messages.push({ role: "system", content: system });
