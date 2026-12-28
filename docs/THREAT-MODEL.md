@@ -8,8 +8,8 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `77c4c18`, twelfth review pass; deltas re-checked at
-`68095d1` in the eleventh): every file in
+Review status at the time of writing (commit `25afea8`, thirteenth review pass; deltas re-checked at
+`77c4c18` in the twelfth and at `68095d1` in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
 `comfyui.js`, `a1111.js`), `runner.js`, `template.js`, `demo.js`, the UI
@@ -26,10 +26,12 @@ request in both adapters now goes through `http.js`), `SR-003` (artifact respons
 an allow-listed image/audio type inline, everything else as `application/octet-stream` +
 `attachment`, with `Cross-Origin-Resource-Policy: same-origin`, `9f1e5bc`), `SR-014` (the runner
 caps engine text at 100,000 characters and model names at 80 characters, and clamps
-engine-returned image dimensions/seed, `0bac8b2`), `SR-013` at the adapter layer (ComfyUI
+engine-returned image dimensions/seed, `0bac8b2`), `SR-013` at every layer (ComfyUI
 derives the image type from magic bytes and accepts only PNG/JPEG/GIF/WebP, `1e29f6d`;
 `speak()` folds known audio types onto a canonical allowlist, sniffs missing/generic types and
-rejects explicit non-audio replies, `00c8ca8`), `SR-009` (the container healthcheck probes
+rejects explicit non-audio replies, `00c8ca8`; the runner folds any engine-returned mime onto the
+canonical audio/image sets it serves and falls back to `audio/wav` or `image/png` otherwise,
+`25afea8`), `SR-009` (the container healthcheck probes
 `/api/healthz` from Node with the token read from `JACKFIELD_TOKEN`, never on a command line,
 `904b4b3`; `/data` is created `0700`; GNU wget in `scripts/install.sh` uses `--https-only`;
 residual: still no checksum/signature verification — TOFU on `raw.githubusercontent.com` — and
@@ -41,10 +43,12 @@ token in web storage, artifact ids percent-encoded; details in §4.4).
 response body through `readCapped()` — a declared `Content-Length` over the cap is rejected before
 any read, a streamed body is cancelled the moment the running byte count crosses the cap
 (`fetchJson` 16 MB, `fetchBuffer` 64 MB, error bodies at most 64 KB), and the limit is counted in
-bytes, not UTF-16 code units. The only residual is the defense-in-depth note on `SR-013`
-(`runner.js` still stores `result.mime` unconstrained and `artifacts.saveBuffer` accepts any
-mime): no shipped adapter can produce a non-image or non-audio mime from an engine, and the
-serving allow-list turns an unexpected type into a download. Details and line references are in
+bytes, not UTF-16 code units. `SR-013` is now closed end to end: besides the adapter checks,
+`src/runner.js` `mediaMime(kind, mime, fallback)` (`25afea8`) folds engine-returned mimes onto
+the canonical audio/image sets the server serves (aliases such as `audio/x-wav` → `audio/wav`,
+`image/jpg` → `image/jpeg`) and substitutes the kind's default for anything else before
+`saveBuffer` and `extForMime` see it; `saveBuffer` itself still stores what it is given
+(defense in depth only, covered by the serving allow-list). Details and line references are in
 the review notes (`security-findings.md`).
 
 Re-checked at `cfb4c8f` (after `bf43a56`, `b9352bc`, `d82a55b`, `b867f9b`, `cfb4c8f`):
@@ -129,6 +133,22 @@ body capped while the HTTP status is still reported, small replies pass) passes 
 `build.mjs --check` is OK. The only commits between `68095d1` and `77c4c18` are tests
 (`c3608a0`, `1a29445`) and a CI quoting/`grep -qx` fix for the read-only-rootfs assertion
 (`77c4c18`'s parent); no other runtime code changed.
+
+Re-checked at `25afea8` (thirteenth pass; commits `77c4c18`..`25afea8`): **`SR-013` is fully
+fixed and verified.** `25afea8` adds `MEDIA_MIMES` / `MIME_ALIASES` / `mediaMime()` to
+`src/runner.js`; the TTS step (`audio/wav` default) and the image step (`image/png` default)
+now pass engine-returned mimes through it before `extForMime` and `artifacts.saveBuffer`, so a
+mime outside the canonical sets the server will serve can no longer be stored through the
+runner. `a470cbf` makes `ollama.js` and `openai.js` reject engine URLs with embedded
+`user:pass` before any request, with a fixed message that does not echo the URL (query strings
+and fragments are stripped first); the other adapters already did the same or cannot store
+such URLs. `fd6e531` adds the release workflow, the scoped package metadata and
+`ENTRYPOINT []` in the `Dockerfile` (the image already runs as `USER node`); reviewed under
+§4.11. `src/server.js`, `src/engines/http.js`, `src/engines/registry.js`, `src/artifacts.js`,
+`src/store.js`, `src/cli.js`, `src/ui/**`, `comfyui.js`, `a1111.js` and `audio.js` are
+unchanged since `77c4c18` (`git log 77c4c18..25afea8 -- <paths>` is empty apart from
+`ollama.js` / `openai.js`). `node scripts/build.mjs --check` at `25afea8`: OK (17 modules).
+`ae95288` is documentation only.
 
 ## 1. What jackfield is (and is not)
 
@@ -307,10 +327,14 @@ the allow-list (§4.5) and each shipped adapter now constrains what it reports a
 generated artifact: ComfyUI sniffs PNG/JPEG/GIF/WebP magic bytes and never passes through
 `image/svg+xml` or other declared types (`1e29f6d`), and the TTS adapter folds known audio types
 onto a canonical allowlist, sniffs generic replies and rejects explicit non-audio replies
-(`00c8ca8`). The demo engines emit WAV audio and SVG posters by design; the runner still stores
-`result.mime` unconstrained and `artifacts.saveBuffer` accepts any mime, so the serving layer
-must not trust the stored type. Serving generated bytes inline with a script-capable or
-unexpected stored type on the app origin would be stored XSS if a user opens the URL directly.
+(`00c8ca8`). The runner then folds the mime an adapter returns onto the canonical sets it serves
+(`mediaMime()` in `src/runner.js`, `25afea8`: audio → WAV/MPEG/OGG/WebM/FLAC/MP4/AAC/Opus/PCM,
+default `audio/wav`; image → PNG/JPEG/WebP/GIF/SVG, default `image/png`), so `image/svg+xml` can
+only come out of the built-in demo poster path. The demo engines emit WAV audio and SVG posters
+by design; `artifacts.saveBuffer` itself still accepts any mime (defense in depth only), so the
+serving layer does not trust the stored type. Serving generated bytes inline with a
+script-capable or unexpected stored type on the app origin would be stored XSS if a user opens
+the URL directly.
 
 Controls (in place in `src/server.js:40-62,806-824`, `SR-003` fixed in `9f1e5bc`, verified):
 
@@ -427,6 +451,35 @@ engine names, prompts and workflow JSON are never interpreted by a shell.
 - Backups, disk images, swap and crash dumps are outside jackfield's control and may retain
   copies of the data.
 
+### 4.11 Release pipeline (`.github/workflows/publish.yml`)
+
+Releases are built only by GitHub Actions, from this repository's own code, with no npm
+dependencies to pull in at build time:
+
+- `verify` runs on every trigger, checks that a release tag matches `package.json`, runs
+  `node scripts/build.mjs --check` and the test suite. A tag that does not match the checked-in
+  `jackfield.js` / bundle or fails tests is never published.
+- Every action is pinned to a full 40-character commit SHA (checked at `fd6e531` against the
+  upstream tags `actions/checkout` v7.0.1, `actions/setup-node` v7.2.0,
+  `docker/setup-qemu-action` v4.4.0, `docker/setup-buildx-action` v4.4.1, `docker/login-action`
+  v4.8.0, `docker/metadata-action` v6.2.0, `docker/build-push-action` v7.4.0); a re-tagged
+  upstream release cannot change what runs. `persist-credentials: false` keeps the checkout
+  token out of `.git/config`.
+- Workflow-level permissions are `contents: read`; only the `npm` and `container` jobs get
+  `packages: write`. `GITHUB_TOKEN` is passed through `env` (never interpolated into a `run:`
+  script), and neither job receives repository secrets beyond that short-lived token.
+- The npm job skips a version that is already on GitHub Packages (idempotent), and images are
+  pushed to `ghcr.io/k1yr5/jackfield` with `version`, `minor`, `latest` and `sha-<short>` tags.
+- **Limit to know about:** `workflow_dispatch` can be started from any branch by someone with
+  write access, and a manual run publishes that branch's `package.json` version and moves
+  `minor`/`latest`. That is a maintainer trust decision, not an outside attack (write access is
+  already equivalent to push access on `main`); the suggested tightening is a job-level
+  `if: github.event_name == 'release' || github.ref == 'refs/heads/main'` on `npm` and
+  `container`. See `SR-015` (informational) in the review notes.
+- The published npm tarball contains only `jackfield.js`, `CHANGELOG.md`, the README/licence and
+  a few documentation images (`package.json` `files`); it carries no install scripts, no
+  dependencies and no data directory.
+
 ## 5. Threats and mitigations at a glance
 
 | Threat | Mitigation | Status |
@@ -436,12 +489,12 @@ engine names, prompts and workflow JSON are never interpreted by a shell.
 | Unauthorized API use when token set | Token checked on every route before routing; `timingSafeEqual` compare; opaque HttpOnly cookie (HMAC-derived, never the raw token); `?token=` only on GET/HEAD | In place (`src/server.js`; SR-001, SR-004 fixed in `470de3b`) |
 | Token leaks via `?token=` redirect or errors | 303 to same-path URL with token stripped; no echo in errors/banner | In place (`src/server.js`, `src/cli.js`) |
 | XSS via pipeline/engine/run/model text in UI | `textContent`/`createTextNode` DOM builder, no HTML-string sinks, strict CSP + `nosniff` | In place and verified (`src/ui/app.js`, reviewed in the ninth pass; SR-010 closed) |
-| Stored XSS via artifact (SVG, engine-declared HTML) | Sandbox CSP + `nosniff` + `same-origin` CORP on artifact responses; allow-listed `Content-Type` on serve, inline only for image/audio, everything else octet-stream download; adapters constrain generated types | In place (`src/server.js:40-62,806-824`; SR-003 fixed in `9f1e5bc`; SR-013 fixed at adapter layer, `1e29f6d`, `00c8ca8`; SR-013 residual is defense in depth) |
+| Stored XSS via artifact (SVG, engine-declared HTML) | Sandbox CSP + `nosniff` + `same-origin` CORP on artifact responses; allow-listed `Content-Type` on serve, inline only for image/audio, everything else octet-stream download; adapters constrain generated types; runner folds engine mimes onto the canonical sets | In place (`src/server.js:40-62,806-824`; SR-003 fixed in `9f1e5bc`; SR-013 fixed in `1e29f6d`, `00c8ca8`, `25afea8`) |
 | Path traversal via artifact ids / `?name=` | Id regex, path containment check, name sanitizer, `Content-Disposition` encoding | In place (`src/artifacts.js`; `src/runner.js` resolves `stt` refs only via `artifacts.read`) |
 | Malicious upload (type, size, name) | Mime allow-list, 20 MB streaming cap, empty rejection, name sanitization | In place (`src/artifacts.js`, `src/server.js`) |
 | Hostile engine: huge bodies, header abuse | Timeouts, streaming response size caps (16 MB JSON, 64 MB binary, 64 KB error bodies, cancelled at the cap), capped error strings | In place (`src/engines/http.js` `readCapped`, `77c4c18`); all adapters go through `http.js` |
 | Hostile engine redirects request elsewhere | `redirect: "error"` in `http.js`, used by every adapter | In place (`src/engines/http.js`; SR-011 fixed in `5e0a959`, SR-012 fixed in `51585b1`) |
-| Hostile engine picks artifact mime (`text/html`, `image/svg+xml`) | Artifact CSP `sandbox` + `nosniff` + serve-side allow-list; ComfyUI sniffs raster bytes and TTS rejects non-audio types | In place (SR-003 fixed in `9f1e5bc`; SR-013 fixed at adapter layer, `1e29f6d`, `00c8ca8`; runner still passes `result.mime` through, defense in depth only) |
+| Hostile engine picks artifact mime (`text/html`, `image/svg+xml`) | Artifact CSP `sandbox` + `nosniff` + serve-side allow-list; ComfyUI sniffs raster bytes, TTS rejects non-audio types, runner folds mimes onto canonical sets | In place (SR-003 fixed in `9f1e5bc`; SR-013 fixed in `1e29f6d`, `00c8ca8`, `25afea8`) |
 | Hostile engine returns huge chat/transcript text or model names | Runner caps text output at 100,000 chars and engine-returned model names at 80 chars, clamps image numbers, before storing/broadcasting | In place (`src/runner.js`; SR-014 fixed in `0bac8b2`) |
 | SSRF beyond configured engines | Discovery probes are fixed loopback ports only; engine URLs only set by token holder | In place (`src/engines/registry.js`) |
 | Resource exhaustion (SSE, connections, body, history, generated artifacts) | 24 SSE clients, 256 connections, 20 s/30 s timeouts, 512 KB JSON body, 300 run history cap, 4 MB per-client SSE queue guard, 64 MB `saveBuffer` cap, 100k-char step text cap | In place (`src/server.js`, `src/artifacts.js`, `src/runner.js`, `src/engines/http.js` streaming caps `77c4c18`) |
@@ -449,6 +502,7 @@ engine names, prompts and workflow JSON are never interpreted by a shell.
 | Other local users reading data | Dedicated user, `0700` data/artifact dirs, `0600` artifact files, database and WAL/SHM sidecars, `UMask=0077` in systemd unit, container non-root | In place for directories and files created by this version (SR-007 fixed in `09cd715`, verified); pre-existing directories keep their old modes until `chmod 700` (§4.10) |
 | Token in process list / logs | Prefer `JACKFIELD_TOKEN` env or env file; unit file uses `EnvironmentFile`; container healthcheck reads the env var from Node (not argv); banner never echoes; installer uses HTTPS-only redirects where wget supports it | In place (`packaging/jackfield.service`, `src/cli.js`, `Dockerfile`, `scripts/install.sh`; SR-009 fixed in `904b4b3`; no checksum verification yet) |
 | Prompt leakage into stored errors | Short error strings (≤ 400 chars, no stack), rendered as text | In place (`http.js` caps engine error echoes; `runner.js` `formatError` verified) |
+| Release pipeline compromise / published artefact tampering | Actions pinned to full commit SHAs, minimal `permissions`, `persist-credentials: false`, tokens passed by env, tag must match `package.json`, publish only on release or manual run | In place (`.github/workflows/publish.yml`, `fd6e531`; see §4.11 — manual dispatch is not restricted to `main`) |
 
 ## 6. Explicit non-goals
 
@@ -478,6 +532,12 @@ These are outside the threat model for 0.1.x. Reports about them are not vulnera
   history sanity; see `MAX_RUNS_KEPT` in `src/server.js`). Artifacts of pruned runs are removed
   with them; anything older is only removed when the user deletes it. Disk usage for artifacts
   is the operator's responsibility.
+- **No artefact signing or build provenance.** Container images and the npm package are built
+  by GitHub Actions (SHA-pinned actions, minimal permissions, §4.11) and pushed to GHCR /
+  GitHub Packages; the registry account is the trust anchor, and reproducible rebuilds are not
+  guaranteed.
+- **No protection against someone with write access to the repository** publishing a manual
+  workflow run from a branch other than `main` (see §4.11 and `SR-015`).
 
 ## 7. Verify-as-it-lands checklist
 
