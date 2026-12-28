@@ -91,7 +91,14 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    source lacked it). Leading mail header lines (`Subject:`, `From:`, `To:`, `Date:` and
    similar) are skipped so the body is what gets quoted; when the prompt is only a subject
    line, its value is used as the gist. When the prompt is only an instruction, the reply
-   refers to its topic keywords instead. A request can also arrive as the closing line after the
+   reads the recipient and topic from it: "Write a reply to Dana about the launch delay" opens
+   "Hi Dana, thank you for the note about the launch delay — …", "Reply to J. Smith about the
+   invoice." opens "Hi J. Smith, …", and a role recipient keeps its wording ("To my landlord,
+   thank you for the note about the broken heater — …", "To the team, thank you for your note
+   — …"). A trailing request ("… and ask for a follow-up", ", please") is not part of the
+   topic, and anything after "about"/"regarding" the recipient is never listed back as loose
+   keywords. Abbreviations such as "Dr.", "Ms.", "e.g." and single-letter initials do not end a
+   sentence, so "Dr. Patel confirmed …" stays one gist sentence. A request can also arrive as the closing line after the
    message ("The lamp arrived broken.\nDraft a reply to the customer."): the last line is treated
    as the instruction and the content above it is what gets quoted. A greeting or sign-off that
    stands on its own line ("Hi Sam,", "Hello,", "Dear Priya,", "Good morning,", "Thanks,") is
@@ -136,7 +143,7 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    still land here. Domain nouns such as `action`, `item`, `task` and `list` are kept as keywords
    rather than treated as filler, while comparison filler (`between`, `difference`, `versus`,
    `vs`), weak lead-ins (`way`, `keep`, `little`, `turn`, `new`, `actually`), filler verbs such as
-   `answer`/`answers` and common contractions (`i'm`, `you're`, `it's`, `don't`, `can't` and
+   `answer`/`answers`, `learn`/`learning`, `set`/`setting` and common contractions (`i'm`, `you're`, `it's`, `don't`, `can't` and
    similar) are skipped so
    "What's the difference between HTTP and HTTPS?" answers about `http` and `https`, and "What
    is a good way to keep patch cables tidy on a small bench?" answers about `patch`, `cables`,

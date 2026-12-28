@@ -248,7 +248,8 @@ test("chat reply branch also recognises polite and qualified reply phrasings", a
   const polite = await demo.chat({ prompt: "Please draft a short email to the team about Friday." });
   assert.match(polite.text, /^Draft reply\n/);
   assert.ok(polite.text.includes("team"));
-  assert.ok(polite.text.includes("friday"));
+  assert.match(polite.text, /friday/i); // the topic keeps its original casing: "about Friday"
+  assert.ok(polite.text.includes("about Friday"));
 });
 
 test("chat does not treat every instruction that starts with write, make, give, create or help as a reply", async () => {
@@ -1721,4 +1722,74 @@ test("chat reads 'is it better to X or Y' as a comparison and other better quest
   const fact = await demo.chat({ prompt: "Is water heavier than ice?" });
   assert.ok(fact.text.includes("This reads as a factual prompt"));
   assert.ok(!fact.text.includes("Since this is a comparison"));
+});
+
+test("chat reply instructions without a message address the recipient by name and keep the topic phrase", async () => {
+  const named = await demo.chat({ prompt: "Write a reply to Dana about the launch delay" });
+  assert.match(named.text, /^Draft reply\n/);
+  assert.ok(named.text.includes("Hi Dana, thank you for the note about the launch delay — I have read it and want to give it a proper answer."));
+  assert.ok(!/about dana/i.test(named.text));
+  assert.ok(!named.text.includes("Write a reply"));
+  const namedBody = named.text.split("\n\n")[1];
+  assert.equal(namedBody.split(/(?<=[.!?])\s+/).filter(Boolean).length, 3);
+  assert.equal((await demo.chat({ prompt: "Write a reply to Dana about the launch delay" })).text, named.text);
+
+  const polite = await demo.chat({ prompt: "Write a short reply to Dana about the launch delay, please." });
+  assert.equal(polite.text, named.text);
+
+  const role = await demo.chat({ prompt: "Write a calm reply to my landlord about the broken heater." });
+  assert.match(role.text, /^Draft reply\n/);
+  assert.ok(role.text.includes("To my landlord, thank you for the note about the broken heater — I have read it and want to give it a proper answer."));
+  assert.ok(!role.text.includes("Write a calm reply"));
+  const roleBody = role.text.split("\n\n")[1];
+  assert.equal(roleBody.split(/(?<=[.!?])\s+/).filter(Boolean).length, 3);
+
+  const titled = await demo.chat({ prompt: "Help me write a reply to Dr. Patel regarding the test results and ask for a follow-up" });
+  assert.match(titled.text, /^Draft reply\n/);
+  assert.ok(titled.text.includes("Hi Dr. Patel, thank you for the note about the test results — I have read it and want to give it a proper answer."));
+  assert.ok(!titled.text.includes("ask for a follow-up"));
+  assert.ok(!titled.text.includes('"Patel regarding'));
+
+  const initials = await demo.chat({ prompt: "Reply to J. Smith about the invoice." });
+  assert.ok(initials.text.includes("Hi J. Smith, thank you for the note about the invoice — "));
+
+  const bare = await demo.chat({ prompt: "Draft a reply to Sam" });
+  assert.match(bare.text, /^Draft reply\n/);
+  assert.ok(bare.text.includes("Hi Sam, thank you for your note — I have read it and want to give it a proper answer."));
+
+  const generic = await demo.chat({ prompt: "Can you write a reply to the team?" });
+  assert.match(generic.text, /^Draft reply\n/);
+  assert.ok(generic.text.includes("To the team, thank you for your note — "));
+  assert.ok(!generic.text.includes("about team"));
+
+  // Weird recipients and empty prompts still produce a calm, non-empty draft.
+  for (const prompt of ["Write a reply to the customer who complained about the late delivery", "Write a reply", ""]) {
+    const res = await demo.chat({ system: "You draft email replies.", prompt });
+    assert.match(res.text, /^Draft reply\n/, prompt);
+    assert.ok(res.text.split("\n\n")[1].length > 40, prompt);
+    assert.ok(!/\bundefined\b|\bnull\b/.test(res.text), prompt);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, prompt);
+  }
+
+  // A greeting or sign-off is not quoted as the gist even when the instruction names a recipient.
+  const body = await demo.chat({ prompt: "Reply to Dr. Patel: Dr. Patel confirmed the clinic opens at nine. Please bring the form." });
+  assert.ok(body.text.includes('"Dr. Patel confirmed the clinic opens at nine."'));
+  assert.ok(!body.text.includes("Hi Dr. Patel"));
+});
+
+test("chat question keywords skip filler verbs like learn and set", async () => {
+  const learn = await demo.chat({ prompt: "What is a good way to learn sourdough baking?" });
+  assert.match(learn.text, /^Your question touches on sourdough and baking, /);
+  assert.ok(!/touches on [^.]*\blearn\b/i.test(learn.text.split("\n")[0]));
+  assert.ok(!learn.text.includes("- Learn:"));
+  assert.equal(learn.text.split(DEMO_NOTE).length - 1, 1);
+
+  const setUp = await demo.chat({ prompt: "How do I set up a local song engine?" });
+  assert.match(setUp.text, /^Your question touches on local, song, and engine, /);
+  assert.ok(!setUp.text.includes("- Set:"));
+  assert.equal(setUp.text.split(DEMO_NOTE).length - 1, 1);
+
+  const answer = await demo.chat({ prompt: "What is a good way to set up a quiet reading corner?" });
+  assert.ok(!/touches on [^.]*\bset\b/i.test(answer.text.split("\n")[0]));
+  assert.equal(answer.text.split(DEMO_NOTE).length - 1, 1);
 });

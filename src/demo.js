@@ -108,7 +108,7 @@ const STOP_WORDS = new Set(
     "how is are was were am be been being do does did done have has had can could should would " +
     "will shall may might must not no yes if as up out off all any both each few more most some " +
     "such only own same too very just also well like get got make made please thanks thank help " +
-    "answer answers answering answered " +
+    "answer answers answering answered learn learns learning set sets setting " +
     "need want know tell explain describe compare give show write draft compose craft create " +
     "reply respond response email message note notes short brief calm polite friendly quick " +
     "simple summarize summary bullet bullets extract question questions wondering " +
@@ -141,15 +141,23 @@ function keywords(text, limit = 5) {
   return out;
 }
 
+// "Dr.", "Ms.", "e.g." and single-letter initials end with a period but do not end a sentence.
+const ABBREV_END =
+  /\b(?:Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|Mt|vs|etc|approx|No|Fig|Vol|Rev|Gen|Col|Lt|Capt|Sgt|e\.g|i\.e)\.$|(?:^|\s)[A-Z]\.$/;
+
 function splitSentences(text) {
   const s = cleanText(text).replace(/\r/g, "");
   const out = [];
   for (const line of s.split(/\n+/)) {
-    const pieces = line.split(/(?<=[.!?…])\s+/);
-    for (const piece of pieces) {
+    const merged = [];
+    for (const piece of line.split(/(?<=[.!?…])\s+/)) {
       const t = piece.trim();
-      if (t) out.push(t);
+      if (!t) continue;
+      // A piece right after an abbreviation ("… to Dr." + "Patel regarding …") belongs to it.
+      if (merged.length && ABBREV_END.test(merged[merged.length - 1])) merged[merged.length - 1] += " " + t;
+      else merged.push(t);
     }
+    out.push(...merged);
   }
   return out;
 }
@@ -511,6 +519,50 @@ function dropLeadingSalutationLine(body) {
   return lines.slice(i + 1).join("\n");
 }
 
+// "Write a reply to Dana about the launch delay" names a recipient and a topic but carries no
+// message body. Read both from the instruction so the draft can greet Dana by name and talk
+// about "the launch delay" instead of listing "dana, launch, and delay" as keywords.
+const REPLY_ADDRESS =
+  /\b(?:reply|respond|write\s+back|answer|e-?mails?|messages?|write|draft|compose|send)\s+to\s+((?:(?:Dr|Mr|Mrs|Ms|Prof)\.?\s+)?(?:[A-Z]\.\s+)?[^,.;:!?\n]{1,48}?)(?=\s+(?:about|regarding|re|on|for|and)\b|\s*[,.;:!?\n]|$)/i;
+const REPLY_ABOUT = /\b(?:about|regarding|re)\s+([^.;!?\n]{2,70})/i;
+const REPLY_TOPIC_STOP =
+  /\s*,?\s*(?:and\s+)?(?:please|ask|tell|say|mention|thank|confirm|decline|accept|apologi[sz]e|explain|invite|offer|include|remind|update|let)\b.*$/i;
+const REPLY_ROLE_WORDS = new Set(
+  "customer client sir madam everyone all support billing team folks there manager boss landlord".split(" ")
+);
+
+function replyAddress(instruction) {
+  const s = collapse(instruction);
+  let name = "";
+  let recipient = "";
+  const addr = s.match(REPLY_ADDRESS);
+  if (addr) {
+    const who = addr[1].replace(/[.,;:!?\s]+$/, "").trim();
+    const bare = who.replace(/^(?:dr|mr|mrs|ms|prof)\.?\s+/i, "").replace(/^[A-Z]\.\s+/, "");
+    if (
+      /^(?:(?:Dr|Mr|Mrs|Ms|Prof)\.?\s+)?(?:[A-Z]\.\s+)?[A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+)?$/.test(who) &&
+      !REPLY_ROLE_WORDS.has(bare.toLowerCase()) &&
+      !/^(?:the|my|our|your|their|a|an|his|her|its)$/i.test(bare)
+    ) {
+      name = who;
+    } else if (who && countWords(who) <= 5) {
+      recipient = who;
+    }
+  }
+  let topic = "";
+  const about = s.match(REPLY_ABOUT);
+  if (about) {
+    topic = about[1]
+      .replace(REPLY_TOPIC_STOP, "")
+      .replace(/^[\s"'“”]+|[\s,;:–—-]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (topic.length > 70) topic = trimToWord(topic, 70);
+    if (!/[A-Za-z0-9]/.test(topic)) topic = "";
+  }
+  return { name, recipient, topic, addressed: Boolean(addr) };
+}
+
 function replyDraft(prompt) {
   const body = dropLeadingSalutationLine(stripMailHeaders(stripLeadInstruction(prompt, REPLY_INSTRUCTION)));
   const sentences = splitSentences(stripInlineMarkdown(body));
@@ -531,6 +583,14 @@ function replyDraft(prompt) {
     .filter((w) => !INSTRUCTION_WORDS.has(w) && !/ing$/.test(w))
     .slice(0, 3);
 
+  const subject = gist
+    ? { name: "", recipient: "", topic: "", addressed: false }
+    : replyAddress(splitSentences(cleanText(prompt))[0] || "");
+  const hello = subject.name ? `Hi ${subject.name}, ` : subject.recipient ? `To ${subject.recipient}, ` : "";
+  const closing = [
+    "I will look into the details and get back to you shortly.",
+    "If anything is urgent before then, just say so and I will move it to the front.",
+  ];
   const lines = [];
   if (gist) {
     lines.push(`Thank you for the note — I have read it carefully, and the main point I am taking away is: "${gist}"`);
@@ -538,6 +598,12 @@ function replyDraft(prompt) {
     lines.push(
       "I will look into the details and get back to you shortly; if anything is urgent before then, just say so and I will move it to the front."
     );
+  } else if (subject.topic) {
+    lines.push(`${hello}${hello ? "t" : "T"}hank you for the note about ${subject.topic} — I have read it and want to give it a proper answer.`);
+    lines.push(...closing);
+  } else if (subject.name || subject.addressed || subject.topic) {
+    lines.push(`${hello}${hello ? "t" : "T"}hank you for your note — I have read it and want to give it a proper answer.`);
+    lines.push(...closing);
   } else if (topic.length) {
     lines.push(
       `Thank you for reaching out about ${listWords(topic)} — I have read your message and want to give it a proper answer.`
