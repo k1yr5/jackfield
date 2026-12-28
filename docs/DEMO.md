@@ -73,27 +73,39 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    action items in a small team?", "What are the best action item tools?") is answered as a
    question. Direct asks ("What are the action items?", "Can you list action items from these
    notes?", "Could you extract key tasks?", "Which tasks are still open?", "Do we have any
-   action items?") and notes opening with a non-question heading plus task lines still extract.
+   action items?", a bare heading like "Action items?" or "Tasks from Friday?" followed by notes)
+   and notes opening with a non-question heading plus task lines still extract.
 2. **Draft reply** — if the system prompt describes reply drafting ("You draft email replies",
    "You reply to customer emails", "Write a calm reply to the message"), or the prompt itself
    asks for a reply, email or message ("Reply to Sam: …", "Write a short, calm reply to …",
    "Please draft an email to …", "Help me write a reply to …"), it drafts a calm three-sentence
    reply that quotes the first sentence of the message (closing it with punctuation if the
-   source lacked it). When the prompt is only an instruction, the reply refers to its topic
-   keywords instead. A bare instruction verb is not enough: "Write a haiku", "Give me ideas",
-   "Make a packing list" or "Help me understand …" fall through to the question or generic
-   branch below.
+   source lacked it). Leading mail header lines (`Subject:`, `From:`, `To:`, `Date:` and
+   similar) are skipped so the body is what gets quoted; when the prompt is only a subject
+   line, its value is used as the gist. When the prompt is only an instruction, the reply
+   refers to its topic keywords instead. A bare instruction verb is not enough: "Write a
+   haiku", "Give me ideas", "Make a packing list" or "Help me understand …" fall through to
+   the question or generic branch below.
 3. **Summary** — if the system prompt mentions summarize/summary/bullets, or the prompt asks
    for a summary ("Summarize…", "Create a summary of…", "Give me a quick summary of…",
    "Help me summarize…", "I need a summary of…"), it answers with a `Summary` heading and
    exactly three short bullets taken from the first three sentences, padded with key terms or
-   length notes for short inputs.
-4. **Questions** — if the prompt is a question (ends with `?` or starts with a question word or
-   "explain/compare/tell me"), it restates the prompt keywords, offers three structured thoughts
-   and ends with the honest note: *"This answer comes from the built-in demo engine. Add a real
-   engine in Engines to get real answers."*
-5. **Anything else** — a short structured take with the first sentence, theme keywords and a
-   suggested next step.
+   length notes for short inputs. A prompt that is only the instruction ("Give me a summary",
+   "Can you summarize the key points of this article?", "Summarize the meeting notes please")
+   has nothing to condense, so it is answered with the empty-input bullets instead of quoting
+   the instruction back. A prompt that carries content after the instruction ("Summarize the
+   bench is tidy", "Summarize this: …") is summarized normally.
+4. **Questions** — if the opening line of the prompt is a question (it contains `?`, or starts
+   with a question word or "explain/compare/tell me"; a lead-in such as "Quick question:"
+   followed by a line with `?` counts too), it restates the prompt keywords, offers three
+   structured thoughts and ends with the honest note: *"This answer comes from the built-in
+   demo engine. Add a real engine in Engines to get real answers."* Only the opening line
+   decides, so a block of notes that happens to mention a question later stays out of this
+   branch. Domain nouns such as `action`, `item`, `task` and `list` are kept as keywords
+   rather than treated as filler.
+5. **Anything else** — a short structured take with the first substantive sentence (list
+   markers and heading or label lines such as "Meeting notes" or "Attendees: Ana, Bo" are
+   skipped while later sentences remain), theme keywords and a suggested next step.
 
 Every branch closes with one short line naming the built-in demo engine, and no input (including
 an empty prompt) ever produces empty text. `chat` reports `demo-text-1` unless a model name is

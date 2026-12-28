@@ -848,6 +848,8 @@ test("chat keeps advice questions about action items in the question branch", as
   }
 
   const direct = [
+    ["Action items?\n- Ana will send the deck by Friday\n- Bo should call the vendor", "1. Ana will send the deck by Friday"],
+    ["Tasks from Friday?\n- Priya should call the vendor", "1. Priya should call the vendor"],
     ["What are the action items?", "No clear action items were found in the notes."],
     ["What are the action items?\n- Ana will send the deck by Friday", "1. Ana will send the deck by Friday"],
     ["Can you list action items from the meeting?\n- Ana will send the deck by Friday", "1. Ana will send the deck by Friday"],
@@ -964,4 +966,128 @@ test("chat closes the quoted reply gist when the source lacks end punctuation", 
   assert.match(other.text, /^Draft reply\n/);
   assert.ok(other.text.includes('"The invoice is attached."'));
   assert.ok(!other.text.includes('"The invoice is attached" That'));
+});
+
+// ---------------------------------------------------------------------------
+// chat: routing and gist quality for notes, mail headers and bare instructions
+// ---------------------------------------------------------------------------
+
+test("chat reply drafts quote the message body, not mail header lines", async () => {
+  const system = "You help write short replies. Keep it calm.";
+  const prompt = "Subject: Late delivery\nHi, my order was supposed to arrive Tuesday and it still has not come. Can you check?";
+  const res = await demo.chat({ system, prompt });
+  assert.match(res.text, /^Draft reply\n/);
+  assert.ok(res.text.includes('"Hi, my order was supposed to arrive Tuesday and it still has not come."'));
+  assert.ok(!res.text.includes("Subject:"));
+  assert.ok(!res.text.includes("Late delivery"));
+  assert.equal(res.text.split("built-in demo engine").length - 1, 1);
+  assert.equal((await demo.chat({ system, prompt })).text, res.text);
+
+  const stripped = await demo.chat({ prompt: "Reply to Sam: Subject: Quick question\nThanks for the update. Let us talk Monday." });
+  assert.match(stripped.text, /^Draft reply\n/);
+  assert.ok(stripped.text.includes('"Thanks for the update."'));
+  assert.ok(!stripped.text.includes("Subject:"));
+
+  const subjectOnly = await demo.chat({ system: "You draft email replies.", prompt: "Subject: Invoice 4821" });
+  assert.match(subjectOnly.text, /^Draft reply\n/);
+  assert.ok(subjectOnly.text.includes('"Invoice 4821."'));
+  assert.ok(!subjectOnly.text.includes("Subject:"));
+});
+
+test("chat keeps notes that mention a question later out of the question branch", async () => {
+  const notes = [
+    "Here are my meeting notes:",
+    "- Priya will send the deck by Friday",
+    "- Book the venue",
+    "Owner: Sam",
+    "We need to update the budget by next week",
+    "Should I call the bank?",
+  ].join("\n");
+  const res = await demo.chat({ prompt: notes });
+  assert.match(res.text, /^Here is a short, structured take/);
+  assert.ok(!res.text.startsWith("Your question"));
+  assert.ok(res.text.includes("- Gist: Priya will send the deck by Friday"), "heading and list marker are skipped for the gist");
+  assert.ok(!res.text.includes("- Gist: Here are my meeting notes"));
+  assert.equal(res.text.split("built-in demo engine").length - 1, 1);
+  assert.equal((await demo.chat({ prompt: notes })).text, res.text);
+
+  const withLabels = "Meeting notes\nAttendees: Ana, Bo\nAna will send the deck by Friday\nBo needs to book the room\nLunch was good";
+  const labelled = await demo.chat({ prompt: withLabels });
+  assert.match(labelled.text, /^Here is a short, structured take/);
+  assert.ok(labelled.text.includes("- Gist: Ana will send the deck by Friday"));
+
+  const numbered = await demo.chat({ prompt: "1) Send invoice\n2) Review budget" });
+  assert.ok(numbered.text.includes("- Gist: Send invoice"), "short task lines are not mistaken for headings");
+  assert.ok(numbered.text.includes("- Gist: Review budget") === false);
+
+  // A genuine multi-line question (lead-in plus a question mark) still reaches the question branch.
+  const lead = await demo.chat({ prompt: "Quick question:\nHow do I back up the data directory?" });
+  assert.match(lead.text, /^Your question touches on /);
+  assert.ok(lead.text.includes("data"));
+  assert.ok(lead.text.includes("directory"));
+  assert.equal(lead.text.split(DEMO_NOTE).length - 1, 1);
+
+  // Notes that open with a question still count as questions.
+  const opened = await demo.chat({ prompt: "Should we move the launch?\n- Ana will check the calendar\n- Bo should tell the team" });
+  assert.match(opened.text, /^Your question touches on /);
+  assert.ok(opened.text.includes(DEMO_NOTE));
+});
+
+test("chat does not quote a bare summary instruction back as a bullet", async () => {
+  for (const prompt of [
+    "Give me a summary",
+    "Give me a quick summary of the launch",
+    "Can you summarize the key points of this article?",
+    "Summarize the meeting notes please",
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Summary\n/, prompt);
+    const bullets = res.text.split("\n").filter((l) => l.startsWith("- "));
+    assert.equal(bullets.length, 3, prompt);
+    assert.ok(bullets[0].includes("No text was provided"), `first bullet is the empty-input line for: ${prompt}`);
+    assert.ok(!res.text.toLowerCase().includes(prompt.toLowerCase().replace(/\?$/, "")), `instruction not echoed for: ${prompt}`);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+
+  // Summarize + real content still quotes that content.
+  const content = await demo.chat({ prompt: "Summarize the bench is tidy" });
+  assert.match(content.text, /^Summary\n/);
+  assert.ok(content.text.includes("the bench is tidy"));
+  assert.equal(content.text.split("\n").filter((l) => l.startsWith("- ")).length, 3);
+
+  // Summaries with real content are untouched.
+  const real = await demo.chat({ prompt: "Give me a quick summary of the launch: The date is set. The venue is booked. Tickets go live Monday." });
+  assert.match(real.text, /^Summary\n/);
+  assert.ok(real.text.includes("- The date is set."));
+  assert.ok(real.text.includes("- The venue is booked."));
+  assert.ok(real.text.includes("- Tickets go live Monday."));
+});
+
+test("chat question answers keep domain nouns such as action, item, task and list as keywords", async () => {
+  const prompt = "How do I write an action item list that people actually follow?";
+  const res = await demo.chat({ prompt });
+  assert.match(res.text, /^Your question touches on /);
+  assert.ok(res.text.includes("action"));
+  assert.ok(res.text.includes("item"));
+  assert.ok(res.text.includes("list"));
+  assert.ok(!/touches on [^.]*\bquestion\b/i.test(res.text.split("\n")[0]));
+  assert.equal(res.text.split(DEMO_NOTE).length - 1, 1);
+
+  const quick = await demo.chat({ prompt: "Quick question:\nHow do I back up the data directory?" });
+  assert.ok(quick.text.includes("data"));
+  assert.ok(quick.text.includes("directory"));
+  assert.ok(!/touches on [^.]*\bquestion\b/i.test(quick.text.split("\n")[0]), "the word question is not treated as a topic");
+});
+
+test("chat treats a bare action-items heading followed by notes as an extraction request", async () => {
+  const ask = await demo.chat({ prompt: "Action items?\n- Ana will send the deck by Friday\n- Bo should call the vendor" });
+  assert.match(ask.text, /^Action items\n1\. Ana will send the deck by Friday\n2\. Bo should call the vendor/);
+
+  const from = await demo.chat({ prompt: "Tasks from Friday?\n- Priya should call the vendor" });
+  assert.match(from.text, /^Action items\n1\. Priya should call the vendor/);
+
+  const none = await demo.chat({ prompt: "Action items?\nThe weather was nice." });
+  assert.match(none.text, /^Action items\n/);
+  assert.ok(none.text.includes("No clear action items were found in the notes."));
 });

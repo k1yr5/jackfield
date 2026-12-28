@@ -982,7 +982,7 @@ const STOP_WORDS = new Set(
     "such only own same too very just also well like get got make made please thanks thank help " +
     "need want know tell explain describe compare give show write draft compose craft create " +
     "reply respond response email message note notes short brief calm polite friendly quick " +
-    "simple summarize summary bullet bullets action actions item items task tasks extract list " +
+    "simple summarize summary bullet bullets extract question questions wondering " +
     "based using use used better best good great thing things stuff really quite much many lot " +
     "lots okay ok hi hello hey over understand understands say says said something anything " +
     "someone anyone everyone sentences sentence words word paragraph paragraphs one two three " +
@@ -1067,6 +1067,12 @@ const ACTION_STATE = new RegExp(
 );
 const ACTION_WHAT_DO =
   /^(?:what|which)\s+(?:action items?|action points?|tasks?|to-?dos?|next steps?)\s+(?:do|did|should|remain|need|have|still)\b[^?\n]*\??$/i;
+// A bare heading such as "Action items?" or "Tasks from Friday?" is a direct ask too.
+const ACTION_BARE_ASK = new RegExp(
+  "^(?:(?:the|any|our|my|your|all|key|main)\\s+)?(?:action items?|action points?|tasks?|to-?dos?|next steps?)" +
+    "(?:\\s+(?:from|for|of|in|on|after|regarding)\\b[^?\\n]{0,40})?\\s*\\??$",
+  "i"
+);
 const ACTION_ANY = new RegExp(
   "^(?:(?:are|were)\\s+there|do\\s+(?:we|i)\\b(?:\\s+have\\b)?|did\\s+(?:we|i)\\b(?:\\s+have\\b)?|any)\\s+" +
     "(?:(?:any|some|the|our|my|your|more|new|open|remaining)\\s+){0,2}" +
@@ -1265,8 +1271,25 @@ function stripLeadInstruction(text, instructionRe) {
   return lines.join("\n");
 }
 
+const MAIL_HEADER = /^(?:subject|from|to|cc|bcc|date|sent|reply-to|in reply to)\s*:\s*/i;
+
+// "Subject: Late delivery\nHi, my order ..." should quote the message body, not the header line.
+// If the prompt is only a subject line, its value is the best gist available.
+function stripMailHeaders(text) {
+  const lines = cleanText(text).replace(/\r/g, "").split("\n");
+  let i = 0;
+  while (i < lines.length && MAIL_HEADER.test(lines[i].trim())) i++;
+  const rest = lines.slice(i).join("\n").trim();
+  if (rest) return rest;
+  for (const line of lines) {
+    const m = line.trim().match(/^subject\s*:\s*(.+)$/i);
+    if (m && m[1].trim()) return m[1].trim();
+  }
+  return "";
+}
+
 function replyDraft(prompt) {
-  const body = stripLeadInstruction(prompt, REPLY_INSTRUCTION);
+  const body = stripMailHeaders(stripLeadInstruction(prompt, REPLY_INSTRUCTION));
   const sentences = splitSentences(body);
   let gist = (sentences[0] || "").replace(/^[\s"'“”]+|[\s"'“”]+$/g, "").trim();
   if (REPLY_INSTRUCTION.test(gist) && sentences.length <= 1) gist = "";
@@ -1301,7 +1324,23 @@ function replyDraft(prompt) {
 }
 
 function summaryReply(prompt) {
-  const body = stripLeadInstruction(prompt, SUMMARY_INSTRUCTION);
+  const raw = cleanText(prompt).replace(/\r/g, "").trim();
+  const compact = raw.split("\n").map((l) => l.trim()).filter(Boolean).join("\n");
+  const stripped = stripLeadInstruction(raw, SUMMARY_INSTRUCTION);
+  // A prompt that is only the instruction ("Give me a summary", "Can you summarize the key
+  // points of this article?", "Summarize the meeting notes please") has nothing to condense;
+  // quoting the instruction back as a bullet would be noise, so treat it as an empty input.
+  // "Summarize the bench is tidy" carries real content and is still summarized normally.
+  const nounRequest =
+    /\b(?:give|write|make|create|draft|prepare|produce|build|need|want|like|get)\b[^.\n]{0,36}\b(?:summary|summaries|tl;?dr|digest|bullets?|bullet points?|key points|takeaways?)\b/i.test(compact);
+  const docOnly =
+    /^(?:summari[sz]e|condense|digest)\s+(?:the|these|this|my|our|your|that|those)?\s*(?:\w+\s+){0,2}(?:notes?|text|document|article|page|content|paragraph|passage|e-?mail|transcript|following|it|this|that)\s*(?:please)?\s*[.!]?$/i.test(
+      compact
+    );
+  const questionForm = /\?\s*$/.test(compact);
+  const bareInstruction =
+    stripped === compact && !/\n/.test(compact) && PROMPT_SUMMARY_REQUEST.test(compact) && (nounRequest || docOnly || questionForm);
+  const body = bareInstruction ? "" : stripped;
   const sentences = splitSentences(body)
     .map((s) => s.replace(/^[-*•–—+]\s+/, "").trim())
     .filter(Boolean);
@@ -1348,11 +1387,32 @@ function questionReply(prompt) {
   return `${s1} ${s2}\n\n${bullets.join("\n")}\n\n${s3}\n\n${DEMO_NOTE_QUESTION}`;
 }
 
+// Headings and label lines ("Meeting notes", "Attendees: Ana, Bo") are poor gists when real
+// sentences follow them.
+function looksLikeHeading(sentence, hasMore) {
+  if (!hasMore) return false;
+  const s = sentence.trim();
+  if (!s || /[.!?…]["'”’)]*$/.test(s)) return false;
+  if (/^[^:]{1,48}:\s*$/.test(s)) return true;
+  if (/^[A-Z][^:]{0,30}:\s*\S[^.!?]{0,50}$/.test(s) && countWords(s) <= 7) return true;
+  return countWords(s) <= 4 && /\b(notes?|memo|agenda|minutes|attendees?|standup|recap|summary|overview|topics?|outline|todo|to-do|tasks?|action items?|transcript)\b/i.test(s);
+}
+
+function firstSubstantiveSentence(text) {
+  const sentences = splitSentences(text)
+    .map((s) => stripListMarker(s))
+    .filter(Boolean);
+  if (!sentences.length) return "";
+  for (let i = 0; i < sentences.length; i++) {
+    if (!looksLikeHeading(sentences[i], i < sentences.length - 1)) return trimToWord(sentences[i], 140);
+  }
+  return trimToWord(sentences[sentences.length - 1], 140);
+}
+
 function genericReply(prompt) {
   const body = cleanText(prompt).trim();
   const kws = keywords(body, 4);
-  const sentences = splitSentences(body);
-  const gist = sentences.length ? trimToWord(sentences[0], 140) : "";
+  const gist = firstSubstantiveSentence(body);
   const lines = [
     "Here is a short, structured take on what you shared.",
     "",
@@ -1369,11 +1429,18 @@ function genericReply(prompt) {
   return lines.join("\n");
 }
 
+// Only the opening line decides: a block of notes that happens to end with a question
+// ("... notes ...\n- Ana will send the deck\nShould I call the bank?") is still notes, not a
+// question. A lead-in like "Quick question:\nHow do I ...?" still counts as a question.
 function looksLikeQuestion(prompt) {
-  const t = cleanText(prompt).trim();
-  if (!t) return false;
-  if (t.includes("?")) return true;
-  return QUESTION_START.test(t) && countWords(t) <= 40;
+  const lines = cleanText(prompt).replace(/\r/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return false;
+  const first = lines[0];
+  if (first.includes("?")) return true;
+  if (/\b(question|wondering|wonder|asking|ask)\b/i.test(first) && lines.slice(1).some((l) => l.includes("?"))) {
+    return true;
+  }
+  return QUESTION_START.test(first) && countWords(first) <= 40;
 }
 
 // A prompt that asks for action items gets the action-items reply, but a question that only
@@ -1386,6 +1453,7 @@ function promptWantsActions(prompt) {
     ACTION_WHAT_ARE.test(firstLine) ||
     ACTION_STATE.test(firstLine) ||
     ACTION_WHAT_DO.test(firstLine) ||
+    ACTION_BARE_ASK.test(firstLine) ||
     ACTION_ANY.test(firstLine);
   if (!directAsk && !WANTS_ACTIONS.test(prompt)) return false;
   if (!looksLikeQuestion(prompt)) return true;
