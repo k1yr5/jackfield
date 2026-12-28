@@ -735,7 +735,7 @@ test("speak: voice override (and blank voice falls back to alloy)", async () => 
   await withServer(
     (req, res) => {
       res.writeHead(200, { "Content-Type": "audio/mpeg" });
-      res.end(Buffer.from("ID3fake-mp3-bytes"));
+      res.end(Buffer.concat([Buffer.from("ID3\x03\x00\x00\x00\x00\x00\x00", "latin1"), Buffer.from([0xff, 0xfb, 0x90, 0x64, 0x00, 0x00])]));
     },
     async (origin, requests) => {
       const engine = { url: origin + "/v1" };
@@ -868,6 +868,7 @@ test("speak: AAC replies are recognised (aliases and ADTS/ADIF sniffing) and ext
   const ADIF_AAC = Buffer.from("ADIF\x00\x00\x00\x00header-bytes", "latin1");
   const SHORT_AAC = Buffer.from([0xff, 0xf1, 0x50, 0x80]); // shorter than an ADTS header: not trusted
   const RESERVED_RATE = Buffer.from([0xff, 0xf1, 0x7c, 0x80, 0x02, 0x1f, 0xfc]); // sample-rate index 0xF is forbidden
+  const MP3_ID3 = Buffer.concat([Buffer.from("ID3\x03\x00\x00\x00\x00\x00\x00", "latin1"), Buffer.from([0xff, 0xfb, 0x90, 0x64, 0x11, 0x22])]);
   const cases = [
     ["audio/x-aac", ADTS_AAC, "audio/aac"],
     ["AUDIO/X-AAC; charset=binary", ADTS_AAC, "audio/aac"],
@@ -882,11 +883,11 @@ test("speak: AAC replies are recognised (aliases and ADTS/ADIF sniffing) and ext
     [null, SHORT_AAC, "audio/wav"],
     ["application/octet-stream", RESERVED_RATE, "audio/wav"],
     // Additional real-world aliases for the other formats fold onto their canonical type.
-    ["audio/x-mpeg", Buffer.from("ID3fake", "latin1"), "audio/mpeg"],
-    ["audio/x-mp3", Buffer.from("ID3fake", "latin1"), "audio/mpeg"],
+    ["audio/x-mpeg", MP3_ID3, "audio/mpeg"],
+    ["audio/x-mp3", MP3_ID3, "audio/mpeg"],
     ["audio/mpeg3", Buffer.from([0xff, 0xfb, 0x90, 0x64, 0x00]), "audio/mpeg"],
-    ["audio/x-mpeg-3", Buffer.from("ID3fake", "latin1"), "audio/mpeg"],
-    ["audio/mpg", Buffer.from("ID3fake", "latin1"), "audio/mpeg"],
+    ["audio/x-mpeg-3", MP3_ID3, "audio/mpeg"],
+    ["audio/mpg", MP3_ID3, "audio/mpeg"],
     ["audio/x-ogg", Buffer.from("OggS\x00\x02", "latin1"), "audio/ogg"],
     ["audio/x-opus", Buffer.from("OggS\x00\x02", "latin1"), "audio/opus"],
     ["audio/x-wave", SAMPLE_WAV, "audio/wav"],
@@ -2141,13 +2142,15 @@ test("speak: a JSON or HTML error page sent as 200 with a declared audio type is
         });
       }
 
-      // A declared type that matches what the bytes sniff as is still trusted even when the
-      // bytes are all printable (an ID3 tag starts with ASCII).
+      // A declared type that matches what the bytes sniff as is trusted even when the first
+      // bytes read as text ("ID3" is printable); an error page starting with "ID3" but no valid
+      // ID3v2 header is rejected above as text.
+      const ID3_TAGGED = Buffer.concat([Buffer.from("ID3\x03\x00\x00\x00\x00\x00\x00", "latin1"), Buffer.from([0xff, 0xfb, 0x90, 0x64])]);
       contentType = "audio/x-mpeg";
-      body = Buffer.from("ID3fake", "latin1");
+      body = ID3_TAGGED;
       const tagged = await speak({ engine, model: "tts-1", text: "hi" });
       assert.equal(tagged.mime, "audio/mpeg");
-      assert.equal(tagged.audio.toString("latin1"), "ID3fake");
+      assert.deepEqual(tagged.audio, ID3_TAGGED);
 
       // Raw PCM may legitimately be all-printable bytes and is never treated as a text error.
       contentType = "audio/pcm";
@@ -2625,4 +2628,73 @@ test("apiBase: pasted endpoint suffixes are stripped from the path only, never f
   // An endpoint with no host still reports a missing URL, and a non-http scheme is still refused.
   assert.throws(() => apiBase({ url: "/models" }), /no URL configured/);
   assert.throws(() => apiBase({ url: "localhost:8880/models" }), /must start with http:\/\/ or https:\/\//);
+});
+
+test("speak: text starting with ID3 and malformed MPEG headers are not sniffed as MP3 audio", async () => {
+  let contentType = null;
+  let body = Buffer.alloc(0);
+  await withServer(
+    (req, res) => {
+      if (contentType === null) res.writeHead(200);
+      else res.writeHead(200, { "Content-Type": contentType });
+      res.end(body);
+    },
+    async (origin) => {
+      const engine = { url: origin };
+
+      // Plain-text error pages that merely begin with the ASCII letters "ID3" are not an ID3v2
+      // tag: the header needs version 2..4, flag bits and four syncsafe size bytes.
+      const textPages = [
+        ["audio/mpeg", "ID3 tags are missing from this reply", /audio\/mpeg instead of audio: ID3 tags are missing/],
+        [null, "ID3 not found on this server", /text instead of audio: ID3 not found/],
+        ["application/octet-stream", "ID3: unsupported format", /application\/octet-stream instead of audio: ID3: unsupported/],
+        ["audio/x-weird", "ID3v2 header expected", /audio\/x-weird instead of audio: ID3v2 header expected/],
+      ];
+      for (const [type, text, pattern] of textPages) {
+        contentType = type;
+        body = Buffer.from(text, "utf8");
+        await assert.rejects(speak({ engine, model: "tts-1", text: "hi" }), (err) => {
+          assert.ok(err instanceof Error);
+          assert.match(err.message, pattern, "label for " + text);
+          const preview = err.message.split("instead of audio: ")[1] || "";
+          assert.ok(preview.length > 0 && preview.length <= 200, "bounded preview present");
+          return true;
+        });
+      }
+
+      // Binary bodies whose first bytes look like a frame sync but carry a forbidden bitrate
+      // index (1111) or the reserved sample-rate index (11) are not MPEG audio.
+      const badFrames = [
+        Buffer.from([0xff, 0xfb, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00]), // bitrate index 1111
+        Buffer.from([0xff, 0xfb, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00]), // sample-rate index 11
+        Buffer.from([0xff, 0xf3, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x00]), // both forbidden
+        Buffer.from([0xff, 0xfb, 0x90]), // shorter than a frame header
+      ];
+      for (const type of [null, "application/octet-stream", "audio/x-weird"]) {
+        for (const bytes of badFrames) {
+          contentType = type;
+          body = bytes;
+          const out = await speak({ engine, model: "tts-1", text: "hi" });
+          assert.equal(out.mime, "audio/wav", `content-type ${JSON.stringify(type)} with ${bytes.toString("hex")}`);
+          assert.deepEqual(out.audio, bytes, "bytes are passed through untouched");
+        }
+      }
+
+      // Valid ID3v2 headers and MPEG frame headers are still recognised, with or without a header.
+      const validId3 = Buffer.concat([Buffer.from("ID3\x04\x00\x00\x00\x00\x00\x00", "latin1"), Buffer.from([0x00, 0x11, 0x22])]);
+      const validFrame = Buffer.from([0xff, 0xfb, 0x90, 0x64, 0x00, 0x00, 0x00, 0x00]);
+      for (const [type, bytes, expected] of [
+        [null, validId3, "audio/mpeg"],
+        ["application/octet-stream", validId3, "audio/mpeg"],
+        [null, validFrame, "audio/mpeg"],
+        ["audio/x-weird", validFrame, "audio/mpeg"],
+      ]) {
+        contentType = type;
+        body = bytes;
+        const out = await speak({ engine, model: "tts-1", text: "hi" });
+        assert.equal(out.mime, expected);
+        assert.deepEqual(out.audio, bytes);
+      }
+    }
+  );
 });

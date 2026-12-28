@@ -211,6 +211,31 @@ const AUDIO_MIME_ALIASES = Object.freeze({
 
 const GENERIC_BINARY_MIMES = new Set(["application/octet-stream", "binary/octet-stream"]);
 
+// ID3v2 tag header (10 bytes): "ID3", major version 2..4, revision not 0xFF, flag bits
+// %abc00000, then four syncsafe size bytes (high bit clear). Plain text that merely starts
+// with "ID3" (an error page such as "ID3 tags are missing") is not audio.
+function hasId3Header(buf) {
+  if (!buf || buf.length < 10) return false;
+  if (buf[0] !== 0x49 || buf[1] !== 0x44 || buf[2] !== 0x33) return false;
+  if (buf[3] < 2 || buf[3] > 4 || buf[4] === 0xff) return false;
+  if ((buf[5] & 0x0f) !== 0) return false;
+  for (let i = 6; i < 10; i++) {
+    if (buf[i] & 0x80) return false;
+  }
+  return true;
+}
+
+// MPEG audio frame header (4 bytes): 11-bit sync, version and layer not reserved,
+// bitrate index not 1111 (invalid) and sample-rate index not 11 (reserved). Without the
+// byte-2 checks random binary starting FF FB/FF F3/... was mistaken for MP3 audio.
+function looksLikeMpegFrame(buf) {
+  if (!buf || buf.length < 4) return false;
+  if (buf[0] !== 0xff || (buf[1] & 0xe0) !== 0xe0) return false;
+  if ((buf[1] & 0x18) === 0x08 || (buf[1] & 0x06) === 0x00) return false;
+  if ((buf[2] & 0xf0) === 0xf0 || (buf[2] & 0x0c) === 0x0c) return false;
+  return true;
+}
+
 // First-bytes sniffing for replies that do not declare a known audio type.
 function sniffAudioMime(buf) {
   if (!buf || buf.length < 2) return "";
@@ -230,11 +255,8 @@ function sniffAudioMime(buf) {
     const head = buf.subarray(0, Math.min(buf.length, 512));
     if (utf16Text(head)) return "";
   }
-  if (head4.slice(0, 3) === "ID3") return "audio/mpeg";
-  // MPEG audio frame sync: 11 set bits, version bits not "reserved" (01), layer bits not "reserved" (00).
-  if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0 && (buf[1] & 0x18) !== 0x08 && (buf[1] & 0x06) !== 0x00) {
-    return "audio/mpeg";
-  }
+  if (hasId3Header(buf)) return "audio/mpeg";
+  if (looksLikeMpegFrame(buf)) return "audio/mpeg";
   // AAC: ADIF header form, or an ADTS frame (12-bit sync 0xFFF, layer bits 00, sample-rate index not 0xF).
   // MPEG frame sync above requires layer bits != 00, so the two patterns never overlap.
   if (head4 === "ADIF") return "audio/aac";
