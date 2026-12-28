@@ -408,16 +408,14 @@ function createStore({ dbPath = ":memory:" } = {}) {
       // table counts as non-empty and would block seeding on the next start).
       // The starters are stamped newest-first at or just before the seeding instant (never in the
       // future), so updated_at DESC keeps their authored order even across a millisecond boundary.
-      let added = 0;
-      db.exec("BEGIN IMMEDIATE");
-      try {
+      // Like every other write it joins a caller-managed transaction instead of starting a nested
+      // one, so a caller can roll back the seed together with its own changes.
+      return writeTransaction(() => {
         const row = db.prepare("SELECT COUNT(*) AS n FROM pipelines").get();
-        if (row && Number(row.n) > 0) {
-          db.exec("COMMIT");
-          return 0;
-        }
+        if (row && Number(row.n) > 0) return 0;
         const list = Array.from(starters);
         const base = Date.now();
+        let added = 0;
         for (let i = 0; i < list.length; i++) {
           const s = list[i];
           const ts = new Date(base - i).toISOString();
@@ -433,16 +431,8 @@ function createStore({ dbPath = ":memory:" } = {}) {
           );
           added += 1;
         }
-        db.exec("COMMIT");
-      } catch (err) {
-        try {
-          db.exec("ROLLBACK");
-        } catch {
-          // transaction already closed
-        }
-        throw err;
-      }
-      return added;
+        return added;
+      });
     },
 
     // ---------- runs ----------
