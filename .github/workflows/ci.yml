@@ -612,6 +612,12 @@ jobs:
           fi
           docker inspect --format '{{json .HostConfig.CapDrop}}' "$cid" | grep -q '"ALL"'
           docker inspect --format '{{json .HostConfig.SecurityOpt}}' "$cid" | grep -q 'no-new-privileges'
+          # Read-only root filesystem with a tmpfs at /tmp; /data is the only persistent writable path.
+          if [ "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$cid)" != "true" ]; then
+            echo "::error::compose container root filesystem is not read-only"
+            exit 1
+          fi
+          docker inspect --format '{{range .HostConfig.Tmpfs}}{{println .}}{{end}}' "$cid" | grep -q '^/tmp'
           docker inspect --format '{{range .Mounts}}{{.Type}} {{.Destination}}{{"\n"}}{{end}}' "$cid" | grep -qx 'volume /data'
           status="$(docker inspect --format '{{.State.Health.Status}}' "$cid")"
           if [ "$status" != "healthy" ]; then

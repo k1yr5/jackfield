@@ -12,8 +12,9 @@
 #
 # Published on 127.0.0.1 only, so the port is not exposed to the network by default; use an SSH
 # tunnel or a TLS reverse proxy for remote access. The container runs as the unprivileged node
-# user with all capabilities dropped and no privilege escalation, and keeps its SQLite database
-# and artifacts in the jackfield-data named volume.
+# user with a read-only root filesystem, all capabilities dropped and no privilege escalation,
+# and keeps its SQLite database and artifacts in the jackfield-data named volume (the only
+# persistent writable path).
 
 services:
   jackfield:
@@ -29,6 +30,11 @@ services:
       - jackfield-data:/data
     security_opt:
       - no-new-privileges:true
+    # The whole root filesystem is read-only; only the jackfield-data volume at /data and a
+    # small in-memory /tmp are writable. Nothing in the image is ever modified at run time.
+    read_only: true
+    tmpfs:
+      - /tmp
     cap_drop:
       - ALL
     restart: unless-stopped
