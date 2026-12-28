@@ -20,18 +20,25 @@ All requests go through one small `fetch` layer with these shared rules:
 - **No redirects.** Requests use `redirect: "error"`; a redirect response is treated as a
   failure. Register the final engine URL.
 - **Base URLs.** Trailing slashes are stripped from the engine URL and the endpoint path is
-  joined onto it. The `openai`, `stt` and `tts` adapters share one tolerant rule: they drop
-  any `?query` or `#fragment`, drop a pasted trailing `/chat/completions`, `/models`,
-  `/audio/transcriptions` or `/audio/speech`, normalize a trailing `/v1` to lowercase and
-  append `/v1` only when it is missing. So `http://127.0.0.1:8880`,
-  `http://127.0.0.1:8880/v1` and `http://127.0.0.1:8880/v1/audio/speech` all reach the same
-  speech endpoint, and path prefixes such as `http://host:8080/llama` are kept. `ollama` is
-  tolerant in its own way: it drops any `?query` or `#fragment` and a pasted trailing whole
-  segment `/api/tags`, `/api/chat`, `/v1`, `/v1/chat/completions` or `/v1/models`
-  (repeatedly, in any letter case), then joins `/api/...`, keeping path prefixes such as
-  `http://host:11434/ollama`. So an address copied from Ollama's OpenAI-compatible docs,
-  `http://127.0.0.1:11434/v1`, still reaches the native `/api/tags` and `/api/chat`.
-  `comfyui` and `a1111` use the URL as given (minus trailing slashes).
+  joined onto it. Query strings (`?…`) and fragments (`#…`) are dropped, and suffixes are
+  stripped from the path only, never from the host name, so a host literally called `v1`
+  (`http://v1:8080`) still works. Within that, each family has its own rule:
+  - `openai`: a trailing `/chat/completions` or `/models` is dropped only when it directly
+    follows `/v1`, so `http://localhost:1234/v1/chat/completions`, `…/v1/models` and `…/v1`
+    all resolve to the same `/v1` base. A trailing `/v1` in any letter case is normalized to
+    lowercase, and `/v1` is appended only when it is missing. Paths that merely share those
+    names (`http://host:8080/models`, `http://host:8080/llama/chat/completions`) are kept as
+    prefixes and get `/v1` appended, which is what reverse proxies with such paths expect.
+  - `stt` and `tts`: a trailing `/audio/transcriptions`, `/audio/speech` or `/models` is
+    dropped, a trailing `/v1` is normalized to lowercase, and `/v1` is appended when missing.
+    So `http://127.0.0.1:8880`, `…/v1` and `…/v1/audio/speech` all reach the same speech
+    endpoint, and path prefixes such as `http://host:8880/tts` are kept.
+  - `ollama` is tolerant in its own way: it drops a pasted trailing whole segment `/api/tags`,
+    `/api/chat`, `/v1`, `/v1/chat/completions` or `/v1/models` (repeatedly, in any letter case),
+    then joins `/api/...`, keeping path prefixes such as `http://host:11434/ollama`. So an
+    address copied from Ollama's OpenAI-compatible docs, `http://127.0.0.1:11434/v1`, still
+    reaches the native `/api/tags` and `/api/chat`.
+  - `comfyui` and `a1111` use the URL as given (minus trailing slashes).
 - **Reply size caps.** JSON replies larger than 16 MB and binary replies larger than 64 MB are
   rejected with a short error. The cap is enforced while the reply is read, not after: a declared
   `Content-Length` over the cap is refused before any of the body is read, and an undeclared or
@@ -92,6 +99,13 @@ unreachable port marks the engine offline with the reason.
 - `options.temperature` comes from the step (default 0.7); `options.num_predict` comes from the
   step's `maxTokens` (default 1024).
 - jackfield reads `message.content` from the reply and stores it as the step's text.
+- `think` is sent only when the engine's config sets it (`"config": {"think": false}`), so the
+  body above is unchanged for every other Ollama engine. It is a top-level field on `/api/chat`
+  for reasoning models that otherwise spend a long time thinking before answering:
+  `true`, `false`, or one of `"low"`, `"medium"`, `"high"` (for gpt-oss). Levels are trimmed and
+  lowercased when the adapter reads them. Any other value fails the step with a clear message
+  before a request is made. A `null` value leaves the field out. `think` is an engine setting in
+  v0.1, not a per-step field.
 
 **Quirks**
 
@@ -155,13 +169,16 @@ text at all, or a content value of any other type, is an error rather than an em
   `http://host:8080/llama/v1/models` and `http://host:8080/llama/v1/chat/completions`.
 - **Pasted endpoint URLs are fine.** Servers often print the full endpoint in their UI or logs
   (`http://localhost:1234/v1/chat/completions`). jackfield trims the URL, drops a trailing
-  `/chat/completions` or `/models`, removes trailing slashes and any `?query` or `#fragment`,
-  normalizes a trailing `/v1` to lowercase and appends `/v1` only when it is missing. The same
-  base is used for both the model list and chat, so root URLs, `/v1` URLs and complete endpoint
-  URLs all work. This extra tolerance (dropping a query or fragment, lowercasing `/v1`,
-  stripping a pasted endpoint) applies to `openai`, `stt` and `tts`; for the audio kinds the
-  pasted suffixes `/audio/transcriptions` and `/audio/speech` are dropped the same way.
-  `ollama`, `comfyui` and `a1111` always use the URL you gave them (minus trailing slashes).
+  `/chat/completions` or `/models` when it directly follows `/v1`, removes trailing slashes and
+  any `?query` or `#fragment`, normalizes a trailing `/v1` to lowercase and appends `/v1` only
+  when it is missing. The same base is used for both the model list and chat, so root URLs, `/v1`
+  URLs and full `/v1/...` endpoint URLs all work. A path that only looks like an endpoint
+  (`http://host:8080/models`, `http://host:8080/llama/chat/completions`) is kept as a prefix and
+  called as `…/models/v1/models` or `…/llama/chat/completions/v1/models`. Suffix handling works
+  on the path only, so a host named `v1` stays intact. The `stt` and `tts` kinds have their own
+  tolerance: they drop a trailing `/audio/transcriptions`, `/audio/speech` or `/models`, and
+  `comfyui` and `a1111` always use the URL you gave them (minus trailing slashes). `ollama`
+  strips its own endpoint suffixes; see the Ollama section.
 - **Echoed names are trimmed.** Model ids read from `/v1/models` and the `model` field echoed
   back in a chat reply have surrounding whitespace removed; an empty echo falls back to the
   model name the step asked for.

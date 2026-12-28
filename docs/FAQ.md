@@ -163,6 +163,30 @@ IPv4 `127.0.0.1`, others only on `localhost`), and the URL has no `user:pass@` p
 or answered with an HTTP error. For an engine in another container or on another machine, use an
 address that is reachable from jackfield's side, such as `http://host.docker.internal:11434`.
 
+### My Ollama reasoning model pauses for a long time before answering
+
+Models such as gpt-oss, qwen3 and deepseek-r1 can spend many seconds or minutes in a thinking
+phase before they write the answer, which is rarely what a short pipeline step needs. Ollama
+accepts a `think` setting for exactly this. Set it on the engine's config:
+
+```json
+{ "think": false }
+```
+
+`true` and `false` switch thinking on or off; `"low"`, `"medium"` and `"high"` set the effort
+level on models that support it, such as gpt-oss. Leave the setting out for models that do not
+accept it, and raise `config.timeoutMs` as well if the model still needs more than the 60-second
+default. Details are in [ENGINES.md](ENGINES.md#ollama--ollama).
+
+### Can I use an OpenAI-compatible server behind a path prefix?
+
+Yes. Register the prefix as the URL, for example `http://127.0.0.1:8080/llama` or
+`http://host:9000/models`, and jackfield calls `…/llama/v1/chat/completions` or
+`…/models/v1/chat/completions`. A URL copied from a server's UI in full `/v1/chat/completions` or
+`/v1/models` form is trimmed back to its `/v1` base, so you do not have to edit it by hand.
+Only suffixes that directly follow `/v1` are treated as pasted endpoints; any other path is kept
+as a prefix.
+
 ### Why is port 8188 offered by Discover when ComfyUI is not running?
 
 The ComfyUI status check is best-effort and never marks the engine offline; it only lists

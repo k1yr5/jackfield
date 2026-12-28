@@ -20,7 +20,8 @@ The first release: one file that connects the local engines you already run.
   `--no-open`, `--version` and `--help`, with `JACKFIELD_PORT`, `JACKFIELD_HOST`,
   `JACKFIELD_TOKEN`, `JACKFIELD_DATA`, `JACKFIELD_NO_OPEN` and `CI` honoured. Binding beyond
   loopback requires a token; a random one is shown once in the banner.
-- **Engine kinds.** `ollama` (`/api/tags`, `/api/chat`), `openai` (OpenAI-compatible chat:
+- **Engine kinds.** `ollama` (`/api/tags`, `/api/chat`, with an optional `config.think` switch for
+  reasoning models), `openai` (OpenAI-compatible chat:
   `/v1/models`, `/v1/chat/completions`), `stt` (`/v1/audio/transcriptions`, multipart assembled
   without dependencies), `tts` (`/v1/audio/speech`), `comfyui` (workflow templates with token
   substitution, `/prompt`, `/history`, `/view`) and `a1111` (`/sdapi/v1/sd-models`,
