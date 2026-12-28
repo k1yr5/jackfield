@@ -50,8 +50,11 @@ The first release: one file that connects the local engines you already run.
   after the `?token=` exchange), JSON body limit of 512 KB, upload cap of 20 MB with a MIME
   allow-list, and no telemetry or outbound calls other than to the engines you register.
   Documented in `docs/SECURITY.md` and `docs/THREAT-MODEL.md`.
-- **Packaging.** Dockerfile, Compose file, systemd unit and an install script, plus continuous
-  integration covering the build check, tests, a single-file smoke run and a container build.
+- **Packaging.** Dockerfile with a health check that works with or without a supplied token, a
+  Compose file, a hardened systemd unit that creates its data directory on first start, and an
+  install script with optional SHA-256 verification of the download. Continuous integration
+  covers the build check, the tests, the installer, a single-file smoke run and a container
+  build.
 - **Documentation.** README, `docs/WHY.md`, `docs/USAGE.md`, `docs/ENGINES.md`, `docs/FAQ.md`,
   `docs/SPEC.md`, contributing guide, code of conduct and issue forms.
 

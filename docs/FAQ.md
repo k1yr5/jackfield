@@ -96,6 +96,14 @@ It is not what jackfield is for. There is no key management and no cloud-specifi
 engine URL at a remote host you control, that is your choice, but jackfield adds no encryption or
 key vault of its own.
 
+### Can I put a username or API key in an engine URL?
+
+No. Engine URLs are plain addresses, and jackfield sends no `Authorization` or API-key header to
+engines. A URL with `user:password@` is rejected by the `stt` and `tts` adapters with a clear
+message, and the other kinds report the engine as unreachable. If an engine insists on a key, put
+a small local reverse proxy in front of it that adds the header, and register the proxy's URL.
+[ENGINES.md](ENGINES.md) lists the calls each kind makes.
+
 ### How do I cancel or delete a run?
 
 Cancel a queued or running run from its page or with `POST /api/runs/<id>/cancel`; it is marked

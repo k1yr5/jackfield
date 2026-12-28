@@ -12,6 +12,9 @@ All requests go through one small `fetch` layer with these shared rules:
 - **No auth headers.** In v0.1 jackfield sends no API-key or `Authorization` header to engines.
   If an engine requires one, put a small local reverse proxy in front of it and register the
   proxy's URL.
+- **Plain URLs only.** Do not put a username or password in an engine URL
+  (`http://user:pass@host:8080`). The `stt` and `tts` adapters reject such a URL with a clear
+  message, and the other kinds report the engine as unreachable. Register the plain address.
 - **No redirects.** Requests use `redirect: "error"`; a redirect response is treated as a
   failure. Register the final engine URL.
 - **Base URLs.** Trailing slashes are stripped from the engine URL and the endpoint path is
@@ -23,7 +26,9 @@ All requests go through one small `fetch` layer with these shared rules:
   speech endpoint, and path prefixes such as `http://host:8080/llama` are kept. `ollama`,
   `comfyui` and `a1111` use the URL as given (minus trailing slashes).
 - **Reply size caps.** JSON replies larger than 16 MB and binary replies larger than 64 MB are
-  rejected with a short error instead of being buffered without limit.
+  rejected with a short error. In v0.1 the cap is checked after the reply has been read in
+  full, so an engine that streams an enormous body can still use memory up to that point
+  before the check fails; connect engines you trust.
 - **Empty replies are errors.** For `ollama` and `openai`, an HTTP 200 with an empty body in
   answer to a model-list or chat request is never treated as a model with nothing to say. It
   fails with a message such as `Ollama at http://127.0.0.1:11434 sent an empty reply to the
@@ -117,7 +122,10 @@ jackfield reads the `id` of each entry in `data`.
 }
 ```
 
-jackfield reads `choices[0].message.content` and stores it as the step's text.
+jackfield reads `choices[0].message.content` and stores it as the step's text. The content may
+be a string, an array of text parts (`[{ "type": "text", "text": "…" }]`) or a lone part
+object; text parts are joined in order. The `ollama` kind expects a plain string in
+`message.content`.
 
 **Quirks**
 

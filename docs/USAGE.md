@@ -157,7 +157,7 @@ If you must expose the port, put a TLS-terminating reverse proxy in front of jac
 
 Running `jackfield.js` directly is the whole install. The repository also carries packaging for machines that prefer something else; all of it runs the same single-file server.
 
-- **Installer script (`scripts/install.sh`).** Downloads `jackfield.js` for `main` (or `VERSION=<tag or branch>`) and puts it at `/usr/local/bin/jackfield` when that directory is writable, otherwise at `./jackfield.js`. Set `DEST=<path>` to choose a destination file, or a directory ending in `/`. It needs Node.js 22.5 or newer and `curl` or `wget`, and does not run npm. The header of the script shows the download commands if you prefer to read it before running it.
+- **Installer script (`scripts/install.sh`).** Downloads `jackfield.js` for `main` (or `VERSION=<tag or branch>`) and puts it at `/usr/local/bin/jackfield` when that directory is writable, otherwise at `./jackfield.js`. Set `DEST=<path>` to choose a destination file, or a directory ending in `/`. It needs Node.js 22.5 or newer and `curl` or `wget`, and does not run npm. Add `SHA256=<64 hex characters>` to check the download against a digest you trust before installing; a mismatch stops the install and leaves any existing file untouched (needs `sha256sum`, `shasum` or `openssl`). The header of the script shows the download and verification commands if you prefer to read it before running it.
 - **Docker (`Dockerfile`).** `docker build -t jackfield .`, then:
 
   ```bash
@@ -165,9 +165,9 @@ Running `jackfield.js` directly is the whole install. The repository also carrie
     -e JACKFIELD_TOKEN="$(openssl rand -hex 24)" jackfield
   ```
 
-  Open `http://127.0.0.1:4340/?token=<the token>`. Inside the container jackfield listens on `0.0.0.0`, so a token is always required; if you leave `JACKFIELD_TOKEN` out, jackfield makes one and prints the login URL once in `docker logs`. The image ships the prebuilt bundle with no npm install and keeps its data in `/data`.
-- **Compose (`docker-compose.yml`).** Put `JACKFIELD_TOKEN=<secret>` in a `.env` file next to the Compose file (ignored by git) or export it, then run `docker compose up -d --build`. The port is published on `127.0.0.1:4340` only, and data lives in the `jackfield-data` volume. To reach engines running on the host, uncomment `extra_hosts` in the file and register them as `http://host.docker.internal:<port>`; those engines must listen on an address Docker can reach, not only host loopback.
-- **systemd (`packaging/jackfield.service`).** A hardened unit that runs as the `jackfield` user from `/opt/jackfield`, keeps data in `/var/lib/jackfield`, and reads an optional `/etc/jackfield/jackfield.env` for `JACKFIELD_TOKEN` (plus optional host, port or data overrides). The setup commands are in the comments at the top of the unit file.
+  Open `http://127.0.0.1:4340/?token=<the token>`. Inside the container jackfield listens on `0.0.0.0`, so a token is always required; if you leave `JACKFIELD_TOKEN` out, jackfield makes one and prints the login URL once in `docker logs`. The image ships the prebuilt bundle with no npm install, keeps its data in `/data`, and has a health check on `/api/healthz` that works with a token you supply and treats a `401` as up when the container made its own token.
+- **Compose (`docker-compose.yml`).** Put `JACKFIELD_TOKEN=<secret>` in a `.env` file next to the Compose file (ignored by git) or export it, then run `docker compose up -d --build`. The port is published on `127.0.0.1:4340` only, and data lives in the `jackfield-data` volume. If `JACKFIELD_TOKEN` is unset or empty, the container makes a token and prints the login URL once in `docker compose logs jackfield`. To reach engines running on the host, uncomment `extra_hosts` in the file and register them as `http://host.docker.internal:<port>`; those engines must listen on an address Docker can reach, not only host loopback.
+- **systemd (`packaging/jackfield.service`).** A hardened unit that runs as the `jackfield` user from `/opt/jackfield`, keeps data in `/var/lib/jackfield` and reads an optional `/etc/jackfield/jackfield.env` for `JACKFIELD_TOKEN` (plus optional host, port or data overrides). Its `StateDirectory` creates `/var/lib/jackfield` on first start (owned by `jackfield`, mode `0750`), and only that directory is writable. The setup commands are in the comments at the top of the unit file.
 
 ## Connecting engines
 
@@ -237,7 +237,7 @@ Rules for engine input:
 
 - `kind` must be one of the kinds above. It cannot be changed later; add a new engine instead.
 - `name` is 1–60 characters and defaults to the kind's label.
-- `url` must start with `http://` or `https://`, at most 300 characters. Trailing slashes are stripped. For `demo` the URL is always empty. If omitted for a real kind, the kind's default URL is used. For `openai`, `stt` and `tts` engines, a pasted full endpoint works too: a trailing `/chat/completions`, `/models`, `/audio/transcriptions` or `/audio/speech` is ignored, a trailing `/v1` in any letter case is normalized, and any `?query` or `#fragment` is dropped before `/v1/...` is appended; path prefixes such as `http://host:8080/llama` are kept. `ollama`, `comfyui` and `a1111` use the URL as-is (minus trailing slashes).
+- `url` must start with `http://` or `https://`, at most 300 characters. Trailing slashes are stripped. For `demo` the URL is always empty. If omitted for a real kind, the kind's default URL is used. For `openai`, `stt` and `tts` engines, a pasted full endpoint works too: a trailing `/chat/completions`, `/models`, `/audio/transcriptions` or `/audio/speech` is ignored, a trailing `/v1` in any letter case is normalized, and any `?query` or `#fragment` is dropped before `/v1/...` is appended; path prefixes such as `http://host:8080/llama` are kept. `ollama`, `comfyui` and `a1111` use the URL as-is (minus trailing slashes). A username or password in the URL (`http://user:pass@host`) is not supported: the `stt` and `tts` adapters reject it with a clear message and the other kinds report the engine as unreachable. Use the plain address, or a local reverse proxy if the engine needs credentials.
 - `config` is a JSON object, at most 70 KB when serialized. Recognised keys:
   - `defaultModel` (string, at most 80 characters): used by the runner when a step's model is empty or `auto`.
   - `workflowJson` (string, at most 60,000 characters): ComfyUI workflow in API format.
@@ -619,6 +619,7 @@ data: {"id":"run_…","status":"running", …}
 - `run` is sent after every run state change, with the full run object as data.
 - `: ping` is a comment heartbeat every 15 seconds.
 - At most 24 stream clients can be connected. Beyond that the server answers `503` with `Retry-After: 5`.
+- A client that falls more than 4 MB behind is skipped for that broadcast, so one stalled reader cannot hold up runs or other listeners. Reconnect and read `GET /api/runs` to catch up.
 
 ```bash
 curl -N http://127.0.0.1:4340/api/stream

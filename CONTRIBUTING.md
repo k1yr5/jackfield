@@ -89,8 +89,8 @@ language. If a change makes code and spec disagree, update both in the same pull
 - Cover the failure path as well as the happy path: bad input, engine offline, timeout, missing
   artifact.
 - When you change anything in `src/**`, run `npm run build` first, then `npm test` and
-  `npm run check`. CI runs the same checks plus a smoke run of the copied single file and a
-  container build.
+  `npm run check`. CI runs the same checks plus an installer exercise, a smoke run of the copied
+  single file and a container build.
 
 ## Reporting bugs and asking for features
 
