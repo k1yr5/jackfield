@@ -2276,10 +2276,17 @@ function apiBase(engine) {
   if (!/^https?:\/\//i.test(base)) {
     throw new Error("The audio engine URL must start with http:// or https://.");
   }
+  let parsed;
   try {
-    if (!new URL(base).hostname) throw new Error("no host");
+    parsed = new URL(base);
   } catch {
     throw new Error("The audio engine URL is not a valid address.");
+  }
+  if (!parsed.hostname) throw new Error("The audio engine URL is not a valid address.");
+  // fetch() refuses URLs that carry credentials with an opaque TypeError, which would surface
+  // as a misleading "could not reach" message; say what is actually wrong up front.
+  if (parsed.username || parsed.password) {
+    throw new Error("The audio engine URL must not include a username or password; use the plain server address.");
   }
   return base;
 }

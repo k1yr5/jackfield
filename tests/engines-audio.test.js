@@ -1060,7 +1060,37 @@ test("URL validation: missing, wrong-scheme and malformed engine URLs fail fast 
     await assert.rejects(speak({ engine, model: "tts-1", text: "hello" }), pattern, "speak " + JSON.stringify(engine));
     await assert.rejects(listModels(engine, "stt"), pattern, "listModels " + JSON.stringify(engine));
   }
+});
 
+test("URL validation: URLs with embedded credentials are rejected with a clear message and no request", async () => {
+  const file = { buffer: Buffer.from("RIFF....WAVE"), filename: "clip.wav", mime: "audio/wav" };
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ text: "should not be reached" }));
+    },
+    async (origin, requests) => {
+      const withCreds = origin.replace("http://", "http://user:secret@");
+      const pattern = /must not include a username or password/i;
+      const engines = [
+        { url: withCreds },
+        { url: withCreds + "/v1" },
+        { url: withCreds + "/tts/v1/" },
+        { url: origin.replace("http://", "http://user@") + "/v1" },
+      ];
+      for (const engine of engines) {
+        await assert.rejects(transcribe({ engine, model: "whisper-1", file }), pattern, "transcribe " + engine.url);
+        await assert.rejects(speak({ engine, model: "tts-1", text: "hello" }), pattern, "speak " + engine.url);
+        await assert.rejects(listModels(engine, "tts"), pattern, "listModels " + engine.url);
+      }
+      assert.equal(requests.length, 0, "no request is sent for a URL with credentials");
+      // The error never echoes the secret.
+      await assert.rejects(
+        speak({ engine: { url: withCreds }, model: "tts-1", text: "hello" }),
+        (err) => err instanceof Error && !/secret/.test(err.message)
+      );
+    }
+  );
 });
 
 test("listModels: engine.config.timeoutMs applies when options are omitted, an explicit timeoutMs wins", async () => {
