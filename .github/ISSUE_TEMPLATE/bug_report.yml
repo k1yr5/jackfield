@@ -1,0 +1,116 @@
+name: Bug report
+description: Something went wrong — the page, the CLI, the API or a pipeline run.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. Please do not include tokens, private prompts,
+        personal audio or other sensitive data. Security problems belong in a private report —
+        see [SECURITY.md](https://github.com/k1yr5/jackfield/blob/main/SECURITY.md), not here.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: A clear description of what went wrong, including the exact error message if there was one.
+      placeholder: "I ran the starter pipeline … and the step … ended with …"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: What should have happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Number the steps so someone else can follow them on a fresh data directory.
+      placeholder: |
+        1. node jackfield.js --demo --data ./tmp-lab
+        2. Open http://127.0.0.1:4340
+        3. …
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options:
+        - demo (--demo)
+        - live (real engines)
+        - both
+        - not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: jackfield version or commit
+      description: From the startup banner, the API page, or `git rev-parse --short HEAD`.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node.js version and operating system
+      placeholder: "Node 24.1.0 on Windows 11 / Ubuntu 24.04 / macOS 15"
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser (for page problems)
+      placeholder: "Firefox 139, Chrome 137, Safari 18 …"
+    validations:
+      required: false
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Engine involved (for live runs)
+      description: Leave as "not engine related" if the problem is not about a specific engine.
+      multiple: true
+      options:
+        - not engine related
+        - ollama
+        - openai (llama.cpp server)
+        - openai (LM Studio)
+        - openai (vLLM or other)
+        - stt (whisper.cpp server)
+        - stt (other)
+        - tts (Kokoro / openedai-speech / other)
+        - comfyui
+        - a1111 (AUTOMATIC1111 / Forge)
+    validations:
+      required: false
+  - type: textarea
+    id: engine-setup
+    attributes:
+      label: How the engine was started
+      description: The command or app version and the URL you registered, if a real engine was involved.
+      render: shell
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Terminal output or logs
+      description: Paste the startup banner or error output. Remove tokens and anything private first.
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: I removed tokens, secrets and private data from everything above.
+          required: true
+        - label: This is a regular bug, not a security vulnerability.
+          required: true

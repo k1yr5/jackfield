@@ -1,0 +1,121 @@
+# Frequently asked questions
+
+Short, honest answers. If something here disagrees with the code, the code and
+[SPEC.md](SPEC.md) win — and an issue is welcome.
+
+### Do I need a GPU?
+
+No, not for jackfield. It runs on any machine with Node.js 22.5 or newer, and it only talks HTTP
+to the engines you configure. A GPU helps the engines themselves (a language model, a diffusion
+model), not jackfield. With `--demo` you need no models and no GPU at all.
+
+### Does jackfield send my data anywhere?
+
+Only to the engine URLs you add under **Engines**. It does not call home, check for updates, load
+analytics or fetch anything from a CDN. The page's HTML, stylesheet, script and icon are served
+from the single file itself. See [SECURITY.md](SECURITY.md) for the full picture.
+
+### Is `--demo` real AI?
+
+No. Demo engines are rule-based simulations built into jackfield: text comes from a fixed set of
+rules over your prompt, transcription is derived from the file name and size, and the picture is
+a procedural SVG poster rather than a diffusion model's output. The artifacts are real files,
+though — the speech is a playable WAV and the picture is a valid SVG — so you can exercise the
+whole pipeline, the run view and the API without installing a model. The demo text says plainly
+when it is the demo voice.
+
+### Can I use it on a remote server?
+
+Yes. Bind to a routable address with `--host` (for example `--host 0.0.0.0`) and jackfield
+requires a token: pass your own with `--token` or `JACKFIELD_TOKEN`, or let jackfield make
+one and print the URL once. The page is plain HTTP, so the better habit is to keep the bind on
+`127.0.0.1` and reach it through an SSH tunnel (`ssh -L 4340:127.0.0.1:4340 you@server`), or put
+a TLS reverse proxy in front of it. Anyone who can open the page can configure engines and run
+pipelines; there are no separate accounts.
+
+### Where is my data stored?
+
+In one directory: `./jackfield-data` by default, or whatever you pass to `--data` /
+`JACKFIELD_DATA`. It holds `jackfield.db` (SQLite, via Node's built-in `node:sqlite`: engines,
+pipelines, runs, artifact records, settings) and an `artifacts/` folder with uploaded inputs and
+saved audio and images. Nothing is written anywhere else.
+
+### How do I back up or move my setup?
+
+Copy the data directory. Stop jackfield first if you can; if it is running, copy `jackfield.db`,
+`jackfield.db-wal`, `jackfield.db-shm` and `artifacts/` together. Start jackfield with `--data`
+pointing at the copy and everything is there: engines, pipelines, run history and artifacts.
+
+### Can I edit a run after it finished?
+
+No. Runs are immutable records of what happened: your inputs, each step's status, timing, model
+and output, the final result, any error. That is what makes the history trustworthy. To get a
+different result, change the pipeline or the inputs and run it again — or duplicate the pipeline
+first if you want to keep the original.
+
+### Can pipelines branch, loop or run steps in parallel?
+
+Not in v0.1. Steps run top to bottom, one after another, and a failing step stops the run (later
+steps are marked skipped). There are no conditions, loops, fan-out or merge steps. With up to 16
+steps and template references (`{{steps.id.text}}`, `{{prev}}`), linear pipelines cover a
+surprisingly large share of local workflows.
+
+### Can several people use one jackfield?
+
+Not as separate users. There is one shared token and one bench: everyone who can open the page
+has the same powers — add and remove engines, edit pipelines, start and delete runs. It is built
+for a person on their own machine or a small trusted homelab, not as a multi-tenant service.
+
+### How do I use my own ComfyUI workflow?
+
+Export it from ComfyUI with **Save (API Format)**, put `{{PROMPT}}` (and optionally
+`{{NEGATIVE}}`, `{{WIDTH}}`, `{{HEIGHT}}`, `{{SEED}}`, `{{STEPS}}`) where you want values filled
+in, and paste it into the engine's `workflowJson` config or an image step's `workflowJson` field.
+String tokens go inside JSON quotes; numeric tokens are written without quotes (`"seed": {{SEED}}`).
+[ENGINES.md](ENGINES.md#comfyui--comfyui) has the full rules.
+
+### Does jackfield need Python, CUDA or Docker?
+
+No. It needs Node.js 22.5 or newer and nothing else: no npm install, no Python environment, no
+CUDA toolkit, no container. The individual engines you connect may need those things, but
+jackfield just calls them over HTTP. (A Dockerfile and Compose file exist in the repository if
+containers are how you prefer to run things.)
+
+### Which engines does it support?
+
+Seven kinds: `ollama`, `openai` (any OpenAI-compatible chat server such as llama.cpp server,
+LM Studio or vLLM), `stt` (OpenAI-compatible transcription such as whisper.cpp server), `tts`
+(OpenAI-compatible speech such as Kokoro or openedai-speech), `comfyui`, `a1111`
+(AUTOMATIC1111/Forge with `--api`) and `demo`. If a tool speaks one of those HTTP shapes, it
+works. [ENGINES.md](ENGINES.md) lists the exact calls.
+
+### Why can't I connect it to a cloud provider like OpenAI or Anthropic?
+
+It is not what jackfield is for. There is no key management and no cloud-specific adapter; the
+`openai` kind is there for local servers that speak the OpenAI-compatible shape. If you point an
+engine URL at a remote host you control, that is your choice, but jackfield adds no encryption or
+key vault of its own.
+
+### How do I cancel or delete a run?
+
+Cancel a queued or running run from its page or with `POST /api/runs/<id>/cancel`; it is marked
+cancelled and stops before the next step. Delete any run with `DELETE /api/runs/<id>`; its
+artifact files are removed too. The newest 300 runs are kept — older ones are
+pruned with their artifacts when a new run starts.
+
+### What happens to my files when I upload them?
+
+An upload becomes an artifact in your data directory (`artifacts/<id>.<ext>`) with its MIME type,
+size and SHA-256 recorded. It is served back only from `/api/artifacts/<id>` on your jackfield
+instance. Audio is sent to the STT engine a step names; images are kept as inputs. Nothing is
+uploaded anywhere else.
+
+### Is it ready for real work?
+
+Version 0.1.0 is the first release. It does what this documentation describes and is tested, but
+expect rough edges and treat it as a small local tool rather than hardened infrastructure. Read
+[SECURITY.md](SECURITY.md) before exposing it beyond loopback.
+
+### What license is jackfield under?
+
+MIT. Use it, change it, ship it, sell what you build with it. See [LICENSE](../LICENSE).

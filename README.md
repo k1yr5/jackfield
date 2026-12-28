@@ -1,15 +1,73 @@
+<img src="docs/assets/hero.png" alt="A wooden workbench with chunky patch cables looping between jack sockets">
+
 # jackfield
 
-**Plug your local models together.** A single-file, zero-dependency workbench for the local
-engines you already run — language models, speech-to-text, text-to-speech and image
-generators — chained into pipelines you can run from one calm page or a small HTTP API.
+**Plug your local models together.**
 
-No Python. No CUDA installs. No Docker required. No accounts, no cloud, no telemetry.
+One zero-dependency file that chains the local engines you already run — Ollama, llama.cpp,
+whisper.cpp, TTS servers, ComfyUI, AUTOMATIC1111 — into pipelines with one calm page and a small
+API. No Python, no CUDA, no Docker required.
 
-> v0.1.0 is being built in the open. The engineering contract lives in [`docs/SPEC.md`](docs/SPEC.md).
-> Until the first release tag, expect rough edges.
+[![License: MIT](https://img.shields.io/badge/license-MIT-1E7F78?style=flat-square)](LICENSE)
+[![Node >= 22.5](https://img.shields.io/badge/node-%3E%3D%2022.5-1C1B18?style=flat-square)](package.json)
+[![dependencies: 0](https://img.shields.io/badge/dependencies-0-E4572E?style=flat-square)](#what-it-does)
+[![single file](https://img.shields.io/badge/single-file-D9A21B?style=flat-square)](#try-it-in-30-seconds)
+[![local-first](https://img.shields.io/badge/local--first-4C7FB8?style=flat-square)](#security--privacy)
 
-## Try it
+## Why jackfield
+
+Every local-AI workflow starts the same way. You have a model answering questions in one terminal,
+a speech-to-text server in another, maybe ComfyUI in a browser tab. The moment you want them to
+work in sequence — transcribe a voice memo and summarize it, draft a reply and read it aloud,
+turn a prompt into a picture — you are back in glue code: a pile of shell scripts, a Python
+environment that breaks on the next upgrade, and a different way to call every engine.
+
+jackfield is the small switchboard between those engines. It does not load weights, bundle a
+runtime or replace the tools you already like. It keeps one list of where your engines live,
+lets you arrange them into a pipeline, and runs the steps in order. That is the glue, made into
+a product instead of a script folder.
+
+## What it does
+
+- **Engines and auto-discovery.** Register Ollama, an OpenAI-compatible chat server, a
+  whisper-style transcription server, a text-to-speech server, ComfyUI or AUTOMATIC1111. One
+  button probes the usual localhost ports and adds what answers.
+- **Pipelines.** Chain up to 16 steps — `llm`, `stt`, `tts`, `image`, `template`, `output` — and
+  pass values between them with `{{inputs.question}}`, `{{prev}}` or `{{steps.reply.text}}`.
+- **Demo engines.** Start with `--demo` to try every view and run every starter pipeline with
+  zero models installed. The text is rule-based; the audio is a real playable WAV and the picture
+  is a real SVG.
+- **Live run view.** Watch each step turn over as it runs, with the text it produced and any
+  audio or image artifact ready to play or download.
+- **Uploads for audio and image inputs.** Drop in a clip or a photo, then pass it to a pipeline
+  by artifact id (the page does this for you).
+- **Runs history.** Every run is stored in SQLite — pipeline, inputs, step timings, errors and
+  output — and stays there across restarts.
+- **HTTP API and SSE.** Every action on the page has a small JSON endpoint behind it, and
+  `GET /api/stream` pushes run changes as server-sent events.
+- **Token-protected remote mode.** Localhost by default. Bind to any other address and a token is
+  required; supply your own or let jackfield make one.
+
+## Screenshots
+
+Real captures of `node jackfield.js --demo` on a fresh data directory.
+
+| | |
+| --- | --- |
+| ![Desk](docs/screenshots/desktop-desk.png) Desk | ![Pipelines](docs/screenshots/desktop-pipelines.png) Pipelines |
+| ![Editor with a finished run](docs/screenshots/desktop-editor.png) Editor and run | ![Runs](docs/screenshots/desktop-runs.png) Runs |
+| ![Engines](docs/screenshots/desktop-engines.png) Engines | ![API](docs/screenshots/desktop-api.png) API |
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/mobile-desk.png" alt="Desk on a phone"></td>
+<td width="50%"><img src="docs/screenshots/mobile-editor.png" alt="Editor on a phone"></td>
+</tr>
+</table>
+
+## Try it in 30 seconds
+
+You need Node.js 22.5 or newer. Nothing to install.
 
 ```bash
 git clone https://github.com/k1yr5/jackfield.git
@@ -18,13 +76,111 @@ node jackfield.js --demo
 # open http://127.0.0.1:4340
 ```
 
-`--demo` uses simulated engines, so every pipeline runs on any machine without a single model
-installed. On a real host, drop the single file `jackfield.js` next to your engines (Ollama,
-llama.cpp server, whisper.cpp, a TTS server, ComfyUI or AUTOMATIC1111) and let jackfield find
-them on localhost.
+Or copy the single file `jackfield.js` anywhere and run `node jackfield.js --demo`.
 
-Requires Node.js 22.5 or newer. Nothing to install.
+`--demo` uses built-in simulated engines and never contacts a real one. Open **Pipelines**, pick
+a starter such as *Voice memo → summary* or *Prompt → image*, and press **Run**. Data lands in
+`./jackfield-data` unless you pass `--data <dir>`.
+
+## Connect your real engines
+
+Start your engine, then add it under **Engines** (or press **Discover engines**). Each kind
+talks to a specific, documented HTTP surface:
+
+| Kind | What it speaks | Endpoints jackfield calls | Usual local port |
+| --- | --- | --- | --- |
+| `ollama` | Ollama's own API | `GET /api/tags`, `POST /api/chat` | 11434 |
+| `openai` | OpenAI-compatible chat — llama.cpp server, LM Studio, vLLM | `GET /v1/models`, `POST /v1/chat/completions` | 8080 (llama.cpp), 1234 (LM Studio), 8000 |
+| `stt` | OpenAI-compatible transcription — whisper.cpp server, faster-whisper, speaches | `POST /v1/audio/transcriptions` | 8178 (whisper.cpp server) |
+| `tts` | OpenAI-compatible speech — Kokoro, openedai-speech, Piper HTTP | `POST /v1/audio/speech` | 8880 |
+| `comfyui` | ComfyUI's workflow API | `POST /prompt`, `GET /history/:id`, `GET /view`, `GET /object_info/CheckpointLoaderSimple` | 8188 |
+| `a1111` | AUTOMATIC1111 / Forge started with `--api` | `GET /sdapi/v1/sd-models`, `POST /sdapi/v1/txt2img` | 7860 |
+
+**Discover engines** probes `127.0.0.1` on ports 11434 (Ollama), 8080, 1234 and 8000
+(OpenAI-compatible), 8178 (speech to text), 8880 (text to speech), 8188 (ComfyUI) and 7860
+(AUTOMATIC1111). Anything that answers its model list within 700 ms is offered for adding. The
+same probe is one API call:
+
+```bash
+curl -s -X POST http://127.0.0.1:4340/api/engines/discover \
+  -H 'Content-Type: application/json' -d '{"add":true}'
+```
+
+Or register one engine directly:
+
+```bash
+curl -s -X POST http://127.0.0.1:4340/api/engines \
+  -H 'Content-Type: application/json' \
+  -d '{"kind":"ollama","name":"Ollama","url":"http://127.0.0.1:11434"}'
+```
+
+Exact requests, response fields and engine quirks are in [docs/ENGINES.md](docs/ENGINES.md).
+
+## Run a pipeline from the API
+
+Every instance seeds a few starter pipelines on first run. List them, then start a run with
+`POST /api/runs`:
+
+```bash
+curl -s http://127.0.0.1:4340/api/pipelines
+
+curl -s -X POST http://127.0.0.1:4340/api/runs \
+  -H 'Content-Type: application/json' \
+  -d '{"pipelineId":"pip_…","inputs":{"question":"Explain write-ahead logs in two sentences."}}'
+# 202 {"run":{"id":"run_…","status":"queued",…}}
+```
+
+Runs execute asynchronously. Poll `GET /api/runs/run_…`, or watch every change live:
+
+```bash
+curl -N http://127.0.0.1:4340/api/stream
+# event: hello  {"version":"0.1.0","mode":"demo"}
+# event: run    {…full run object…}
+```
+
+Outputs that are audio or images are stored as artifacts and served from
+`GET /api/artifacts/<id>`. The full endpoint list is in [docs/USAGE.md](docs/USAGE.md#http-api).
+
+## Security & privacy
+
+- **Localhost by default.** jackfield binds `127.0.0.1:4340`. In this mode a Host header guard
+  rejects requests addressed to other names.
+- **Token mode.** Binding to a non-loopback address requires a token. Pass `--token` or
+  `JACKFIELD_TOKEN` (never echoed in the banner), or let jackfield make one and print it
+  once. Clients send it as `X-Jackfield-Token`, `Authorization: Bearer …`, or open the page once
+  with `?token=…` to get an HttpOnly `jf_token` cookie.
+- **No telemetry, no accounts, no cloud.** jackfield makes HTTP requests only to the engine URLs
+  you configure. It does not call home, check for updates or load anything from a CDN.
+- **Plain HTTP.** The page is served over plain HTTP. For a remote machine, keep the bind on
+  loopback and use an SSH tunnel, or put a TLS reverse proxy in front of it —
+  `ssh -L 4340:127.0.0.1:4340 you@server`.
+
+Details and non-goals: [docs/SECURITY.md](docs/SECURITY.md) and
+[docs/THREAT-MODEL.md](docs/THREAT-MODEL.md).
+
+## What it does not do
+
+- **No model weights, no GPU management.** jackfield does not download, load or schedule models.
+  If an engine is not running, jackfield cannot use it.
+- **Not a cloud proxy.** There is no hosted service and no key vault for remote providers. It
+  talks to the URLs you give it; pointing one at a remote host is your call.
+- **No multi-user accounts.** One shared token, one bench. Anyone who can open the page can
+  configure engines and run pipelines.
+- **No branching pipelines.** Steps run top to bottom, one after another. There are no
+  conditions, loops or parallel branches in v0.1.
+- **Demo engines are not models.** `--demo` gives rule-based text, a tone-pattern WAV and a
+  procedural SVG. They exercise the plumbing; they do not answer questions.
+
+## Docs
+
+- [docs/WHY.md](docs/WHY.md) — the glue-code problem and where jackfield fits
+- [docs/USAGE.md](docs/USAGE.md) — CLI flags, environment variables, data directory, pipelines, API
+- [docs/ENGINES.md](docs/ENGINES.md) — the exact HTTP calls behind every engine kind
+- [docs/FAQ.md](docs/FAQ.md) — honest answers to the usual questions
+- [docs/SECURITY.md](docs/SECURITY.md) · [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) — security posture
+- [CONTRIBUTING.md](CONTRIBUTING.md) — how to build, test and send a change
+- [CHANGELOG.md](CHANGELOG.md) — what shipped in each version
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).

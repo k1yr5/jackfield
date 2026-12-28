@@ -1,0 +1,69 @@
+name: Feature request
+description: Suggest a change or an addition to jackfield.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        jackfield stays small on purpose: one file, zero dependencies, linear pipelines, no
+        accounts and no model or GPU management. Ideas that fit that shape are the most likely
+        to land. Describe the problem first — the best solution is often smaller than the first
+        idea.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what gets in the way today?
+      placeholder: "When I chain … I have to …"
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like to happen
+      description: Describe the behavior you imagine, from the page, the CLI or the API.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you have considered
+      description: Other ways to solve it, or how you work around it now (scripts, another tool, not doing it).
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - page / interface
+        - pipelines and steps
+        - engines and discovery
+        - API and SSE
+        - CLI and configuration
+        - storage and artifacts
+        - documentation
+        - packaging (Docker, systemd, install script)
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example (optional)
+      description: A sample pipeline JSON, a curl call, a mock-up or a sketch of the output that would show it working.
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope check
+      options:
+        - label: This does not require npm dependencies, a build step for users, or a CDN / external asset in the page.
+          required: true
+        - label: This is not about running or downloading model weights, managing GPUs, or acting as a cloud API proxy.
+          required: true
+        - label: I searched existing issues and this has not been requested yet.
+          required: true

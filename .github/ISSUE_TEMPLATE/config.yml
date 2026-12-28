@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/k1yr5/jackfield/security/advisories/new
+    about: Please report security problems privately through GitHub Security Advisories, never as a public issue. See SECURITY.md.
+  - name: Read the FAQ first
+    url: https://github.com/k1yr5/jackfield/blob/main/docs/FAQ.md
+    about: Short answers about GPUs, demo mode, data storage, remote access, security and scope.
+  - name: Usage and engine setup
+    url: https://github.com/k1yr5/jackfield/blob/main/docs/USAGE.md
+    about: Every CLI flag, environment variable, pipeline field and API route, plus what each engine kind expects.

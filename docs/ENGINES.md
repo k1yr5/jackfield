@@ -1,0 +1,373 @@
+# Engines
+
+jackfield does not run models. It makes plain HTTP requests to the engines you register, reads
+their replies and hands the results to the next pipeline step. This page lists exactly what it
+sends to each engine kind, what it reads back, and the quirks worth knowing before you point it
+at something.
+
+All requests go through one small `fetch` layer with these shared rules:
+
+- **Read-only towards engines.** jackfield only calls the endpoints listed below. It never asks
+  an engine to load or unload a model, change settings or stop.
+- **No auth headers.** In v0.1 jackfield sends no API-key or `Authorization` header to engines.
+  If an engine requires one, put a small local reverse proxy in front of it and register the
+  proxy's URL.
+- **No redirects.** Requests use `redirect: "error"`; a redirect response is treated as a
+  failure. Register the final engine URL.
+- **Timeouts.** Model-list checks time out after 4000 ms; generation calls after 60000 ms (the
+  ComfyUI poll loop shares that 60 s budget). Set `config.timeoutMs` on an engine (250 to 600000)
+  to change its generation timeout — useful for slow image models.
+- **Errors are short.** A failure becomes a sentence such as `Could not reach Ollama at
+  http://127.0.0.1:11434. Is it running?`, `… did not answer within 60000 ms.`, or `HTTP 404: …`
+  with a trimmed snippet of the engine's own error. URLs are shown without credentials or query
+  strings, and request headers are never echoed.
+- **Model lists.** Each engine's status shows the models its model-list call returned. When a
+  step leaves the model empty or on `auto`, jackfield uses the engine's `config.defaultModel`,
+  otherwise the first model from that list. A step can always name a model explicitly.
+
+---
+
+## `ollama` — Ollama
+
+Ollama speaks its own API, which jackfield uses directly instead of the OpenAI-compatible layer.
+
+**Model list** — `GET <url>/api/tags`
+
+```json
+{ "models": [ { "name": "llama3.2:3b", "size": 2019393189 } ] }
+```
+
+jackfield reads `models[]` and offers each entry's name as a model id. Any HTTP error or
+unreachable port marks the engine offline with the reason.
+
+**Chat** — `POST <url>/api/chat`
+
+```json
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "messages": [
+    { "role": "system", "content": "You are a careful, concise assistant." },
+    { "role": "user", "content": "Explain write-ahead logs in two sentences." }
+  ],
+  "options": { "temperature": 0.7, "num_predict": 1024 }
+}
+```
+
+- The system message is sent only when the step's `system` field renders to a non-empty string.
+- `options.temperature` comes from the step (default 0.7); `options.num_predict` comes from the
+  step's `maxTokens` (default 1024).
+- jackfield reads `message.content` from the reply and stores it as the step's text.
+
+**Quirks**
+
+- Default port **11434** (`ollama serve`). Ollama accepts `127.0.0.1` and `localhost`; on some
+  setups it binds IPv4 only, so prefer `http://127.0.0.1:11434`.
+- Model names include the tag (`llama3.2:3b`, `qwen2.5:7b-instruct`). A name without a tag works
+  only if that exact tag exists.
+- The first request after a model has been idle includes the load time, so give it a generous
+  `timeoutMs` if your machine is slow to load weights.
+
+---
+
+## `openai` — OpenAI-compatible chat servers
+
+This kind covers anything that speaks the OpenAI chat completions shape: **llama.cpp server**
+(`llama-server`), **LM Studio**, **vLLM**, and similar servers started in OpenAI-compatible mode.
+
+**Model list** — `GET <url>/v1/models`
+
+```json
+{ "object": "list", "data": [ { "id": "qwen2.5-7b-instruct" } ] }
+```
+
+jackfield reads the `id` of each entry in `data`.
+
+**Chat** — `POST <url>/v1/chat/completions`
+
+```json
+{
+  "model": "qwen2.5-7b-instruct",
+  "messages": [
+    { "role": "system", "content": "…" },
+    { "role": "user", "content": "…" }
+  ],
+  "temperature": 0.7,
+  "max_tokens": 1024
+}
+```
+
+jackfield reads `choices[0].message.content` and stores it as the step's text.
+
+**Quirks**
+
+- **llama.cpp server:** start it with `llama-server -m model.gguf --port 8080` and register
+  `http://127.0.0.1:8080`. A single-model server answers `/v1/models` with the model it was
+  started with.
+- **LM Studio:** start its local server (Developer tab) and register `http://127.0.0.1:1234`;
+  the model ids in `/v1/models` are the ones to use in steps.
+- **vLLM and others on port 8000:** register `http://127.0.0.1:8000`. Every kind uses the exact
+  URL you give it, so a server hosted under a path prefix or on another host works too.
+- A server started with an API key requirement will reject jackfield's keyless requests; see the
+  shared rules above.
+
+---
+
+## `stt` — speech to text
+
+Anything that accepts OpenAI-style transcription requests: **whisper.cpp server**,
+**faster-whisper-server**, **speaches**, and similar.
+
+**Model list** — `GET <url>/v1/models` (best effort)
+
+If `/v1/models` answers with a list, those ids are offered. If it fails, returns nothing usable
+or does not exist, jackfield falls back to `config.model`, and to `whisper-1` when that is unset.
+This call never raises an error, so a reachable server that lacks `/v1/models` still counts as
+online with the fallback model. Note that in v0.1 this also means an unreachable STT address is
+shown as online with the fallback model — the connection problem surfaces when a run actually
+calls the engine. Steps pick the first listed model (usually your `config.model` or `whisper-1`).
+
+**Transcribe** — `POST <url>/v1/audio/transcriptions`, `multipart/form-data`
+
+| Part | Value |
+| --- | --- |
+| `file` | The audio artifact's bytes, with its filename and MIME type (for example `memo.wav`, `audio/wav`). |
+| `model` | The step's model (or the resolved default described above). |
+| `language` | Sent only when the step's `language` field is non-empty (for example `en`). |
+
+```json
+{ "text": "…the recognized speech…" }
+```
+
+jackfield reads the top-level `text` string and stores it as the step's text. The multipart body
+is assembled by hand (a fixed boundary, one file part, text parts for the fields) so there are no
+dependencies.
+
+**Quirks**
+
+- **whisper.cpp server** defaults to port **8178** (run `whisper-server -m ggml-*.bin --port 8178`
+  or `whisper-server --port 8178`). Newer builds expose `/v1/audio/transcriptions`; very old
+  builds with only `/inference` are not supported. whisper.cpp returns `{ "text": "…" }`.
+- whisper.cpp ignores the `model` field — it always uses the model it was started with. The
+  model name in a step is still required to be non-empty, so keep the default `whisper-1` or set
+  `config.model` / `config.defaultModel` to match what the server expects.
+- An STT step's `audio` field must resolve to the id of an existing audio artifact — an upload
+  from the run form or a previous audio artifact. Text there is rejected before any request is
+  made.
+
+---
+
+## `tts` — text to speech
+
+Anything that answers OpenAI-style speech requests with audio bytes: **Kokoro**,
+**openedai-speech**, **Piper HTTP** wrappers that expose the same route, and similar.
+
+**Model list** — `GET <url>/v1/models` (best effort)
+
+Same fallback as `stt`: `config.model` when set, otherwise `tts-1`. The call never raises an
+error, so the model list does not decide whether the engine shows online: a TTS engine is
+reported online with the fallback model even if the address is wrong or nothing is listening,
+and a failure only appears on the step when a run tries to speak.
+
+**Speak** — `POST <url>/v1/audio/speech`
+
+```json
+{ "model": "tts-1", "input": "Hello from the bench.", "voice": "alloy" }
+```
+
+- `input` is the rendered step text (steps default to `{{prev}}`; an empty result fails the step
+  with "Nothing to read aloud." before any request is made).
+- `voice` defaults to `alloy` when the step's `voice` field is empty.
+- The reply body is the audio file itself (WAV, MP3, Opus…). jackfield uses the response's
+  `Content-Type` as the artifact MIME type and falls back to `audio/wav` when it is missing. The
+  bytes are saved unchanged as `artifacts/<id>.<ext>` and shown as an audio player in the run
+  view.
+
+**Quirks**
+
+- **Kokoro-FastAPI / openedai-speech** commonly run on port **8880**; register
+  `http://127.0.0.1:8880`. Voice names differ per server (`af_heart`, `af_bella`, `alloy`,
+  `nova`…). Any voice name the server does not know will come back as an HTTP error from that
+  server, shown on the step.
+- The model name matters to some servers (Kokoro expects a model id it recognizes, commonly
+  `kokoro` or `tts-1` depending on the build). If a step fails with a model error from the
+  server, set the step's model or `config.defaultModel` to one the server lists.
+- Piper needs an HTTP wrapper that implements `/v1/audio/speech`; the bare `piper` command-line
+  tool is not reachable over HTTP.
+
+---
+
+## `comfyui` — ComfyUI
+
+ComfyUI has no single image endpoint. You submit a workflow graph and collect the image it
+saves, so the ComfyUI kind takes a **workflow template** and fills in your prompt and settings.
+
+**Model list** — `GET <url>/object_info/CheckpointLoaderSimple` (best effort)
+
+jackfield reads the checkpoint names from `CheckpointLoaderSimple.input.required.ckpt_name[0]`
+and offers them as models. If the request fails or the node is absent, the list is simply empty —
+a ComfyUI engine is never marked offline because of this call alone, but a ComfyUI server that
+does not answer at all is reported offline.
+
+**Image request**
+
+1. **Build the graph.** The workflow JSON comes from the image step's `workflowJson` or, when the
+   step leaves it empty, from the engine's `config.workflowJson`. Tokens are substituted in one
+   pass over the JSON text:
+
+   | Token | Replaced with | Where it must sit in the JSON |
+   | --- | --- | --- |
+   | `{{PROMPT}}` | The rendered positive prompt, JSON-escaped (quotes, backslashes, newlines, Unicode survive) | Inside a JSON string: `"text": "{{PROMPT}}"` |
+   | `{{NEGATIVE}}` | The rendered negative prompt, JSON-escaped the same way | Inside a JSON string: `"text": "{{NEGATIVE}}"` |
+   | `{{WIDTH}}` | A plain integer (step `width`, default 768) | **Unquoted**: `"width": {{WIDTH}}` |
+   | `{{HEIGHT}}` | A plain integer (step `height`, default 512) | **Unquoted**: `"height": {{HEIGHT}}` |
+   | `{{SEED}}` | A plain integer (the step's seed, or the random seed chosen for this run) | **Unquoted**: `"seed": {{SEED}}` |
+   | `{{STEPS}}` | A plain integer (step `steps`, default 20) | **Unquoted**: `"steps": {{STEPS}}` |
+
+   Rules that follow from that table:
+   - Do not put quotes around the numeric tokens. `"seed": "{{SEED}}"` would become a JSON
+     string and ComfyUI's numeric inputs reject it.
+   - Token-like words inside your prompt are not substituted again: the replacement is a single
+     pass, so a prompt containing `{{SEED}}` stays literal text.
+   - The result must parse as a JSON object; otherwise the step fails with
+     `workflowJson is not valid after substitution`.
+   - Tokens are optional. A workflow with no tokens is sent as written (fixed prompt, size and
+     seed from the graph). Put `{{PROMPT}}` and friends only where they belong in your graph.
+
+2. **Queue it.** `POST <url>/prompt`
+
+   ```json
+   { "prompt": { "3": { "class_type": "KSampler", "inputs": { "…": "…" } }, "…": {} }, "client_id": "jackfield-3f9c2a1b4d5e6f70" }
+   ```
+
+   The reply must contain a `prompt_id`. If ComfyUI rejects the graph, jackfield reports the
+   first node error it sent back (for example an unknown checkpoint name or class type).
+
+3. **Poll history.** `GET <url>/history/<prompt_id>` every 450 ms until the call's timeout
+   (60 s by default; raise `config.timeoutMs` for big workflows). jackfield looks for the entry
+   for the prompt id and checks its status.
+
+4. **Fetch the image.** From the first output image jackfield builds
+   `GET <url>/view?filename=<file>&subfolder=<subfolder>&type=<type>` and reads the bytes. The
+   image is saved as an artifact with the response's image MIME type (PNG when unknown) and the
+   width, height and seed used.
+
+**Quirks**
+
+- Export the workflow with ComfyUI's **Save (API Format)** option. The editor's normal "Save"
+  produces a UI-format file that `/prompt` cannot run.
+- The workflow must end in a `SaveImage`-style node. If the history entry finishes without any
+  output image, the step fails with "workflow finished without producing an image".
+- The checkpoint name lives in your workflow JSON (the `CheckpointLoaderSimple` node). The
+  engine's model list shows the checkpoints ComfyUI has installed, but the model picked on a step
+  is not injected into the graph — edit the widget value in the workflow template instead.
+- Custom nodes work as long as they are installed in ComfyUI; jackfield only substitutes the six
+  tokens and submits the graph.
+- jackfield does not upload input images to ComfyUI's `/upload/image`; image steps are
+  prompt-to-image in v0.1.
+- **Port 8188** by default (`python main.py` or the desktop app's server).
+
+---
+
+## `a1111` — AUTOMATIC1111 / Forge
+
+AUTOMATIC1111 and its forks (Forge, reForge) expose a simple REST API once started with
+`--api`.
+
+**Model list** — `GET <url>/sdapi/v1/sd-models`
+
+Each entry's `title` (or `model_name` when `title` is absent) becomes a model id; the list is
+sorted. If `/sdapi/v1/sd-models` fails, the engine shows offline with the HTTP error — which is
+usually the sign that the server was started without `--api`.
+
+**Image request** — `POST <url>/sdapi/v1/txt2img`
+
+```json
+{
+  "prompt": "A quiet lighthouse on a cliff at dawn",
+  "negative_prompt": "blurry, text",
+  "width": 768,
+  "height": 512,
+  "steps": 20,
+  "seed": 123456789
+}
+```
+
+- `prompt` and `negative_prompt` are the rendered step fields (empty string when unset).
+- `width` and `height` default to 768 and 512, `steps` to 20, `seed` to -1 (a random seed picked
+  once per run and recorded on the step).
+- jackfield reads `images[0]`, decodes the base64 payload and stores the bytes as a PNG artifact
+  (`image/png`) together with the width, height and seed. The large `info` string in the reply is
+  ignored.
+- The model field on a step is not sent as a checkpoint override; the checkpoint and everything
+  else (sampler, CFG, LoRA…) come from your AUTOMATIC1111/Forge defaults or its own UI settings.
+  The model list is still shown so you can see which checkpoints the server reports.
+
+**Quirks**
+
+- Start with `--api` (for example `./webui.sh --api` or `webui-user.bat` with `--api` added to
+  `COMMANDLINE_ARGS`). Without it every `/sdapi` route answers 404.
+- **Port 7860** by default. Forge uses the same routes and port.
+- `seed: -1` is sent as a concrete random seed, not as -1, so every run's picture is reproducible
+  from the seed shown on its step.
+- Non-square sizes are passed through unchanged; SDXL versus SD 1.5 resolution limits are the
+  engine's business.
+
+---
+
+## `demo` — simulated engines
+
+Built into `jackfield.js`; no URL, no network. One demo engine exposes all four capabilities:
+
+| Capability | Model id | What you get |
+| --- | --- | --- |
+| `llm` | `demo-text-1` | Rule-based text: extracts action items from notes, drafts a short reply when asked to, otherwise answers with a short note saying it is the built-in demo voice plus a paragraph built from your prompt's words. |
+| `stt` | `demo-whisper-1` | A plausible transcript derived from the audio file's name and size. |
+| `tts` | `demo-speech-1` | A real, playable 16-bit mono 16 kHz WAV (2–6 s) whose tone pattern follows the text. |
+| `image` | `demo-canvas-1` | A real SVG poster with layered flat-colour shapes derived from the prompt and seed. |
+
+Demo output is deterministic: the same inputs give the same output. Nothing in `--demo` contacts
+a real engine, and the demo engine is always online. See [DEMO.md](DEMO.md) for the details of
+what each simulated capability does.
+
+---
+
+## Discovery
+
+**Find local engines** (Engines view) and `POST /api/engines/discover` probe these candidates in
+parallel, each with a 700 ms timeout, and report a candidate as found when its model-list call
+succeeds:
+
+| Candidate | Kind | Model-list call that must succeed |
+| --- | --- | --- |
+| `http://127.0.0.1:11434` | `ollama` | `GET /api/tags` |
+| `http://127.0.0.1:8080` | `openai` | `GET /v1/models` |
+| `http://127.0.0.1:1234` | `openai` | `GET /v1/models` |
+| `http://127.0.0.1:8000` | `openai` | `GET /v1/models` |
+| `http://127.0.0.1:8178` | `stt` | `GET /v1/models`, else the audio fallback |
+| `http://127.0.0.1:8880` | `tts` | `GET /v1/models`, else the audio fallback |
+| `http://127.0.0.1:8188` | `comfyui` | `GET /object_info/CheckpointLoaderSimple` |
+| `http://127.0.0.1:7860` | `a1111` | `GET /sdapi/v1/sd-models` |
+
+The reply reports how many candidates were probed and which answered, including the models each
+one listed and whether that URL is already registered. With `{"add": true}` jackfield registers
+every found candidate that is not already registered under the same kind and URL.
+
+Two things to know in v0.1: the STT (`8178`) and TTS (`8880`) candidates use the audio adapter's
+fallback model list, which never fails, so those two addresses can be reported as found even
+when nothing is listening there. When in doubt, add the engine and check its status or run a
+short pipeline. And discovery only looks at `127.0.0.1`: engines on other hosts, other ports or
+behind a path prefix are added by hand.
+
+## Common quirks at a glance
+
+| Engine | Port | Start it with | Watch out for |
+| --- | --- | --- | --- |
+| Ollama | 11434 | `ollama serve` | Model names need their tag; first call may wait for the model to load. |
+| llama.cpp server | 8080 | `llama-server -m model.gguf --port 8080` | The served model is whatever you loaded. |
+| LM Studio | 1234 | Local server in the Developer tab | Use the model ids from `/v1/models`. |
+| vLLM (OpenAI mode) | 8000 | `vllm serve …` | Needs `config.defaultModel` when it serves more than one. |
+| whisper.cpp server | 8178 | `whisper-server -m ggml-*.bin --port 8178` | Ignores the `model` field; very old builds lack `/v1/audio/transcriptions`. |
+| Kokoro / openedai-speech | 8880 | its usual Docker or Python entry point | Voice names and model ids differ per server. |
+| ComfyUI | 8188 | `python main.py` | API-format workflow JSON, unquoted numeric tokens, a SaveImage node. |
+| AUTOMATIC1111 / Forge | 7860 | `./webui.sh --api` | No `--api`, no `/sdapi`. |
