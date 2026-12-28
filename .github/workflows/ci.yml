@@ -12,11 +12,13 @@ on:
 permissions:
   contents: read
 
+# Superseded branch and pull-request runs are cancelled to save runners. Runs on main are keyed by
+# commit instead: GitHub cancels any *pending* run in a shared group when a newer one is queued,
+# even with cancel-in-progress false, so a shared group would drop the verdict for a commit that
+# was pushed while another main run was still starting. One group per main commit lets every
+# commit on the default branch finish, while a re-run of the same commit still supersedes itself.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  # Superseded branch and pull-request runs are cancelled to save runners, but runs on main are
-  # always finished: cancelling them would leave recent commits on the default branch without a
-  # complete CI verdict (tests, single-file smoke, container and Compose checks).
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
