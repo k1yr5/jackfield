@@ -285,20 +285,28 @@ jobs:
         run: |
           set -euo pipefail
           name=jackfield-ci-token
+          volume=jackfield-ci-data
           token=ci-token-not-a-secret
-          cleanup() { docker rm --force "$name" >/dev/null 2>&1 || true; }
+          cleanup() {
+            docker rm --force "$name" >/dev/null 2>&1 || true
+            docker volume rm "$volume" >/dev/null 2>&1 || true
+          }
+          cleanup
           trap cleanup EXIT
 
           docker run --detach --name "$name" \
             --health-interval=1s --health-retries=5 --health-start-period=2s \
             --publish 127.0.0.1:14341:4340 \
             --env JACKFIELD_TOKEN="$token" \
+            --volume "$volume":/data \
             jackfield:ci
+
+          base=http://127.0.0.1:14341
 
           # Without a token, /api/healthz still answers 401.
           code=000
           for _ in $(seq 1 40); do
-            code="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:14341/api/healthz 2>/dev/null || true)"
+            code="$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/healthz" 2>/dev/null || true)"
             [ "$code" = "401" ] && break
             sleep 0.5
           done
@@ -311,7 +319,7 @@ jobs:
           # With X-Jackfield-Token, /api/healthz answers 200 and the health payload.
           ok=0
           for _ in $(seq 1 40); do
-            code="$(curl -sS -o token-health.json -w '%{http_code}' -H "X-Jackfield-Token: $token" http://127.0.0.1:14341/api/healthz 2>/dev/null || true)"
+            code="$(curl -sS -o token-health.json -w '%{http_code}' -H "X-Jackfield-Token: $token" "$base/api/healthz" 2>/dev/null || true)"
             if [ "$code" = "200" ] \
               && jq -e '.ok == true and .name == "jackfield"' token-health.json >/dev/null 2>&1; then
               ok=1
@@ -327,6 +335,15 @@ jobs:
           fi
           cat token-health.json
           echo
+
+          # With the token, /api/state reports live mode and /assets/app.js is served.
+          curl -fsS -H "X-Jackfield-Token: $token" "$base/api/state" -o token-state.json
+          jq -e '.meta.name == "jackfield" and .meta.mode == "live"' token-state.json >/dev/null
+          code="$(curl -sS -o app.js -w '%{http_code}' -H "X-Jackfield-Token: $token" "$base/assets/app.js")"
+          if [ "$code" != "200" ]; then
+            echo "::error::token-authenticated GET /assets/app.js in the container returned $code"
+            exit 1
+          fi
 
           # The configured token is never echoed in the logs.
           docker logs "$name" >token.log 2>&1
@@ -349,4 +366,64 @@ jobs:
             docker logs "$name" || true
             exit 1
           fi
-          echo "container: 401 without token, 200 with X-Jackfield-Token, healthcheck healthy"
+
+          # Data in /data survives replacing the container: create a pipeline, recreate the
+          # container on the same named volume, then read the pipeline back.
+          cat >persist-pipeline.json <<'JSON'
+          {
+            "name": "CI persistence probe",
+            "description": "Stored in the /data volume by the container check",
+            "inputs": [],
+            "steps": [
+              {
+                "id": "note",
+                "type": "template",
+                "title": "Note",
+                "template": "kept in /data"
+              },
+              {
+                "id": "result",
+                "type": "output",
+                "title": "Result",
+                "value": "{{prev}}"
+              }
+            ]
+          }
+          JSON
+          code="$(curl -sS -o pipeline.out -w '%{http_code}' -X POST "$base/api/pipelines" \
+            -H "X-Jackfield-Token: $token" -H 'Content-Type: application/json' \
+            --data-binary @persist-pipeline.json)"
+          if [ "$code" != "201" ]; then
+            echo "::error::POST /api/pipelines in the container returned $code"
+            cat pipeline.out
+            exit 1
+          fi
+          pipeline_id="$(jq -r '.pipeline.id // empty' pipeline.out)"
+          test -n "$pipeline_id"
+
+          docker rm --force "$name" >/dev/null
+          docker run --detach --name "$name" \
+            --publish 127.0.0.1:14341:4340 \
+            --env JACKFIELD_TOKEN="$token" \
+            --volume "$volume":/data \
+            jackfield:ci
+
+          ok=0
+          for _ in $(seq 1 40); do
+            code="$(curl -sS -o persisted.json -w '%{http_code}' -H "X-Jackfield-Token: $token" \
+              "$base/api/pipelines/$pipeline_id" 2>/dev/null || true)"
+            if [ "$code" = "200" ] \
+              && jq -e '.pipeline.name == "CI persistence probe"' persisted.json >/dev/null 2>&1; then
+              ok=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::pipeline $pipeline_id did not survive replacing the container; last HTTP $code"
+            cat persisted.json 2>/dev/null || true
+            docker logs "$name" || true
+            exit 1
+          fi
+
+          echo "container: 401 without token, 200 with X-Jackfield-Token, healthcheck healthy, pipeline $pipeline_id persisted in /data"
