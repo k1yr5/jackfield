@@ -2906,3 +2906,116 @@ describe("jackfield server (live mode with a local Ollama stub)", { skip }, () =
     assert.match(run.error, /Stub Ollama|model/i, "run error should name the engine or the missing model");
   });
 });
+
+describe("pipeline listing order and builtin starters", { skip }, () => {
+  let srv;
+
+  before(async () => {
+    srv = await startServer();
+  });
+
+  after(async () => {
+    if (srv) await srv.close();
+  });
+
+  test("GET /api/pipelines lists builtin starters first, then custom pipelines by most recent update", async () => {
+    const initial = await get(srv.base, "/api/pipelines");
+    assert.equal(initial.status, 200);
+    const starters = initial.json.pipelines;
+    assert.ok(starters.length >= 5, `expected at least 5 starters, got ${starters.length}`);
+    assert.ok(starters.every((p) => p.builtin === true), "a fresh data dir should only contain builtin starters");
+    const starterIds = starters.map((p) => p.id);
+    assert.deepEqual(
+      (await get(srv.base, "/api/state")).json.pipelines.map((p) => p.id),
+      starterIds,
+      "state.pipelines should use the same order as GET /api/pipelines"
+    );
+
+    const first = await post(srv.base, "/api/pipelines", samplePipeline({ name: "Order bench A" }));
+    assert.equal(first.status, 201, first.text);
+    await sleep(20);
+    const second = await post(srv.base, "/api/pipelines", samplePipeline({ name: "Order bench B" }));
+    assert.equal(second.status, 201, second.text);
+    const a = first.json.pipeline;
+    const b = second.json.pipeline;
+    try {
+      let list = (await get(srv.base, "/api/pipelines")).json.pipelines;
+      assert.deepEqual(
+        list.slice(0, starterIds.length).map((p) => p.id),
+        starterIds,
+        "builtin starters stay ahead of custom pipelines in their seeded order"
+      );
+      assert.ok(list.slice(starterIds.length).every((p) => p.builtin === false), "custom pipelines follow the starters");
+      assert.deepEqual(
+        list.filter((p) => !p.builtin).map((p) => p.id),
+        [b.id, a.id],
+        "custom pipelines list the most recently created first"
+      );
+
+      // Touching the older pipeline moves it back to the front of the custom group.
+      await sleep(20);
+      const touched = await put(srv.base, `/api/pipelines/${a.id}`, { name: "Order bench A2" });
+      assert.equal(touched.status, 200, touched.text);
+      list = (await get(srv.base, "/api/pipelines")).json.pipelines;
+      assert.deepEqual(
+        list.slice(0, starterIds.length).map((p) => p.id),
+        starterIds,
+        "editing a custom pipeline must not disturb the starter order"
+      );
+      assert.deepEqual(
+        list.filter((p) => !p.builtin).map((p) => p.id),
+        [a.id, b.id],
+        "the most recently updated custom pipeline should be listed first"
+      );
+
+      // The same order is visible through /api/state.
+      const stateList = (await get(srv.base, "/api/state")).json.pipelines;
+      assert.deepEqual(stateList.map((p) => p.id), list.map((p) => p.id), "state.pipelines order should match the list route");
+    } finally {
+      await del(srv.base, `/api/pipelines/${a.id}`);
+      await del(srv.base, `/api/pipelines/${b.id}`);
+    }
+  });
+
+  test("editing a builtin starter keeps builtin true and leaves its steps intact", async () => {
+    const before = (await get(srv.base, "/api/pipelines")).json.pipelines;
+    const starter = before.find((p) => p.builtin === true);
+    assert.ok(starter, "expected a builtin starter");
+    const originalName = starter.name;
+    const updated = await put(srv.base, `/api/pipelines/${starter.id}`, { name: "Renamed starter", builtin: false });
+    assert.equal(updated.status, 200, updated.text);
+    const edited = updated.json.pipeline;
+    try {
+      assert.equal(edited.id, starter.id);
+      assert.equal(edited.name, "Renamed starter");
+      assert.equal(edited.builtin, true, "clients must not be able to clear the builtin flag");
+      assert.deepEqual(
+        edited.steps.map((s) => [s.id, s.type, s.title, s.template, s.value, s.prompt]),
+        starter.steps.map((s) => s.id === undefined ? null : [s.id, s.type, s.title, s.template, s.value, s.prompt]),
+        "a name-only update keeps the starter wiring"
+      );
+      assert.deepEqual(
+        edited.inputs.map((i) => i.key),
+        starter.inputs.map((i) => i.key),
+        "a name-only update keeps the starter inputs"
+      );
+      assert.equal(edited.createdAt, starter.createdAt);
+      assert.notEqual(edited.updatedAt, starter.updatedAt, "an edit should advance updatedAt");
+
+      const after = (await get(srv.base, "/api/pipelines")).json.pipelines;
+      const index = after.findIndex((p) => p.id === starter.id);
+      const firstCustom = after.findIndex((p) => !p.builtin);
+      assert.ok(index >= 0, "edited starter should still be listed");
+      assert.ok(firstCustom === -1 || index < firstCustom, "edited starter stays ahead of any custom pipeline");
+      const builtinCount = after.filter((p) => p.builtin).length;
+      assert.ok(builtinCount >= 5, "starters should still be builtin after one was edited");
+      assert.ok(after.slice(0, builtinCount).every((p) => p.builtin), "all builtins precede all custom pipelines");
+      assert.ok(after.slice(builtinCount).every((p) => !p.builtin), "no builtin may appear after a custom pipeline");
+    } finally {
+      const restored = await put(srv.base, `/api/pipelines/${starter.id}`, { name: originalName });
+      assert.equal(restored.status, 200, restored.text);
+      assert.equal(restored.json.pipeline.name, originalName);
+      assert.equal(restored.json.pipeline.builtin, true);
+    }
+  });
+});
