@@ -283,7 +283,7 @@ function createArtifacts(options) {
   const dirPrefix = dir.endsWith(path.sep) ? dir : dir + path.sep;
 
   function ensureDir() {
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
   function newId() {
@@ -323,7 +323,7 @@ function createArtifacts(options) {
     ensureDir();
     const tmp = abs + ".tmp";
     try {
-      fs.writeFileSync(tmp, buffer);
+      fs.writeFileSync(tmp, buffer, { mode: 0o600 });
       fs.renameSync(tmp, abs);
     } catch (err) {
       try {

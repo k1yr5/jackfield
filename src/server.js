@@ -358,7 +358,7 @@ function createJackfield(config = {}) {
     dataDir: path.resolve(config.dataDir || config.data || "./jackfield-data"),
   };
 
-  fs.mkdirSync(cfg.dataDir, { recursive: true });
+  fs.mkdirSync(cfg.dataDir, { recursive: true, mode: 0o700 });
   const dbPath = path.join(cfg.dataDir, "jackfield.db");
   const store = createStore({ dbPath });
   const artifacts = createArtifacts({ dataDir: cfg.dataDir, store });

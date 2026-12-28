@@ -153,7 +153,18 @@ function mapArtifact(r) {
 
 function createStore({ dbPath = ":memory:" } = {}) {
   const isMemory = dbPath === ":memory:";
-  if (!isMemory) fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+  if (!isMemory) {
+    fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true, mode: 0o700 });
+    // Pre-create the database file with owner-only permissions; SQLite keeps the mode of an
+    // existing file. Mode is ignored on Windows, and only applies when the file is created.
+    try {
+      for (const suffix of ["", "-wal", "-shm"]) {
+        fs.closeSync(fs.openSync(dbPath + suffix, "a", 0o600));
+      }
+    } catch {
+      // fall through; DatabaseSync reports the real error below
+    }
+  }
   const db = new DatabaseSync(dbPath);
   if (!isMemory) {
     try {
@@ -165,6 +176,16 @@ function createStore({ dbPath = ":memory:" } = {}) {
   db.exec("PRAGMA foreign_keys = ON;");
   db.exec("PRAGMA busy_timeout = 5000;");
   db.exec(SCHEMA);
+  if (!isMemory) {
+    // WAL/SHM sidecar files are created by SQLite with the default umask; tighten best-effort.
+    for (const suffix of ["", "-wal", "-shm"]) {
+      try {
+        fs.chmodSync(dbPath + suffix, 0o600);
+      } catch {
+        // sidecar not created yet or chmod unsupported on this platform
+      }
+    }
+  }
 
   const store = {
     // ---------- engines ----------
