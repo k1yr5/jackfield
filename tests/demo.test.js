@@ -597,6 +597,44 @@ test("transcribe derives topic keywords from the filename", async () => {
   assert.ok(!other.text.includes("quarterly"));
 });
 
+test("transcribe reads percent-encoded filenames as plain words and survives malformed escapes", async () => {
+  const encoded = await demo.transcribe({
+    file: { buffer: Buffer.alloc(64000), filename: "voice%20memo%202.wav", mime: "audio/wav" },
+  });
+  assert.equal(encoded.durationSec, 2);
+  assert.ok(encoded.text.includes('"Voice memo 2"'), encoded.text);
+  assert.ok(!encoded.text.includes("20memo"), "the escape is not read as a keyword");
+  assert.ok(!encoded.text.includes("%20"));
+  const plain = await demo.transcribe({
+    file: { buffer: Buffer.alloc(64000), filename: "voice memo 2.wav", mime: "audio/wav" },
+  });
+  assert.equal(encoded.text, plain.text, "an encoded name gives the same transcript as the plain one");
+
+  const unicode = await demo.transcribe({
+    file: { buffer: Buffer.alloc(96000), filename: "caf%C3%A9_notes.wav" },
+  });
+  assert.ok(unicode.text.includes('"Café notes"'), unicode.text);
+  assert.match(unicode.text, /café/);
+
+  const withPath = await demo.transcribe({
+    file: { buffer: Buffer.alloc(64000), filename: "%2Ftmp%2Fquarterly_budget_review.wav" },
+  });
+  assert.ok(withPath.text.includes('"Quarterly budget review"'), withPath.text);
+  assert.match(withPath.text, /budget/);
+
+  for (const [bad, title] of [
+    ["100%_done.wav", "100 done"],
+    ["report%E0%A4%A.wav", "Report e 0 a 4 a"],
+    ["%E0%A4%A.wav", "E 0 a 4 a"],
+  ]) {
+    const res = await demo.transcribe({ file: { buffer: Buffer.alloc(32000), filename: bad } });
+    assert.match(res.text, /^Transcript \(demo\): /, bad);
+    assert.ok(res.text.includes(`"${title}"`), `malformed escapes keep the raw name for ${bad}: ${res.text}`);
+    assert.equal(res.durationSec, 1);
+    assert.deepEqual(await demo.transcribe({ file: { buffer: Buffer.alloc(32000), filename: bad } }), res);
+  }
+});
+
 test("transcribe clamps durationSec to 1..120 and survives missing input", async () => {
   const tiny = await demo.transcribe({ file: { buffer: Buffer.alloc(10), filename: "tiny.wav" } });
   assert.equal(tiny.durationSec, 1);

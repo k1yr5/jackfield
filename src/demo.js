@@ -1876,8 +1876,22 @@ const FILENAME_NOISE = new Set(
   )
 );
 
+// Upload links can carry a percent-encoded filename ("voice%20memo%202.wav", "caf%C3%A9_notes.wav").
+// Decode it when every escape is well-formed so the title reads naturally, and keep the raw text
+// for anything malformed. Decoding happens before the path split so an encoded slash is harmless.
+function readableFilename(filename) {
+  const raw = cleanText(filename);
+  if (!/%[0-9A-Fa-f]{2}/.test(raw)) return raw;
+  try {
+    const decoded = decodeURIComponent(raw);
+    return decoded.trim() ? decoded : raw;
+  } catch (_) {
+    return raw;
+  }
+}
+
 function titleFromFilename(filename) {
-  const base = cleanText(filename)
+  const base = readableFilename(filename)
     .split(/[\\/]/)
     .pop()
     .replace(/\.[A-Za-z0-9]{1,5}$/, "");

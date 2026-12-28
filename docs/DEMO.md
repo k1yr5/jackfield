@@ -319,7 +319,10 @@ draft clear replies to customers. Do not use bullet points in replies.").
 - `durationSec` = `bytes / 32000` clamped to `1..120` (16 kHz 16-bit mono is 32 000 bytes per
   second).
 - The filename becomes a readable title (`voice-memo-2.wav` → `Voice memo 2`,
-  `Quarterly_Budget_Review.m4a` → `Quarterly budget review`, camelCase is split too).
+  `Quarterly_Budget_Review.m4a` → `Quarterly budget review`, camelCase is split too). A
+  percent-encoded name from an upload link is decoded first when every escape is well-formed
+  (`voice%20memo%202.wav` → `Voice memo 2`, `caf%C3%A9_notes.wav` → `Café notes`), so the title
+  and topic keywords read as plain words; malformed escapes keep the raw filename.
 - The transcript starts with `Transcript (demo):`, opens by naming the title and length, then
   adds two sentences about the memo topic using keywords from the filename (with only one topic
   keyword, the middle sentence refers to "the next steps" instead of echoing it). Generic names
