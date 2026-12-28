@@ -125,7 +125,8 @@ jobs:
           need(installer, /quote_target/, 'install.sh: next-step path quoting helper');
           need(installer, /github\.com\/k1yr5\/jackfield\/blob\/main\/packaging\/jackfield\.service/, 'install.sh: service unit URL hint');
           need(unitRaw, /--experimental-sqlite/, 'unit: Node 22.5-22.12 sqlite flag note');
-          need(installer, /chmod \+x/, 'install.sh: chmod +x');
+          need(installer, /chmod 0755 "\$tmp"/, 'install.sh: installed file mode 0755');
+          need(installer, /mktemp "\$\{target\}\.tmp\.XXXXXX"/, 'install.sh: unpredictable temp file via mktemp');
           need(installer, /--retry 3 --retry-delay 1/, 'install.sh: curl retries transient failures');
           need(installer, /--tries=3 --timeout=30/, 'install.sh: GNU wget retries transient failures');
 
@@ -175,12 +176,16 @@ jobs:
           out="$(PATH="$stub_path" FAKE_CURL_LOG="$tmp/curl.log" DEST="$tmp/out/jackfield" sh "$inst")"
           printf '%s\n' "$out" | grep -q 'Next steps:'
           test -x "$tmp/out/jackfield"
+          test "$(stat -c '%a' "$tmp/out/jackfield")" = "755"
           head -n 1 "$tmp/out/jackfield" | grep -q '^#!/usr/bin/env node'
           test -z "$(find "$tmp/out" -name '*.tmp.*' -print)"
           grep -qF -- '--retry 3 --retry-delay 1' "$tmp/curl.log"
           grep -qF -- '--connect-timeout 15' "$tmp/curl.log"
           grep -qF -- '-fsSL' "$tmp/curl.log"
           grep -qF 'https://raw.githubusercontent.com/k1yr5/jackfield/main/jackfield.js' "$tmp/curl.log"
+          # The download is written to an unpredictable mktemp file beside the destination, not
+          # to a predictable <target>.tmp.<pid> name in a possibly shared directory.
+          grep -Eq -- '-o [^ ]+\.tmp\.[A-Za-z0-9]{6,}( |$)' "$tmp/curl.log"
 
           # The default stub reports v22.5.0. node:sqlite only loads with --experimental-sqlite
           # through Node 22.12, so the printed next steps must include it and mention Node 22.13.
@@ -235,6 +240,23 @@ jobs:
             sh scripts/install.sh >"$tmp/odd.log"
           grep -qF "  node --experimental-sqlite \"$tmp/odd \\\$dir/jackfield\" --demo" "$tmp/odd.log"
           grep -qF 'https://github.com/k1yr5/jackfield/blob/main/packaging/jackfield.service' "$tmp/odd.log"
+
+          # A relative destination whose name starts with "-" is printed as "./-..." so the
+          # suggested command runs the file instead of being read as an option; names that also
+          # need quoting keep both the "./" prefix and the quoting.
+          mkdir -p "$tmp/hyphen"
+          (cd "$tmp/hyphen" && PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 DEST=-odd sh "$inst" >"$tmp/hyphen.log")
+          test -x "$tmp/hyphen/-odd"
+          grep -qF '  ./-odd --demo' "$tmp/hyphen.log"
+          grep -qF '  ./-odd --help' "$tmp/hyphen.log"
+          if grep -qF '  -odd' "$tmp/hyphen.log"; then
+            echo "::error::installer printed a command name starting with '-' without a ./ prefix"
+            exit 1
+          fi
+          mkdir -p "$tmp/hyphen space"
+          (cd "$tmp/hyphen space" && PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 DEST='-odd name' sh "$inst" >"$tmp/hyphen-space.log")
+          test -x "$tmp/hyphen space/-odd name"
+          grep -qF '  "./-odd name" --demo' "$tmp/hyphen-space.log"
 
           # Optional SHA256: the right digest (any case) installs; a wrong digest, bad format
           # and failed or empty downloads are refused without touching an existing install.

@@ -47,8 +47,12 @@ fail() {
 
 # Print a path for the copy-paste commands in the next steps. Ordinary paths stay bare; anything
 # with whitespace, quotes, a dollar sign or another shell metacharacter is wrapped in double
-# quotes with backslash, double quote, dollar and backtick escaped.
+# quotes with backslash, double quote, dollar and backtick escaped. A relative path starting with
+# "-" gets a "./" prefix so the shell never mistakes the command name for an option.
 quote_target() {
+	case "$1" in
+		-*) set -- "./$1" ;;
+	esac
 	case "$1" in
 		'' | *[!A-Za-z0-9._/@:+,=-]*)
 			printf '"%s"' "$(printf '%s' "$1" | sed -e 's/[\\"$`]/\\&/g')"
@@ -126,6 +130,11 @@ case "$DEST" in
 esac
 [ -n "$target" ] || fail "DEST is empty."
 [ ! -d "$target" ] || fail "destination '$target' is a directory; pass a file path or a directory ending in '/'."
+# A relative destination starting with "-" is normalized to "./-..." once, here, so it can never be
+# mistaken for an option by dirname, mktemp, the downloader, chmod or mv further down.
+case "$target" in
+	-*) target="./$target" ;;
+esac
 
 target_dir="$(dirname "$target")"
 mkdir -p "$target_dir" 2>/dev/null || fail "cannot create directory '$target_dir'."
@@ -133,14 +142,24 @@ mkdir -p "$target_dir" 2>/dev/null || fail "cannot create directory '$target_dir
 
 # ---------- 3. Download jackfield.js ----------
 url="https://raw.githubusercontent.com/$REPO/$VERSION/jackfield.js"
-tmp="${target}.tmp.$$"
+# Prefer a private, unpredictable temp file next to the destination so a pre-created symlink in a
+# shared directory cannot redirect the download; fall back to a PID-based name where mktemp is
+# unavailable. The file is always replaced into place with one mv, never written through a link.
+tmp=""
 cleanup() {
-	rm -f "$tmp"
+	[ -z "$tmp" ] || rm -f "$tmp"
 }
 trap cleanup 0
 trap 'cleanup; exit 129' HUP
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
+
+if command -v mktemp >/dev/null 2>&1; then
+	tmp="$(mktemp "${target}.tmp.XXXXXX" 2>/dev/null)" || tmp=""
+fi
+if [ -z "$tmp" ]; then
+	tmp="${target}.tmp.$$"
+fi
 
 say "Downloading $url"
 if command -v curl >/dev/null 2>&1; then
@@ -178,7 +197,9 @@ if [ -n "${sha_expected:-}" ]; then
 	say "SHA-256 verified."
 fi
 
-chmod +x "$tmp" 2>/dev/null || fail "cannot make '$tmp' executable."
+# mktemp files are created 0600, so set the installed mode explicitly: executable and readable by
+# other local users (for example a root install into /usr/local/bin). The temp file is removed.
+chmod 0755 "$tmp" 2>/dev/null || fail "cannot make '$tmp' executable."
 mv -f "$tmp" "$target" || fail "cannot write '$target'."
 
 say "Installed jackfield ($VERSION) to $target"
