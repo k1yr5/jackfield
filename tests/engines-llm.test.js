@@ -747,3 +747,165 @@ test("openai rejects missing configuration, model, prompt and bad numeric option
   await assert.rejects(openai.chat({ engine, model: "m", prompt: "hi", maxTokens: 0 }), /maxTokens must be greater than zero/);
   await assert.rejects(openai.chat({ engine, model: "m", prompt: "hi", maxTokens: -1 }), /maxTokens must be greater than zero/);
 });
+
+// ===========================================================================
+// Edge cases shared by both adapters
+// ===========================================================================
+
+test("empty model lists are returned as empty arrays", async () => {
+  await withServer(
+    (req, res, record) => sendJson(res, 200, record.url === "/api/tags" ? { models: [] } : { data: [] }),
+    async (origin) => {
+      const engine = { url: origin, config: {} };
+      assert.deepEqual(await ollama.listModels(engine), { models: [] });
+      assert.deepEqual(await openai.listModels(engine), { models: [] });
+    }
+  );
+});
+
+test("ollama floors whole maxTokens and rejects fractional values that round down to zero", async () => {
+  await withServer(
+    (req, res) => sendJson(res, 200, { message: { content: "ok" } }),
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      assert.deepEqual(await ollama.chat({ engine, model: "m", prompt: "hi", maxTokens: 2.9 }), { text: "ok", model: "m" });
+      assert.equal(requests[0].json.options.num_predict, 2);
+      for (const maxTokens of [0.5, 0.99, 0, -3]) {
+        await assert.rejects(ollama.chat({ engine, model: "m", prompt: "hi", maxTokens }), /maxTokens must be greater than zero/);
+      }
+      assert.equal(requests.length, 1, "an invalid maxTokens must never reach the engine");
+    }
+  );
+});
+
+test("openai floors whole maxTokens and rejects fractional values that round down to zero", async () => {
+  await withServer(
+    (req, res) => sendJson(res, 200, { choices: [{ message: { content: "ok" } }] }),
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      assert.deepEqual(await openai.chat({ engine, model: "m", prompt: "hi", maxTokens: 3.7 }), { text: "ok", model: "m" });
+      assert.equal(requests[0].json.max_tokens, 3);
+      for (const maxTokens of [0.5, 0.99, 0, -1]) {
+        await assert.rejects(openai.chat({ engine, model: "m", prompt: "hi", maxTokens }), /maxTokens must be greater than zero/);
+      }
+      assert.equal(requests.length, 1, "an invalid maxTokens must never reach the engine");
+    }
+  );
+});
+
+test("ollama drops query strings and fragments from engine.url before joining endpoints", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/llama/api/tags") return sendJson(res, 200, { models: [{ name: "m1" }] });
+      if (record.url === "/llama/api/chat") return sendJson(res, 200, { message: { content: "ok" } });
+      return sendJson(res, 404, { error: "wrong path" });
+    },
+    async (origin, requests) => {
+      for (const url of [`${origin}/llama?keep=1`, `${origin}/llama/?keep=1#section`, `${origin}/llama#frag`]) {
+        const engine = { url, config: {} };
+        assert.deepEqual(await ollama.listModels(engine), { models: [{ id: "m1", name: "m1" }] }, `listModels for ${url}`);
+        assert.deepEqual(await ollama.chat({ engine, model: "m1", prompt: "hi" }), { text: "ok", model: "m1" }, `chat for ${url}`);
+      }
+      assert.deepEqual(
+        requests.map((r) => `${r.method} ${r.url}`),
+        [
+          "GET /llama/api/tags",
+          "POST /llama/api/chat",
+          "GET /llama/api/tags",
+          "POST /llama/api/chat",
+          "GET /llama/api/tags",
+          "POST /llama/api/chat",
+        ]
+      );
+      await assert.rejects(ollama.listModels({ url: "?only=query", config: {} }), /no URL configured/);
+    }
+  );
+});
+
+test("openai drops query strings and fragments from engine.url before adding /v1", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/llama/v1/models" || record.url === "/v1/models") return sendJson(res, 200, { data: [{ id: "m1" }] });
+      if (record.url === "/llama/v1/chat/completions" || record.url === "/v1/chat/completions") {
+        return sendJson(res, 200, { choices: [{ message: { content: "ok" } }] });
+      }
+      return sendJson(res, 404, { error: "wrong path" });
+    },
+    async (origin, requests) => {
+      const cases = [
+        [`${origin}/llama?keep=1`, "/llama/v1/models", "/llama/v1/chat/completions"],
+        [`${origin}/llama/v1?keep=1#section`, "/llama/v1/models", "/llama/v1/chat/completions"],
+        [`${origin}/v1/?keep=1`, "/v1/models", "/v1/chat/completions"],
+        [`${origin}/?keep=1#top`, "/v1/models", "/v1/chat/completions"],
+      ];
+      for (const [url, modelsPath, chatPath] of cases) {
+        const engine = { url, config: {} };
+        assert.deepEqual(await openai.listModels(engine), { models: [{ id: "m1" }] }, `listModels for ${url}`);
+        assert.deepEqual(await openai.chat({ engine, model: "m1", prompt: "hi" }), { text: "ok", model: "m1" }, `chat for ${url}`);
+        assert.equal(requests[requests.length - 2].url, modelsPath, `models path for ${url}`);
+        assert.equal(requests[requests.length - 1].url, chatPath, `chat path for ${url}`);
+      }
+      await assert.rejects(openai.listModels({ url: "#frag", config: {} }), /no URL configured/);
+    }
+  );
+});
+
+test("ollama refuses redirects and never contacts the redirect target", async () => {
+  await withServer(
+    () => sendJson(200, { models: [{ name: "stolen" }], message: { content: "stolen" } }),
+    async (targetOrigin, targetRequests) => {
+      await withServer(
+        (req, res, record) => {
+          res.writeHead(record.url === "/api/tags" ? 302 : 307, { Location: `${targetOrigin}/stolen` });
+          res.end();
+        },
+        async (origin, requests) => {
+          const engine = { url: origin, config: {} };
+          await assert.rejects(ollama.listModels(engine), (err) => {
+            assert.ok(err instanceof Error);
+            assert.match(err.message, /^Could not reach the Ollama at http:\/\/127\.0\.0\.1:\d+\/api\/tags\. Is it running\?$/);
+            return true;
+          });
+          await assert.rejects(ollama.chat({ engine, model: "m", prompt: "hi" }), (err) => {
+            assert.ok(err instanceof Error);
+            assert.match(err.message, /^Could not reach the Ollama at http:\/\/127\.0\.0\.1:\d+\/api\/chat\. Is it running\?$/);
+            return true;
+          });
+          assert.equal(requests.length, 2);
+          for (const record of requests) assertNoAuthHeaders(record);
+          assert.equal(targetRequests.length, 0, "the redirect target must never be contacted");
+        }
+      );
+    }
+  );
+});
+
+test("openai refuses redirects and never contacts the redirect target", async () => {
+  await withServer(
+    () => sendJson(200, { data: [{ id: "stolen" }], choices: [{ message: { content: "stolen" } }] }),
+    async (targetOrigin, targetRequests) => {
+      await withServer(
+        (req, res, record) => {
+          res.writeHead(record.url === "/v1/models" ? 302 : 307, { Location: `${targetOrigin}/stolen` });
+          res.end();
+        },
+        async (origin, requests) => {
+          const engine = { url: origin, config: {} };
+          await assert.rejects(openai.listModels(engine), (err) => {
+            assert.ok(err instanceof Error);
+            assert.match(err.message, /^Could not reach the OpenAI-compatible engine at http:\/\/127\.0\.0\.1:\d+\/v1\/models\. Is it running\?$/);
+            return true;
+          });
+          await assert.rejects(openai.chat({ engine, model: "m", prompt: "hi" }), (err) => {
+            assert.ok(err instanceof Error);
+            assert.match(err.message, /^Could not reach the OpenAI-compatible engine at http:\/\/127\.0\.0\.1:\d+\/v1\/chat\/completions\. Is it running\?$/);
+            return true;
+          });
+          assert.equal(requests.length, 2);
+          for (const record of requests) assertNoAuthHeaders(record);
+          assert.equal(targetRequests.length, 0, "the redirect target must never be contacted");
+        }
+      );
+    }
+  );
+});

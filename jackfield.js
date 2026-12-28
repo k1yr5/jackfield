@@ -2757,10 +2757,15 @@ function timeoutFor(value, fallback, engine) {
   return fallback;
 }
 
-// engine.url is already normalized (no trailing slash); a base path such as /llama is kept
-// and the Ollama endpoints are appended to it.
+// engine.url is already normalized (no trailing slash); a base path such as /llama is kept and
+// the Ollama endpoints are appended to it. A query string or fragment (for example from a URL
+// copied out of a browser tab) is dropped: endpoints are joined onto the path, so keeping it
+// would corrupt every request.
 function apiBase(engine) {
-  const base = String((engine && engine.url) || "").trim().replace(/\/+$/, "");
+  const base = String((engine && engine.url) || "")
+    .trim()
+    .replace(/[?#][\s\S]*$/, "")
+    .replace(/\/+$/, "");
   if (!base) throw new Error("The Ollama engine has no URL configured.");
   return base;
 }
@@ -2812,14 +2817,15 @@ async function chat(input) {
   messages.push({ role: "user", content: prompt });
 
   const temp = optionNumber(temperature, DEFAULT_TEMPERATURE, "temperature");
-  const max = optionNumber(maxTokens, DEFAULT_MAX_TOKENS, "maxTokens");
+  // Floor before validating so a fraction such as 0.5 cannot slip through as num_predict: 0.
+  const max = Math.floor(optionNumber(maxTokens, DEFAULT_MAX_TOKENS, "maxTokens"));
   if (max <= 0) throw new Error("Ollama chat option maxTokens must be greater than zero.");
 
   const body = {
     model: modelName,
     stream: false,
     messages,
-    options: { temperature: temp, num_predict: Math.floor(max) },
+    options: { temperature: temp, num_predict: max },
   };
 
   const { json } = await fetchJson(joinUrl(base, "/api/chat"), {
@@ -2884,8 +2890,13 @@ function timeoutFor(value, fallback, engine) {
 
 // engine.url may be the server root (http://host:8080), a path prefix (http://host:8080/llama)
 // or already end in /v1. Path prefixes are preserved; /v1 is appended only when missing.
+// A query string or fragment (for example from a URL copied out of a browser tab) is dropped:
+// endpoints are joined onto the path, so keeping it would corrupt every request.
 function apiBase(engine) {
-  const base = String((engine && engine.url) || "").trim().replace(/\/+$/, "");
+  const base = String((engine && engine.url) || "")
+    .trim()
+    .replace(/[?#][\s\S]*$/, "")
+    .replace(/\/+$/, "");
   if (!base) throw new Error("The OpenAI-compatible engine has no URL configured.");
   if (/\/v1$/i.test(base)) return base;
   return base + "/v1";
@@ -2958,14 +2969,15 @@ async function chat(input) {
   messages.push({ role: "user", content: prompt });
 
   const temp = optionNumber(temperature, DEFAULT_TEMPERATURE, "temperature");
-  const max = optionNumber(maxTokens, DEFAULT_MAX_TOKENS, "maxTokens");
+  // Floor before validating so a fraction such as 0.5 cannot slip through as max_tokens: 0.
+  const max = Math.floor(optionNumber(maxTokens, DEFAULT_MAX_TOKENS, "maxTokens"));
   if (max <= 0) throw new Error(`${LABEL} chat option maxTokens must be greater than zero.`);
 
   const body = {
     model: modelName,
     messages,
     temperature: temp,
-    max_tokens: Math.floor(max),
+    max_tokens: max,
   };
 
   const { json } = await fetchJson(joinUrl(base, "chat/completions"), {
