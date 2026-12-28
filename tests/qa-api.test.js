@@ -61,7 +61,11 @@ function startBundle(args = [], env = {}) {
   });
   let out = "";
   let err = "";
+  let exitInfo = null;
   child.stderr.on("data", (d) => (err += d));
+  child.once("exit", (code, signal) => {
+    exitInfo = { code, signal, at: new Date().toISOString() };
+  });
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("bundle did not print its banner: " + out + err)), 10000);
     child.stdout.on("data", (d) => {
@@ -69,19 +73,29 @@ function startBundle(args = [], env = {}) {
       const m = out.match(/local\s+http:\/\/127\.0\.0\.1:(\d+)/);
       if (m) {
         clearTimeout(timer);
-        resolve({
+        const port = Number(m[1]);
+        const handle = {
           child,
-          port: Number(m[1]),
+          port,
           dataDir,
           banner: () => out,
           stderr: () => err,
+          exitInfo: () => exitInfo,
           stop: () =>
             new Promise((done) => {
-              if (child.exitCode !== null) return done();
-              child.once("exit", () => done());
+              if (child.exitCode !== null) {
+                bundlesByPort.delete(port);
+                return done();
+              }
+              child.once("exit", () => {
+                bundlesByPort.delete(port);
+                done();
+              });
               child.kill();
             }),
-        });
+        };
+        bundlesByPort.set(port, handle);
+        resolve(handle);
       }
     });
     child.once("exit", (code) => {
@@ -89,6 +103,18 @@ function startBundle(args = [], env = {}) {
       reject(new Error("bundle exited early with code " + code + ": " + err));
     });
   });
+}
+
+// After the banner is printed, a bundle that dies (crash or external kill) would otherwise only
+// surface as a bare ECONNREFUSED. Attach its exit code, signal and last stderr to request errors.
+const bundlesByPort = new Map();
+function bundleDiagnostics(port) {
+  const b = bundlesByPort.get(port);
+  if (!b) return "";
+  const info = b.exitInfo();
+  if (!info) return "";
+  const tail = b.stderr().trim().slice(-2000);
+  return ` [bundle exited code=${info.code} signal=${info.signal} at ${info.at}; stderr: ${tail || "(empty)"}]`;
 }
 
 function request(port, method, urlPath, { headers = {}, body } = {}) {
@@ -106,7 +132,11 @@ function request(port, method, urlPath, { headers = {}, body } = {}) {
         resolve({ status: res.statusCode, headers: res.headers, buf, text, json });
       });
     });
-    req.on("error", reject);
+    req.on("error", (err) => {
+      const extra = bundleDiagnostics(port);
+      if (extra) err.message += extra;
+      reject(err);
+    });
     if (body !== undefined) req.write(body);
     req.end();
   });
