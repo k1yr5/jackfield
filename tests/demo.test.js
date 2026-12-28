@@ -1781,7 +1781,8 @@ test("chat reply instructions without a message address the recipient by name an
 
   const role = await demo.chat({ prompt: "Write a calm reply to my landlord about the broken heater." });
   assert.match(role.text, /^Draft reply\n/);
-  assert.ok(role.text.includes("To my landlord, thank you for the note about the broken heater — I have read it and want to give it a proper answer."));
+  assert.ok(role.text.includes("Dear landlord, thank you for the note about the broken heater — I have read it and want to give it a proper answer."));
+  assert.ok(!role.text.includes("To my landlord"));
   assert.ok(!role.text.includes("Write a calm reply"));
   const roleBody = role.text.split("\n\n")[1];
   assert.equal(roleBody.split(/(?<=[.!?])\s+/).filter(Boolean).length, 3);
@@ -1801,8 +1802,26 @@ test("chat reply instructions without a message address the recipient by name an
 
   const generic = await demo.chat({ prompt: "Can you write a reply to the team?" });
   assert.match(generic.text, /^Draft reply\n/);
-  assert.ok(generic.text.includes("To the team, thank you for your note — "));
+  assert.ok(generic.text.includes("Hi team, thank you for your note — "));
+  assert.ok(!generic.text.includes("To the team"));
   assert.ok(!generic.text.includes("about team"));
+
+  // Role recipients take a letter-style salutation instead of an address label: a group keeps
+  // its wording after "Hi", any other role drops "my/the/a" and follows "Dear".
+  const billing = await demo.chat({ prompt: "Draft a reply to the billing team about the late invoice." });
+  assert.ok(billing.text.includes("Dear billing team, thank you for the note about the late invoice — "));
+  const everyone = await demo.chat({ prompt: "Reply to everyone about the schedule change." });
+  assert.ok(everyone.text.includes("Hi everyone, thank you for the note about the schedule change — "));
+  const bareLandlord = await demo.chat({ prompt: "Reply to landlord about the broken heater." });
+  assert.ok(bareLandlord.text.includes("Dear landlord, thank you for the note about the broken heater — "));
+  const roleList = await demo.chat({ prompt: "Write a reply to the customer who complained about the late delivery" });
+  assert.ok(roleList.text.includes("Dear customer, "));
+  assert.ok(!roleList.text.includes("To the customer"));
+  for (const prompt of ["Write a calm reply to my landlord about the broken heater.", "Can you write a reply to the team?", "Draft a polite reply to a client who is asking for a refund after 40 days"]) {
+    const first = await demo.chat({ prompt });
+    assert.equal((await demo.chat({ prompt })).text, first.text, `deterministic for: ${prompt}`);
+    assert.ok(!/\bTo (?:my|the|a|our) /.test(first.text), `no address label for: ${prompt}`);
+  }
 
   // Weird recipients and empty prompts still produce a calm, non-empty draft.
   for (const prompt of ["Write a reply to the customer who complained about the late delivery", "Write a reply", ""]) {
@@ -2095,7 +2114,7 @@ test("chat reply drafts name the recipient when a participle clause follows the 
 test("chat reply drafts drop relative clauses from the recipient and greet a named person", async () => {
   const client = await demo.chat({ prompt: "Draft a polite reply to a client who is asking for a refund after 40 days" });
   assert.match(client.text, /^Draft reply\n/);
-  assert.ok(client.text.includes("To a client, thank you for your note — "));
+  assert.ok(client.text.includes("Dear client, thank you for your note — "));
   assert.ok(!/who is|asking/i.test(client.text));
   assert.ok(!client.text.includes("a client who"));
 
@@ -2277,7 +2296,7 @@ test("chat drafts replies for prompt-level reply phrasings and never greets the 
   const possessive = await demo.chat({ prompt: "Reply to Sam's email." });
   assert.match(possessive.text, /^Draft reply\n\nHi Sam, thank you for your note/, "greets Sam, not Sam's email");
   const relative = await demo.chat({ prompt: "Can you help me write a reply to a customer whose order is late?" });
-  assert.match(relative.text, /^Draft reply\n\nTo a customer, thank you for your note/, "keeps the role recipient");
+  assert.match(relative.text, /^Draft reply\n\nDear customer, thank you for your note/, "keeps the role recipient");
   const note = await demo.chat({ prompt: "Write a note about the meeting." });
   assert.ok(!note.text.startsWith("Draft reply"), "a plain note request is not a reply draft");
 });

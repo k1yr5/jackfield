@@ -1485,6 +1485,18 @@ const REPLY_OBJECT_RECIPIENT =
   /^(?:(?:this|that|these|those|the|a|an|my|your|our|their|his|her|its|some|any)\s+)?(?:e-?mails?|messages?|notes?|letters?|texts?|repl(?:y|ies)|responses?|requests?|complaints?|inquir(?:y|ies)|enquir(?:y|ies)|questions?|one)(?:\s+(?:below|above|here|for\s+me|in\s+question|attached))?$|^(?:this|that|it)$/i;
 // "Reply to Sam's email" greets Sam, not "Sam's email".
 const REPLY_POSSESSIVE = /^([A-Z][\w'’-]+)(?:'s|’s)\s+(?:e-?mails?|messages?|notes?|letters?|repl(?:y|ies)|responses?|requests?|questions?|texts?)$/;
+// A recipient that is a role rather than a person ("my landlord", "the team", "a client")
+// takes a role salutation. "To my landlord," reads like an address label; "Dear landlord,"
+// and "Hi team," read like the opening of a letter.
+const REPLY_GROUP_ROLE =
+  /^(?:team|everyone|all|folks|friends|there|both|guys|gang|family|neighbou?rs|colleagues|customers|clients|tenants|residents|members)(?:\s+(?:and\s+\w+|members?))?$/i;
+const REPLY_LEADING_DETERMINER =
+  /^(?:the|my|our|your|their|his|her|its|a|an|this|that|these|those|some|any)\s+/i;
+
+function roleGreeting(recipient) {
+  const role = recipient.replace(REPLY_LEADING_DETERMINER, "").trim() || recipient;
+  return REPLY_GROUP_ROLE.test(role) ? `Hi ${role}, ` : `Dear ${role}, `;
+}
 
 function replyAddress(instruction) {
   const s = collapse(instruction);
@@ -1557,7 +1569,7 @@ function replyDraft(prompt) {
   const subject = gist
     ? { name: "", recipient: "", topic: "", addressed: false }
     : replyAddress(splitSentences(cleanText(prompt))[0] || "");
-  const hello = subject.name ? `Hi ${subject.name}, ` : subject.recipient ? `To ${subject.recipient}, ` : "";
+  const hello = subject.name ? `Hi ${subject.name}, ` : subject.recipient ? roleGreeting(subject.recipient) : "";
   const closing = [
     "I will look into the details and get back to you shortly.",
     "If anything is urgent before then, just say so and I will move it to the front.",

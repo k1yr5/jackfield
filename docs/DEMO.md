@@ -117,12 +117,12 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    invoice." opens "Hi J. Smith, …", a trailing participle clause is dropped so "Draft an email to
    Sam thanking him for the quick turnaround." opens "Hi Sam, …", a relative clause after the
    recipient is dropped the same way ("Draft a polite reply to a client who is asking for a
-   refund after 40 days" opens "To a client, …", "Draft a reply to Dana who is asking for an
-   update" opens "Hi Dana, …"), "Reply to Sam's email." greets Sam rather than "Sam's email", and a
-   role recipient keeps its
-   wording ("To my landlord,
-   thank you for the note about the broken heater — …", "To the team, thank you for your note
-   — …"). A recipient that names the message itself ("this message", "the email below", "Reply
+   refund after 40 days" opens "Dear client, …", "Draft a reply to Dana who is asking for an
+   update" opens "Hi Dana, …"), and "Reply to Sam's email." greets Sam rather than "Sam's email".
+   A role recipient takes a letter-style salutation instead of an address label: "my landlord",
+   "the customer" and "a client" drop the leading "my/the/a" and open "Dear landlord, thank you
+   for the note about the broken heater — …", "Dear billing team, …"). Short group words greet
+   with "Hi" instead ("Hi team, thank you for your note — …", "Hi everyone, …"). A recipient that names the message itself ("this message", "the email below", "Reply
    to this:") is never greeted ("Thank you for your note — …"). A trailing request ("… and ask for a follow-up", ", please") is not part of the
    topic, and anything after "about"/"regarding" the recipient is never listed back as loose
    keywords. Abbreviations such as "Dr.", "Ms.", "e.g." and single-letter initials do not end a
