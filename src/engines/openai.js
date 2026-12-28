@@ -38,12 +38,42 @@ function timeoutFor(value, fallback, engine) {
 // People also paste the endpoint a server prints in its UI ("Use this URL:
 // http://localhost:1234/v1/chat/completions"), so a trailing /v1 endpoint suffix
 // (/chat/completions, /completions, /models, /embeddings, /responses) is dropped only when
-// it directly follows /v1 - the canonical endpoint form. Real proxy prefixes that merely share
+// it directly follows /v1 - the canonical endpoint form. Chained suffixes such as
+// /v1/chat/completions/v1/models are peeled from the end in one linear pass, the same way
+// the Ollama adapter strips its pasted endpoints. Real proxy prefixes that merely share
 // those names (http://host/models, http://host/llama/chat/completions) are kept as base paths.
 // A trailing /v1 in any letter case is normalized to lowercase. A
 // query string or fragment (for example from a URL copied out of a browser tab) is dropped:
 // endpoints are joined onto the path, so keeping it would corrupt every request. Suffix work
 // happens on the path only, never on the host, so a host called "v1" stays intact.
+const ENDPOINT_SEGMENTS = new Set(["completions", "models", "embeddings", "responses"]);
+
+function stripEndpointSuffix(path) {
+  const segments = path.split("/");
+  const lower = segments.map((s) => s.toLowerCase());
+  let end = segments.length;
+  for (;;) {
+    while (end > 1 && segments[end - 1] === "") end--;
+    // "/v1/chat/completions": the two endpoint segments after /v1.
+    if (
+      end - 3 > 0 &&
+      lower[end - 3] === "v1" &&
+      lower[end - 2] === "chat" &&
+      lower[end - 1] === "completions"
+    ) {
+      end -= 3;
+      continue;
+    }
+    // "/v1/models" and friends: one endpoint segment after /v1.
+    if (end - 2 > 0 && lower[end - 2] === "v1" && ENDPOINT_SEGMENTS.has(lower[end - 1])) {
+      end -= 2;
+      continue;
+    }
+    break;
+  }
+  return segments.slice(0, end).join("/");
+}
+
 function apiBase(engine) {
   let base = String((engine && engine.url) || "")
     .trim()
@@ -54,7 +84,7 @@ function apiBase(engine) {
   const authority = m ? m[1] : "";
   let path = m ? m[2] || "" : base;
   if (authority) {
-    path = path.replace(/\/v1\/(?:chat\/completions|completions|models|embeddings|responses)$/i, "/v1");
+    path = stripEndpointSuffix(path);
   } else {
     // A relative leftover such as "/models" or "/chat/completions" is not an address.
     path = path.replace(/\/(?:chat\/completions|models)$/i, "");

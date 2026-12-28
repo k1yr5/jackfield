@@ -982,6 +982,12 @@ test("openai tolerates pasted /v1 endpoints and keeps prefixes that look like en
         [`${origin}/llama/v1/chat/completions`, "/llama/v1/models", "/llama/v1/chat/completions"],
         [`${origin}/llama/V1/models?copied=1`, "/llama/v1/models", "/llama/v1/chat/completions"],
         [`${origin}/llama/v1/responses?copied=1`, "/llama/v1/models", "/llama/v1/chat/completions"],
+        // Chained pasted endpoints are peeled from the end until only the base path remains.
+        [`${origin}/v1/chat/completions/v1/models`, "/v1/models", "/v1/chat/completions"],
+        [`${origin}/v1/models/V1/Completions?x=1`, "/v1/models", "/v1/chat/completions"],
+        [`${origin}/v1/responses/v1/models/`, "/v1/models", "/v1/chat/completions"],
+        [`${origin}/llama/v1/models/v1/responses`, "/llama/v1/models", "/llama/v1/chat/completions"],
+        [`${origin}/models/v1/chat/completions`, "/models/v1/models", "/models/v1/chat/completions"],
         [`${origin}/V1`, "/v1/models", "/v1/chat/completions"],
         [`${origin}/llama/V1/`, "/llama/v1/models", "/llama/v1/chat/completions"],
         // Prefixes that merely share an endpoint's name are real base paths, not pasted endpoints.
