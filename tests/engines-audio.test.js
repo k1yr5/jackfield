@@ -1294,6 +1294,40 @@ test("listModels: honours the short timeout and rejects when the engine does not
   await assert.rejects(listModels({ url: "" }, "stt"), /no URL configured/i);
 });
 
+test("listModels: a timeout or dropped connection while the body is streaming rejects instead of falling back", async () => {
+  let calls = 0;
+  await withServer(
+    (req, res) => {
+      calls++;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.write('{"data": [{"id": "partial');
+      if (calls === 2) {
+        // Second request: the connection drops after the headers and part of the JSON.
+        const timer = setTimeout(() => res.destroy(), 20);
+        res.on("close", () => clearTimeout(timer));
+      }
+      // First request never ends: the body stalls until the timeout aborts it.
+    },
+    async (origin) => {
+      const started = Date.now();
+      await assert.rejects(listModels({ url: origin }, "tts", { timeoutMs: 80 }), (err) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /stopped answering while sending its reply/);
+        assert.equal(err.code, "ETIMEOUT");
+        return true;
+      });
+      assert.ok(Date.now() - started < 600, "rejects before the stalled body completes");
+
+      await assert.rejects(listModels({ url: origin }, "stt", { timeoutMs: 2000 }), (err) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /closed the connection before replying/);
+        assert.equal(err.code, "ECONNRESET");
+        return true;
+      });
+    }
+  );
+});
+
 test("URL validation: missing, wrong-scheme and malformed engine URLs fail fast before any request", async () => {
   const file = { buffer: Buffer.from("RIFF....WAVE"), filename: "clip.wav", mime: "audio/wav" };
   const cases = [

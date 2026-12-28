@@ -3095,6 +3095,14 @@ async function listModels(engine, capability, options = {}) {
     return { models };
   } catch (err) {
     if (err && (err.code === "ECONNREFUSED" || err.code === "ETIMEOUT")) throw err;
+    // http.js reports a timeout or dropped connection while the reply body is still being read
+    // as a plain Error without a code. Treat that as a transport failure too: a half-sent
+    // /v1/models reply must not make a stalled engine look online with fallback models.
+    const message = err && typeof err.message === "string" ? err.message : "";
+    if (/ (?:stopped answering while sending its reply|closed the connection before replying)\.$/.test(message)) {
+      if (!err.code) err.code = / stopped answering while sending its reply\.$/.test(message) ? "ETIMEOUT" : "ECONNRESET";
+      throw err;
+    }
     return fallback();
   }
 }
