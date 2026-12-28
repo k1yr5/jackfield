@@ -11,8 +11,9 @@ The first release: one file that connects the local engines you already run.
 ### Added
 
 - **Single-file server.** `jackfield.js` runs with Node.js 22.5 or newer and has zero npm
-  dependencies. On Node 22.5–22.12, start it with `node --experimental-sqlite jackfield.js`
-  because `node:sqlite` is behind that flag until Node 22.13; newer Node versions need no flag.
+  dependencies. On Node 22.5–22.12 and 23.0–23.3, start it with
+  `node --experimental-sqlite jackfield.js` because `node:sqlite` is behind that flag there;
+  Node 22.13+, 23.4+ and 24 LTS need no flag.
   It serves the page, the JSON API and the server-sent events stream from one
   process and stores everything in SQLite through Node's built-in `node:sqlite`.
 - **Command line.** `--port` (default 4340, `0` picks a free port), `--host` (default
@@ -60,8 +61,9 @@ The first release: one file that connects the local engines you already run.
   check that works with or without a supplied token, a Compose file, a hardened systemd unit
   that creates its data directory on first start, and an install script with optional SHA-256
   verification of the download, `--help` usage text and rejection of unknown options before
-  anything is downloaded. Continuous integration covers the build check, the tests, the
-  installer, a single-file smoke run and a container build.
+  anything is downloaded. Installer next-step hints include `--experimental-sqlite` on Node
+  22.5–22.12 and 23.0–23.3, and `VERSION` rejects `..` anywhere. Continuous integration covers
+  the build check, the tests, the installer, a single-file smoke run and a container build.
 - **Documentation.** README, `docs/WHY.md`, `docs/USAGE.md`, `docs/ENGINES.md`, `docs/FAQ.md`,
   `docs/SPEC.md`, contributing guide, code of conduct and issue forms.
 

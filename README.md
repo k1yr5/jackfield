@@ -69,9 +69,9 @@ Real captures of `node jackfield.js --demo` on a fresh data directory.
 
 ## Try it in 30 seconds
 
-You need Node.js 22.5 or newer. Nothing to install. On Node 22.5–22.12, `node:sqlite` still
-sits behind a flag, so start it as `node --experimental-sqlite jackfield.js`; Node 22.13 or newer
-(including 24 LTS) needs no flag.
+You need Node.js 22.5 or newer. Nothing to install. On Node 22.5–22.12 and 23.0–23.3,
+`node:sqlite` still sits behind a flag, so start it as `node --experimental-sqlite jackfield.js`;
+Node 22.13+, 23.4+ and 24 LTS need no flag.
 
 ```bash
 git clone https://github.com/k1yr5/jackfield.git
@@ -81,7 +81,7 @@ node jackfield.js --demo
 ```
 
 Or copy the single file `jackfield.js` anywhere and run `node jackfield.js --demo` (with
-`--experimental-sqlite` on Node 22.5–22.12).
+`--experimental-sqlite` on Node 22.5–22.12 or 23.0–23.3).
 
 `--demo` uses built-in simulated engines and never contacts a real one. Open **Pipelines**, pick
 a starter such as *Voice memo → summary* or *Prompt → image*, and press **Run**. Data lands in

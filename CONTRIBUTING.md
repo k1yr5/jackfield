@@ -8,9 +8,10 @@ it that way: one readable file, no dependencies, fewer surprises.
 - **Zero npm dependencies.** Not in the runtime, not in the build, not in tests. Everything uses
   Node's standard library and `fetch`.
 - **Node.js 22.5 or newer.** The code relies on `node:sqlite` and works with CommonJS in `src/`.
-  On Node 22.5–22.12, `node:sqlite` needs `--experimental-sqlite` on the command line (for
-  example `node --experimental-sqlite jackfield.js --demo` and
-  `node --experimental-sqlite --test`); Node 22.13 or newer needs no flag. CI runs on Node 24.
+  On Node 22.5–22.12 and 23.0–23.3, `node:sqlite` needs `--experimental-sqlite` on the command
+  line (for example `node --experimental-sqlite jackfield.js --demo` and
+  `node --experimental-sqlite --test`); Node 22.13+, 23.4+ and 24 LTS need no flag. CI runs on
+  Node 24.
 - **No external assets.** No CDN, no third-party fonts or images in the page. The UI is served
   from the single file.
 - **Never edit built files by hand.** `jackfield.js` and `src/ui/bundle.js` are produced by

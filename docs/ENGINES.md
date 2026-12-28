@@ -23,8 +23,9 @@ All requests go through one small `fetch` layer with these shared rules:
   joined onto it. Query strings (`?…`) and fragments (`#…`) are dropped, and suffixes are
   stripped from the path only, never from the host name, so a host literally called `v1`
   (`http://v1:8080`) still works. Within that, each family has its own rule:
-  - `openai`: a trailing `/chat/completions` or `/models` is dropped only when it directly
-    follows `/v1`, so `http://localhost:1234/v1/chat/completions`, `…/v1/models` and `…/v1`
+  - `openai`: a trailing `/chat/completions`, `/completions`, `/models`, `/embeddings` or
+    `/responses` is dropped only when it directly follows `/v1`, so
+    `http://localhost:1234/v1/chat/completions`, `…/v1/models`, `…/v1/embeddings` and `…/v1`
     all resolve to the same `/v1` base. A trailing `/v1` in any letter case is normalized to
     lowercase, and `/v1` is appended only when it is missing. Paths that merely share those
     names (`http://host:8080/models`, `http://host:8080/llama/chat/completions`) are kept as
@@ -33,8 +34,9 @@ All requests go through one small `fetch` layer with these shared rules:
     dropped, a trailing `/v1` is normalized to lowercase, and `/v1` is appended when missing.
     So `http://127.0.0.1:8880`, `…/v1` and `…/v1/audio/speech` all reach the same speech
     endpoint, and path prefixes such as `http://host:8880/tts` are kept.
-  - `ollama` is tolerant in its own way: it drops a pasted trailing whole segment `/api`, `/api/tags`,
-    `/api/chat`, `/v1`, `/v1/chat/completions` or `/v1/models` (repeatedly, in any letter case),
+  - `ollama` is tolerant in its own way: it drops a pasted trailing whole segment `/api`,
+    `/api/tags`, `/api/chat`, `/api/generate`, `/v1`, `/v1/chat/completions` or `/v1/models`
+    (repeatedly, in any letter case),
     then joins `/api/...`, keeping path prefixes such as `http://host:11434/ollama`. So an
     address copied from Ollama's docs, `http://127.0.0.1:11434/api` or `…/v1`, still reaches the
     native `/api/tags` and `/api/chat`; lookalike prefixes such as `/llama/apiary` or
@@ -121,8 +123,9 @@ unreachable port marks the engine offline with the reason.
 - Default port **11434** (`ollama serve`). Ollama accepts `127.0.0.1` and `localhost`; on some
   setups it binds IPv4 only, so prefer `http://127.0.0.1:11434`.
 - Pasted addresses are fine. `http://127.0.0.1:11434/v1`, `…/v1/chat/completions`, `…/v1/models`,
-  `…/api`, `…/api/tags` and `…/api/chat` all resolve to the same native `/api/tags` and `/api/chat`
-  calls (see Base URLs above). jackfield always uses Ollama's native API, never its `/v1` layer.
+  `…/api`, `…/api/tags`, `…/api/chat` and `…/api/generate` all resolve to the same native
+  `/api/tags` and `/api/chat` calls (see Base URLs above). jackfield always uses Ollama's native
+  API, never its `/v1` layer.
 - Model names include the tag (`llama3.2:3b`, `qwen2.5:7b-instruct`). A name without a tag works
   only if that exact tag exists.
 - The first request after a model has been idle includes the load time, so set a generous
@@ -178,10 +181,11 @@ text at all, or a content value of any other type, is an error rather than an em
   `http://host:8080/llama/v1/models` and `http://host:8080/llama/v1/chat/completions`.
 - **Pasted endpoint URLs are fine.** Servers often print the full endpoint in their UI or logs
   (`http://localhost:1234/v1/chat/completions`). jackfield trims the URL, drops a trailing
-  `/chat/completions` or `/models` when it directly follows `/v1`, removes trailing slashes and
-  any `?query` or `#fragment`, normalizes a trailing `/v1` to lowercase and appends `/v1` only
-  when it is missing. The same base is used for both the model list and chat, so root URLs, `/v1`
-  URLs and full `/v1/...` endpoint URLs all work. A path that only looks like an endpoint
+  `/chat/completions`, `/completions`, `/models`, `/embeddings` or `/responses` when it directly
+  follows `/v1`, removes trailing slashes and any `?query` or `#fragment`, normalizes a trailing
+  `/v1` to lowercase and appends `/v1` only when it is missing. The same base is used for both
+  the model list and chat, so root URLs, `/v1` URLs and full `/v1/...` endpoint URLs all work.
+  A path that only looks like an endpoint
   (`http://host:8080/models`, `http://host:8080/llama/chat/completions`) is kept as a prefix and
   called as `…/models/v1/models` or `…/llama/chat/completions/v1/models`. Suffix handling works
   on the path only, so a host named `v1` stays intact. The `stt` and `tts` kinds have their own
@@ -230,7 +234,11 @@ three letters is lowercased (`EN` → `en`), and a locale tag is reduced to its 
 other value, such as `english` or `auto-detect`, is passed through trimmed and untouched.
 
 jackfield reads the top-level `text` (a string, or a number such as `0`, converted to a
-string) and stores it as the step's text. The multipart body is assembled by hand (one file
+string) and stores it as the step's text. If a reply has no usable `text` but carries an error
+payload in `error` or `detail` — a plain string, or an object with a string `message` or
+`detail` — the step fails with `transcribe: the engine reported an error: …`, keeping the
+reason to 200 characters. A real transcript, including an empty string, still wins. The
+multipart body is assembled by hand (one file
 part, text parts for the fields, a random boundary checked against the payload so it cannot
 collide with the content) so there are no dependencies. Only the file's base name is sent as
 the filename, never a directory path.

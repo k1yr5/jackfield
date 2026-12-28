@@ -11,17 +11,19 @@ model), not jackfield. With `--demo` you need no models and no GPU at all.
 
 ### Which Node.js version do I need?
 
-Node.js 22.5 or newer. One wrinkle: `node:sqlite` shipped in 22.5 behind a flag and became
-available without one in Node 22.13. If you are on Node 22.5 through 22.12, start jackfield as
+Node.js 22.5 or newer. One wrinkle: `node:sqlite` shipped in 22.5 behind a flag and did not
+become unflagged until Node 22.13 — and on the 23.x line only in Node 23.4. On Node 22.5 through
+22.12 and on Node 23.0 through 23.3, start jackfield as
 `node --experimental-sqlite jackfield.js` (or set it in `NODE_OPTIONS`); otherwise Node fails
-before jackfield starts with a message about `node:sqlite`. Node 22.13 or newer, including
-24 LTS, runs `node jackfield.js` with no flags. Node 24 or newer is the smoothest choice.
+before jackfield starts with a message about `node:sqlite`. Node 22.13 or newer, Node 23.4 or
+newer, and Node 24 LTS run `node jackfield.js` with no flags. Node 24 LTS is the smoothest choice.
 
 ### How do I install it on a Linux machine?
 
 Run `sh scripts/install.sh` from a checkout, or fetch the script first
 (`curl -fsSLo install.sh https://raw.githubusercontent.com/k1yr5/jackfield/main/scripts/install.sh`).
-It downloads `jackfield.js` for `main` (or `VERSION=v0.1.0`) from the repository, puts it at
+It downloads `jackfield.js` for `main` (or `VERSION=v0.1.0`; the value may contain letters,
+digits, `.`, `_` and `-` only, with no `..`) from the repository, puts it at
 `/usr/local/bin/jackfield` when that directory is writable and at `./jackfield.js` otherwise
 (`DEST=<path>` overrides), and can check the file against `SHA256=<64 hex characters>` before
 installing. `sh scripts/install.sh --help` prints everything it accepts. It needs Node.js 22.5 or
@@ -192,9 +194,10 @@ expect rough edges and treat it as a small local tool rather than hardened infra
 
 ### Node stops with an error about `node:sqlite` — what now?
 
-You are on Node 22.5 through 22.12, where the module exists but is still behind a flag. Start
-jackfield as `node --experimental-sqlite jackfield.js` (or set
-`NODE_OPTIONS=--experimental-sqlite`), or move to Node 22.13 or newer, where no flag is needed.
+You are on Node 22.5 through 22.12 or Node 23.0 through 23.3, where the module exists but is
+still behind a flag. Start jackfield as `node --experimental-sqlite jackfield.js` (or set
+`NODE_OPTIONS=--experimental-sqlite`), or move to Node 22.13 or newer, Node 23.4 or newer, or
+Node 24 LTS, where no flag is needed.
 
 ### Port 4340 is already in use
 
@@ -230,8 +233,9 @@ default. Details are in [ENGINES.md](ENGINES.md#ollama--ollama).
 
 Yes. Register the prefix as the URL, for example `http://127.0.0.1:8080/llama` or
 `http://host:9000/models`, and jackfield calls `…/llama/v1/chat/completions` or
-`…/models/v1/chat/completions`. A URL copied from a server's UI in full `/v1/chat/completions` or
-`/v1/models` form is trimmed back to its `/v1` base, so you do not have to edit it by hand.
+`…/models/v1/chat/completions`. A URL copied from a server's UI in full `/v1/...` form — for
+example `/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/v1/embeddings` or
+`/v1/responses` — is trimmed back to its `/v1` base, so you do not have to edit it by hand.
 Only suffixes that directly follow `/v1` are treated as pasted endpoints; any other path is kept
 as a prefix.
 
@@ -256,7 +260,9 @@ The exact token rules are in [ENGINES.md](ENGINES.md#comfyui--comfyui).
 For `stt` and `tts`, an HTTP server that lacks a usable `/v1/models` route still counts as online
 with a placeholder model name. If a step then fails, check that the step's model (or the engine's
 `config.defaultModel`) matches what the server expects, and that the voice or language is one the
-server knows. A step `language` of `auto` is simply omitted (auto-detection), and locale tags
+server knows. For STT, when a server answers HTTP 200 with an error object (`error` or `detail`)
+instead of a transcript, the step reports that reason instead of a generic missing-text error.
+A step `language` of `auto` is simply omitted (auto-detection), and locale tags
 such as `en-US` or `zh_CN` are reduced to `en` or `zh` before sending, because faster-whisper
 rejects locale tags and whisper.cpp does not recognise them. whisper.cpp always uses the model it
 was started with; very old whisper.cpp builds
