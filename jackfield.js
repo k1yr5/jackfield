@@ -3176,11 +3176,14 @@ const LIST_TIMEOUT_MS = 4000;
 const DEFAULT_TEMPERATURE = 0.7;
 const DEFAULT_MAX_TOKENS = 1024;
 
+// Explicit timeoutMs wins, then engine.config.timeoutMs, then the default. Only positive finite
+// numbers (or numeric strings) count: booleans, arrays and objects are ignored instead of being
+// coerced (Number(true) is 1, which would cut every request down to the 50 ms floor).
 function timeoutFor(value, fallback, engine) {
-  const candidates = [value, engine && engine.config && engine.config.timeoutMs];
-  for (const raw of candidates) {
-    if (raw === undefined || raw === null || raw === "") continue;
-    const n = Number(raw);
+  for (const raw of [value, engine && engine.config && engine.config.timeoutMs]) {
+    let n = NaN;
+    if (typeof raw === "number") n = raw;
+    else if (typeof raw === "string" && raw.trim() !== "") n = Number(raw.trim());
     if (Number.isFinite(n) && n > 0) return Math.floor(n);
   }
   return fallback;
@@ -3334,11 +3337,14 @@ const LIST_TIMEOUT_MS = 4000;
 const DEFAULT_TEMPERATURE = 0.7;
 const DEFAULT_MAX_TOKENS = 1024;
 
+// Explicit timeoutMs wins, then engine.config.timeoutMs, then the default. Only positive finite
+// numbers (or numeric strings) count: booleans, arrays and objects are ignored instead of being
+// coerced (Number(true) is 1, which would cut every request down to the 50 ms floor).
 function timeoutFor(value, fallback, engine) {
-  const candidates = [value, engine && engine.config && engine.config.timeoutMs];
-  for (const raw of candidates) {
-    if (raw === undefined || raw === null || raw === "") continue;
-    const n = Number(raw);
+  for (const raw of [value, engine && engine.config && engine.config.timeoutMs]) {
+    let n = NaN;
+    if (typeof raw === "number") n = raw;
+    else if (typeof raw === "string" && raw.trim() !== "") n = Number(raw.trim());
     if (Number.isFinite(n) && n > 0) return Math.floor(n);
   }
   return fallback;

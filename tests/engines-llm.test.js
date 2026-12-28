@@ -1040,6 +1040,41 @@ test("listModels surfaces error payloads returned with HTTP 200", async () => {
   );
 });
 
+test("both adapters ignore junk timeoutMs values instead of coercing them", async () => {
+  await withServer(
+    async (req, res, record) => {
+      await sleep(120);
+      if (record.url === "/api/tags") return sendJson(res, 200, { models: [{ name: "m1" }] });
+      if (record.url === "/api/chat") return sendJson(res, 200, { message: { content: "ok" } });
+      if (record.url === "/v1/models") return sendJson(res, 200, { data: [{ id: "m1" }] });
+      return sendJson(res, 200, { choices: [{ message: { content: "ok" } }] });
+    },
+    async (origin) => {
+      const slowed = { url: origin, config: {} };
+      // Booleans, arrays and objects must not shorten the timeout (Number(true) === 1).
+      for (const junk of [true, false, [10], { ms: 10 }, "soon", "-5", 0, -10]) {
+        assert.deepEqual(await ollama.listModels(slowed, { timeoutMs: junk }), { models: [{ id: "m1", name: "m1" }] });
+        assert.deepEqual(await ollama.chat({ engine: slowed, model: "m1", prompt: "hi", timeoutMs: junk }), { text: "ok", model: "m1" });
+        assert.deepEqual(await openai.listModels(slowed, { timeoutMs: junk }), { models: [{ id: "m1" }] });
+        assert.deepEqual(await openai.chat({ engine: slowed, model: "m1", prompt: "hi", timeoutMs: junk }), { text: "ok", model: "m1" });
+      }
+      // Junk in engine.config.timeoutMs falls back to the default too; a real value in config wins over junk arguments.
+      const junkConfig = { url: origin, config: { timeoutMs: true } };
+      assert.deepEqual(await openai.listModels(junkConfig), { models: [{ id: "m1" }] });
+      const configured = { url: origin, config: { timeoutMs: 80 } };
+      await assert.rejects(
+        ollama.chat({ engine: configured, model: "m1", prompt: "hi", timeoutMs: "nope" }),
+        (err) => err.code === "ETIMEOUT" && /did not answer within 80 ms/.test(err.message)
+      );
+      // Numeric strings still work as an explicit timeout.
+      await assert.rejects(
+        openai.chat({ engine: slowed, model: "m1", prompt: "hi", timeoutMs: "5" }),
+        (err) => err.code === "ETIMEOUT" && /did not answer within 50 ms/.test(err.message)
+      );
+    }
+  );
+});
+
 test("openai refuses redirects and never contacts the redirect target", async () => {
   await withServer(
     () => sendJson(200, { data: [{ id: "stolen" }], choices: [{ message: { content: "stolen" } }] }),
