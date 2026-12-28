@@ -3002,8 +3002,8 @@ function sniffAudioMime(buf) {
 // never audio, even when the server forgot the Content-Type or sent application/octet-stream.
 // Real containers (RIFF, ID3, OggS, fLaC, EBML, ftyp) and raw PCM all carry non-printable
 // bytes in their first 512 bytes, so those are sniffed or accepted before this check applies.
-function looksLikeTextReply(buf) {
-  if (!buf || buf.length < 4) return false;
+function isPrintableTextReply(buf) {
+  if (!buf || buf.length === 0) return false;
   const head = buf.subarray(0, Math.min(buf.length, 512));
   for (let i = 0; i < head.length; i++) {
     const b = head[i];
@@ -3011,6 +3011,13 @@ function looksLikeTextReply(buf) {
     if (b < 0x20 || b > 0x7e) return false;
   }
   return true;
+}
+
+// Generic/missing content types keep a 4-byte sniff floor: one to three bytes carry no container
+// signature and an undeclared server may still answer with a tiny raw clip, so they fall back to
+// audio/wav. A declared container type has no such excuse: even "{}" or "ok\n" is a text error.
+function looksLikeTextReply(buf) {
+  return !!buf && buf.length >= 4 && isPrintableTextReply(buf);
 }
 
 // Returns the canonical audio mime, or "" when the reply is not audio (explicitly another
@@ -3025,7 +3032,7 @@ function resolveSpeakMime(rawContentType, audio) {
     // reply sent with a 200 and an audio label, not audio.
     if (canonical === "audio/pcm") return canonical;
     if (sniffAudioMime(audio) === canonical) return canonical;
-    if (looksLikeTextReply(audio)) return "";
+    if (isPrintableTextReply(audio)) return "";
     return canonical;
   }
   if (!type || GENERIC_BINARY_MIMES.has(type) || type.startsWith("audio/")) {
@@ -3238,7 +3245,7 @@ async function speak({ engine, model, text, voice, timeoutMs } = {}) {
   if (!mime) {
     const declared = normalizeMime(res.contentType, "");
     const got = declared ? printableType(res.contentType) : "";
-    const readable = /^text\/|json|xml/.test(got) || looksLikeTextReply(audio);
+    const readable = /^text\/|json|xml/.test(got) || isPrintableTextReply(audio);
     const preview = readable ? snippet(audio.subarray(0, 2048).toString("utf8"), 120) : "";
     throw new Error(`speak: the engine replied with ${got || "text"} instead of audio${preview ? ": " + preview : ""}`);
   }

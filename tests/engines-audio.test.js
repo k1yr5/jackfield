@@ -1977,6 +1977,64 @@ test("speak: a JSON or HTML error page sent as 200 with a declared audio type is
   );
 });
 
+test("speak: tiny printable error bodies under a declared audio type are rejected with a preview, not saved as audio", async () => {
+  let contentType = "audio/wav";
+  let body = Buffer.alloc(0);
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": contentType });
+      res.end(body);
+    },
+    async (origin) => {
+      const engine = { url: origin };
+      // Shorter than the 4-byte generic sniff floor: "{}", "[]", a lone token or a blank line are
+      // still valid JSON / plain-text error replies, never audio, when the server claims a
+      // container audio type for them.
+      const cases = [
+        ["audio/wav", "{}"],
+        ["audio/wav", "[]"],
+        ["audio/wav", "x"],
+        ["audio/x-wav; charset=binary", "{}\n"],
+        ["audio/mpeg", "no\n"],
+        ["audio/ogg", "no"],
+        ["audio/aac", "{}"],
+      ];
+      for (const [type, text] of cases) {
+        contentType = type;
+        body = Buffer.from(text, "utf8");
+        await assert.rejects(speak({ engine, model: "tts-1", text: "hi" }), (err) => {
+          assert.ok(err instanceof Error);
+          assert.match(err.message, /replied with audio\/[a-z0-9+-]+ instead of audio: /, "reject with preview for " + JSON.stringify(text));
+          const preview = err.message.split("instead of audio: ")[1] || "";
+          assert.ok(preview.length > 0 && preview.length <= 200, "bounded preview present");
+          return true;
+        });
+      }
+
+      // Real short non-printable audio and raw PCM are untouched: sniffed headers or declared
+      // PCM bytes still pass through.
+      contentType = "audio/mpeg";
+      body = Buffer.from([0xff, 0xfb, 0x90]);
+      const frame = await speak({ engine, model: "tts-1", text: "hi" });
+      assert.equal(frame.mime, "audio/mpeg");
+      assert.ok(frame.audio.equals(body));
+
+      contentType = "audio/pcm";
+      body = Buffer.from("{}", "latin1");
+      const pcm = await speak({ engine, model: "tts-1", text: "hi" });
+      assert.equal(pcm.mime, "audio/pcm");
+      assert.equal(pcm.audio.toString("latin1"), "{}");
+
+      // Generic/missing types keep the previous fallback for one-to-three byte bodies.
+      contentType = "application/octet-stream";
+      body = Buffer.from([0x41]);
+      const generic = await speak({ engine, model: "tts-1", text: "hi" });
+      assert.equal(generic.mime, "audio/wav");
+      assert.ok(generic.audio.equals(body));
+    }
+  );
+});
+
 test("transcribe/speak/listModels clamp very large timeouts to a safe maximum instead of failing as unreachable", async () => {
   await withServer(
     (req, res) => {
