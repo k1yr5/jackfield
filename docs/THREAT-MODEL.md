@@ -8,7 +8,7 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (code at `cc5776b`, twenty-seventh review pass; deltas re-checked since `5a36349`: `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd` and late `bc204e7` in this pass, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (code at `aff6e04`, twenty-eighth review pass; deltas re-checked since `cc5776b`: `06b7f5d`/`be70848`/`aff6e04` in this pass, `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd`/`4fbadc7`/`9ff7593` in the twenty-seventh, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -1231,6 +1231,68 @@ this docs commit is rebased on top), reviewed and no new issues:
   one-column collapse under 720 px); no `url()`, no data-driven selector, no script change.
 - `978d219` (illustration PNG), `265a83b` (`tests/server.test.js`) and `3ca68cd`
   (`tests/qa-api.test.js`) carry tests, docs and images only.
+
+Re-checked at `aff6e04` (twenty-eighth pass; commits `978d219`..`aff6e04`, on top of the
+twenty-seventh pass at `797ad8a` which itself sat on `9ff7593`/`4fbadc7`): **no open finding.**
+- `src/runner.js` (`be70848`, `:448-451`): the cancel-path artifact cleanup that calls an
+  artifacts remover (`remove` / `removeArtifact` / `deleteArtifact` / `delete`) now captures the
+  returned value and, when it is thenable, attaches `pending.then(undefined, () => {})`. A rejected
+  async cleanup can no longer surface as an unhandled rejection (which Node treats as a fatal
+  error on 15+); cancel still succeeds and ends `cancelled` with the step output dropped. No
+  change to ids, paths, file handling or error text. One runner test added.
+- Packaging/CI (`06b7f5d`): `scripts/install.sh` VERSION gate (`:111-114`) now also matches
+  `*..*`, so a `..` segment anywhere in the tag/branch name is refused with the same
+  `VERSION must be …` message before any download, directory creation or `chmod`. This is a
+  tightening of the existing allow-list (`''`, `.`, `..`, `*..*`, `*[!A-Za-z0-9._-]*`); quoting helper,
+  checksum-before-install flow and download sources are unchanged. `.github/workflows/ci.yml`
+  adds five fixed bad-VERSION cases (`v1..v2`, `release..candidate`, `..`, `a/b`, `bad tag`) to
+  the stub installer job — each must exit non-zero, print the message, and leave no `DEST` and no
+  curl log — and passes `--pull` to `docker build` so the base image is refreshed at build time.
+  No new triggers, permissions, secrets, actions or untrusted interpolation.
+- `src/ui/index.html` (`aff6e04`, with `src/ui/bundle.js` and `jackfield.js` rebuilt in sync):
+  `<meta name="robots" content="noindex, nofollow">` in `<head>`, two HTML comments only
+  (shell id/naming contract and the `.step-palette.is-open` display rule) and one extra comment
+  line for the palette. No script, no inline style, no inline handler, no `id` added, removed,
+  renamed or duplicated; the CSP (`script-src 'self'` / `style-src 'self'`) and the text-only
+  rendering rules in §4.4 are unchanged.
+- `src/demo.js` (`4fbadc7`): `extractActionItems()` skips candidate lines with fewer than two
+  Unicode letters/digits (`candidate.match(/[\p{L}\p{N}]/gu)`), so marker-only lines ("- - -",
+  "1. 7") are no longer listed as tasks. One linear scan per candidate line over the already
+  runner-capped prompt text; demo-only, plain-string output as before.
+- `src/ui/app.css` (`9ff7593`): static step-card and step-grid layout rules (flex/grid tracks,
+  `overflow-wrap: anywhere` on step ids, a one-column collapse under 720 px); no `url()`, no
+  data-driven selector, no script change.
+- Tests, docs and assets only: `tests/runner.test.js` (`be70848`), `tests/engines-llm.test.js`
+  (`82c4585`, Ollama explicit `think: null` clearing an unusable config value), `tests/server.test.js`
+  (`265a83b`), `tests/qa-api.test.js` (`3ca68cd`), `tests/demo.test.js` (`4fbadc7`),
+  `docs/THREAT-MODEL.md` (`797ad8a`), `docs/CREDITS.md`, `docs/DEMO.md` and illustration PNGs
+  (`978d219`, `0e4bb0b`, `39090ab`, `0252843`).
+
+Re-verified at `aff6e04`: `src/server.js`, `src/cli.js`, `src/artifacts.js`, `src/store.js`,
+`src/engines/*`, `src/template.js`, `src/starters.js`, `src/ui/app.js`, `Dockerfile`,
+`docker-compose.yml` and `packaging/jackfield.service` have no changes since the twenty-seventh
+pass (`git diff cc5776b..aff6e04` touches only `src/runner.js`, `src/demo.js`, `src/ui/app.css`,
+`src/ui/index.html`, the two bundles, `scripts/install.sh`, `ci.yml`, tests, docs and images;
+`git diff cc5776b..aff6e04 -- src/server.js src/cli.js src/artifacts.js src/store.js src/engines
+src/runner.js src/template.js src/starters.js src/ui/app.js Dockerfile docker-compose.yml
+packaging` shows `src/runner.js` only). The §4 controls therefore stand unchanged and were
+spot-checked on the current tree: token gate `src/server.js:901-951` (hashed `timingSafeEqual`
+`:129-134`, GET/HEAD-only `?token=`, same-path 303, `HttpOnly; SameSite=Strict` HMAC cookie),
+Host guard in token-less mode, artifact allow-list + `ARTIFACT_CSP` (`default-src 'none';
+style-src 'unsafe-inline'; sandbox`) + `nosniff` + `Cross-Origin-Resource-Policy: same-origin` +
+inline only for allow-listed types (`:37, 58, 835-846`), upload streaming cap, `JSON_LIMIT`
+512 KB (`:22`), `MAX_SSE_CLIENTS = 24` (`:19, 486`), `MAX_RUNS_KEPT = 300` (`:26, 765-766`),
+`maxConnections` (`:977`); `src/engines/http.js:58` is still the only `fetch(` call site in
+`src/` (`redirect: "error"`, timeout clamp `:46, 55`, streaming `readCapped` `:82`), and
+discovery in `src/engines/registry.js:230-238` is still the fixed 8-entry `127.0.0.1` list.
+Sink scan over `src/` for HTML-string sinks, eval, web storage, cookies, `window.open`,
+`location.href`, child_process/execSync/spawnSync and `fetch(` returns only `cli.js:9` (`spawn`
+require for `--open`, fixed command + argument vector, no shell) and the `app.js:325` wrapper
+around the same-origin API `fetch`. `node scripts/build.mjs --check`: OK (17 modules). Full
+`node --test tests`: 574 tests, 571 pass, 0 fail, 3 skipped (POSIX-only permission tests on
+Windows), 0 todo. `docs/SECURITY.md` and root `SECURITY.md` re-read: unchanged and accurate
+(GitHub Security Advisories, 72 h expectation, 0.1.x supported, scope/non-goals). `SR-020` and
+`SR-021` remain informational for 0.1.x; `SR-017`, `SR-018` and `SR-019` are fixed/closed.
 
 ## 8. Reporting
 
