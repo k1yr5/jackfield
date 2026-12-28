@@ -27,7 +27,7 @@ In demo mode:
 - The first start also seeds five starter pipelines: "Ask a local model", "Meeting notes → action items", "Voice memo → summary", "Draft reply → read aloud" and "Prompt → image".
 - Runs, artifacts and uploads go into `./jackfield-data` unless you pass `--data <dir>`.
 
-The demo engines are rule-based, not real models. The text follows fixed rules (action items, summaries, draft replies, and plain arithmetic such as "What is 17 * 23?" evaluated exactly) and otherwise says it is the demo voice. Their audio and images are real files: playable 16-bit mono WAV and valid SVG posters.
+The demo engines are rule-based, not real models. The text follows fixed rules (action items, summaries, draft replies, a weighed comparison when the question names two options and asks for one, and plain arithmetic such as "What is 17 * 23?" evaluated exactly) and otherwise says it is the demo voice. Their audio and images are real files: playable 16-bit mono WAV and valid SVG posters.
 
 ### Use real engines
 
@@ -349,6 +349,8 @@ Send JSON values of the right type: text fields must be strings, numeric fields 
 | `output` | `value` (default `{{prev}}`) | Declares the run's result. A single reference to a step output that carries an artifact becomes an audio or image output; anything else becomes a text output. |
 
 How an engine is chosen in live mode: the runner takes enabled engines with the step's capability and, when the step sets `engine`, limits the choice to that kind. The first match is used. The model is the step's `model` unless it is empty or `auto`; then the engine's `config.defaultModel`; then the first model from that engine's model list. In demo mode the built-in demo adapter handles every step.
+
+A reasoning model that spends all its tokens on its thinking trace and returns no answer fails the `llm` step with a clear reasoning message instead of passing an empty string to the next step ("returned thinking but no answer" or "returned reasoning but no answer", or "spent its whole token budget on …" when the engine reports `length`). Raise the step's `maxTokens` so the model has room to answer; on an Ollama engine you can also set `config.think` to `false`. The exact fields and messages are in [ENGINES.md](ENGINES.md).
 
 The run's `output` is the last `output` step's output if there is one, otherwise the last non-template step's output, otherwise `{ "kind": "text", "text": "" }`.
 

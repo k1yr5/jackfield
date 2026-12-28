@@ -44,9 +44,10 @@ rules over your prompt, transcription is derived from the file name and size, an
 a procedural SVG poster rather than a diffusion model's output. The artifacts are real files,
 though — the speech is a playable WAV and the picture is a valid SVG — so you can exercise the
 whole pipeline, the run view and the API without installing a model. The text follows fixed
-rules: it pulls out action items and summaries, drafts short replies, and evaluates plain
-arithmetic questions such as "What is 17 * 23?" exactly with a small expression parser. Anything
-else is answered in the demo voice, which says plainly that it is the demo.
+rules: it pulls out action items and summaries, drafts short replies, weighs two named options
+when asked to compare them or list their trade-offs, and evaluates plain arithmetic questions
+such as "What is 17 * 23?" exactly with a small expression parser. Anything else is answered
+in the demo voice, which says plainly that it is the demo.
 
 ### Can I use it on a remote server?
 
@@ -237,6 +238,27 @@ accepts a `think` setting for exactly this. Set it on the engine's config:
 level on models that support it, such as gpt-oss. Leave the setting out for models that do not
 accept it, and raise `config.timeoutMs` as well if the model still needs more than the 60-second
 default. Details are in [ENGINES.md](ENGINES.md#ollama--ollama).
+
+### An LLM step fails with "returned reasoning but no answer" or "spent its whole token budget on reasoning"
+
+The model used its tokens for its reasoning trace and never wrote an answer, so there is nothing
+for the pipeline to pass on. jackfield reports that instead of handing an empty string to the
+next step. The message differs by engine kind:
+
+- `ollama`: `Ollama returned thinking but no answer. Raise maxTokens for this step or set think: false.`
+  With `done_reason "length"` it says the model `spent its whole token budget on thinking`
+  instead. Raise the step's `maxTokens` so the model has room to finish, or set `"think": false`
+  (or a level such as `"low"`) in the engine's config as described above.
+- `openai`: `OpenAI-compatible engine returned reasoning but no answer. Raise maxTokens for this step.`
+  With `finish_reason "length"` it says the model `spent its whole token budget on reasoning`
+  instead. Raise the step's `maxTokens`, or turn reasoning off in the server if it has a setting
+  for it.
+
+jackfield recognises `reasoning_content`, `reasoning` and `thinking` on the message, and content
+parts of type `thinking` or `reasoning`. Those traces are never returned as the answer. A reply
+that carries both a trace and real text succeeds normally, and refusal or content-filter errors
+are still reported first when they apply. Details are in
+[ENGINES.md](ENGINES.md#openai--openai-compatible-chat-servers).
 
 ### Can I use an OpenAI-compatible server behind a path prefix?
 

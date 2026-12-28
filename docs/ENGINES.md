@@ -66,6 +66,19 @@ All requests go through one small `fetch` layer with these shared rules:
   `choices` but with `error` or `detail` (a string, an object with a `msg`, `message` or
   `detail` string, or a validation list as described under *Validation lists are joined*) fails
   with `… reported an error: …`, trimmed to 200 characters.
+- **Reasoning without an answer is an error.** Reasoning models can spend the whole token
+  budget on their trace and return no answer text. For `ollama`, that means `message.content`
+  is `""` while `message.thinking` is a non-empty string. For `openai`, `choices[0].message.content`
+  is `""`, `null`, missing or a content array with no text while the trace sits in `reasoning_content`,
+  `reasoning` or `thinking` on the message, or in content parts whose `type` is `thinking` or
+  `reasoning` (nested arrays included). When `finish_reason` (OpenAI) or `done_reason` (Ollama)
+  is `length`, the step fails with `… spent its whole token budget on reasoning and returned no
+  answer …` (`thinking` for Ollama, with `done_reason "length"`); otherwise it fails with
+  `… returned reasoning but no answer. Raise maxTokens for this step.` The Ollama messages add
+  `or set think: false.` A real answer always wins over a trace, refusal and content-filter
+  messages take precedence when they are also present, and blank or non-string trace values do
+  not count as reasoning. A plain empty string with no trace is still a valid empty answer;
+  reasoning-typed content parts are never treated as answer text.
 - **Timeouts.** Model-list checks time out after 4000 ms; generation calls after 60000 ms (the
   ComfyUI queue, poll and image-download calls share one budget). Setting `config.timeoutMs` on
   an engine (250 to 600000) replaces the generation timeout for every real kind: the `ollama`,
@@ -187,9 +200,14 @@ be a string, an array of parts (nested arrays flatten), or a lone part object. A
 string or an object whose `type` is absent, `text` or `output_text`; its `text` may be a string or
 an object carrying the string in `value` (`{ "type": "text", "text": { "value": "…" } }`), a
 shape some newer servers return. Text pieces are joined in order in a single pass. Non-text parts
-are skipped, and an empty array is a valid empty answer; an array or object that holds no usable
-text at all, or a content value of any other type, is an error rather than an empty answer. The
-`ollama` kind expects a plain string in `message.content`.
+are skipped, including parts of type `thinking` or `reasoning`, which never become answer text;
+an empty array is a valid empty answer only when the message carries no reasoning trace. A
+non-empty array or object that holds no usable text at all, or a content value of any other
+type, is an error rather than an empty answer. A reply with a reasoning trace and no answer
+text fails with
+the clear reasoning message under *Reasoning without an answer is an error* above, unless a
+refusal or content filter explains it first. The `ollama` kind expects a plain string in
+`message.content`.
 
 The system message is included only when the step's `system` renders to a non-empty string.
 Rendered `system` and user text are each capped at 100,000 characters before the request is
@@ -498,7 +516,7 @@ Built into `jackfield.js`; no URL, no network. One demo engine exposes all four 
 
 | Capability | Model id | What you get |
 | --- | --- | --- |
-| `llm` | `demo-text-1` | Rule-based text: extracts action items from notes, drafts a short reply when asked to, otherwise answers with a short note saying it is the built-in demo voice plus a paragraph built from your prompt's words. |
+| `llm` | `demo-text-1` | Rule-based text: extracts action items from notes, drafts a short reply when asked to, writes a short summary, weighs two named options when asked to compare or list trade-offs, evaluates plain arithmetic exactly, and otherwise answers with a short note saying it is the built-in demo voice plus a paragraph built from your prompt's words. |
 | `stt` | `demo-whisper-1` | A plausible transcript derived from the audio file's name and size. |
 | `tts` | `demo-speech-1` | A real, playable 16-bit mono 16 kHz WAV (2–6 s) whose tone pattern follows the text. |
 | `image` | `demo-canvas-1` | A real SVG poster with layered flat-colour shapes derived from the prompt and seed. |

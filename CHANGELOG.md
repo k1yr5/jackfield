@@ -26,7 +26,9 @@ The first release: one file that connects the local engines you already run.
   `/v1/models`, `/v1/chat/completions`), `stt` (`/v1/audio/transcriptions`, multipart assembled
   without dependencies), `tts` (`/v1/audio/speech`), `comfyui` (workflow templates with token
   substitution, `/prompt`, `/history`, `/view`) and `a1111` (`/sdapi/v1/sd-models`,
-  `/sdapi/v1/txt2img`).
+  `/sdapi/v1/txt2img`). Reasoning replies that spend the whole token budget on their trace and
+  return no answer fail the step with a message saying to raise `maxTokens` (or set
+  `think: false` on Ollama) instead of passing an empty string on.
 - **Local discovery.** One call probes Ollama, OpenAI-compatible chat servers, speech-to-text,
   text-to-speech, ComfyUI and AUTOMATIC1111 on their usual localhost ports and can register what
   answers. Registered engines are re-checked every 30 seconds and on demand.
@@ -38,8 +40,9 @@ The first release: one file that connects the local engines you already run.
   cancellation of queued or running runs, and artifacts saved for audio and image outputs.
 - **Demo mode.** `--demo` runs every pipeline on built-in rule-based engines that never contact a
   real model and produce real playable WAV audio and real SVG images. The demo text pulls out
-  action items, summarizes, drafts short replies and evaluates plain arithmetic exactly; other
-  questions get an honest demo voice.
+  action items, summarizes, drafts short replies, weighs two named options when asked for a
+  comparison or their trade-offs, and evaluates plain arithmetic exactly; other questions get an
+  honest demo voice.
 - **Workbench page.** Desk, Pipelines, editor with a live run view, Runs, Engines and API views
   in a light bench / dark rail layout that works from phones to wide screens, with audio players,
   image previews and file uploads for audio and image inputs. No external fonts, images or CDNs;

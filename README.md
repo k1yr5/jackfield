@@ -35,8 +35,8 @@ a product instead of a script folder.
 - **Pipelines.** Chain up to 16 steps — `llm`, `stt`, `tts`, `image`, `template`, `output` — and
   pass values between them with `{{inputs.question}}`, `{{prev}}` or `{{steps.reply.text}}`.
 - **Demo engines.** Start with `--demo` to try every view and run every starter pipeline with
-  zero models installed. The text is rule-based; the audio is a real playable WAV and the picture
-  is a real SVG.
+  zero models installed. The text is rule-based — action items, replies, summaries, comparisons
+  and exact arithmetic; the audio is a real playable WAV and the picture is a real SVG.
 - **Live run view.** Watch each step turn over as it runs, with the text it produced and any
   audio or image artifact ready to play or download.
 - **Uploads for audio and image inputs.** Drop in a clip or a photo and pass it to a pipeline as
@@ -184,9 +184,10 @@ Details and non-goals: [docs/SECURITY.md](docs/SECURITY.md) and
 - **No branching pipelines.** Steps run top to bottom, one after another. There are no
   conditions, loops or parallel branches in v0.1.
 - **Demo engines are not models.** `--demo` gives rule-based text, a tone-pattern WAV and a
-  procedural SVG. The text follows fixed rules — summaries, action items, draft replies, and
-  plain arithmetic evaluated exactly — and otherwise says plainly that it is the demo voice.
-  Demo engines exercise the plumbing; connect a real model for real answers.
+  procedural SVG. The text follows fixed rules — summaries, action items, draft replies, a
+  weighed comparison when two named options are put against each other, and plain arithmetic
+  evaluated exactly — and otherwise says plainly that it is the demo voice. Demo engines
+  exercise the plumbing; connect a real model for real answers.
 
 ## Status
 
