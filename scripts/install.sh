@@ -24,7 +24,9 @@
 #     Save the script, read it, then run it rather than piping curl straight into sh.
 #
 # Requires Node.js 22.5 or newer on PATH and curl or wget. Only jackfield.js is downloaded; there
-# is no npm install and no build step.
+# is no npm install and no build step. On Node 22.5-22.12, node:sqlite still needs the
+# --experimental-sqlite flag, so the next-steps output below includes it for those versions
+# (Node 22.13 or newer needs no flag).
 
 set -eu
 
@@ -77,6 +79,13 @@ case "$node_minor" in
 esac
 if [ "$node_major" -lt 22 ] || { [ "$node_major" -eq 22 ] && [ "$node_minor" -lt 5 ]; }; then
 	fail "Node.js 22.5 or newer is required, found v$node_version."
+fi
+
+# node:sqlite was added in Node 22.5, but until Node 22.13 it only loads with a flag. Remember
+# that so the next steps we print actually work on the Node version we just found.
+node_needs_sqlite_flag=0
+if [ "$node_major" -eq 22 ] && [ "$node_minor" -lt 13 ]; then
+	node_needs_sqlite_flag=1
 fi
 
 # ---------- 2. Resolve the destination file ----------
@@ -154,9 +163,17 @@ mv -f "$tmp" "$target" || fail "cannot write '$target'."
 say "Installed jackfield ($VERSION) to $target"
 say ""
 say "Next steps:"
-say "  $target --demo        try the built-in simulated engines"
-say "  $target              start on http://127.0.0.1:4340 (use --port, --host, --data or --token as needed)"
-say "  $target --help        all options"
+if [ "$node_needs_sqlite_flag" -eq 1 ]; then
+	say "  Node v$node_version loads node:sqlite only with --experimental-sqlite."
+	say "  Node 22.13 or newer needs no flag; the commands below include it for this Node version."
+	say "  node --experimental-sqlite $target --demo        try the built-in simulated engines"
+	say "  node --experimental-sqlite $target              start on http://127.0.0.1:4340 (use --port, --host, --data or --token as needed)"
+	say "  node --experimental-sqlite $target --help       all options"
+else
+	say "  $target --demo        try the built-in simulated engines"
+	say "  $target              start on http://127.0.0.1:4340 (use --port, --host, --data or --token as needed)"
+	say "  $target --help        all options"
+fi
 say ""
 say "Data (SQLite database and artifacts) is stored in ./jackfield-data unless you pass --data <dir>."
 say "To run it as a service, see packaging/jackfield.service in the repository."

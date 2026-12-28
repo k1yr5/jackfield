@@ -19,12 +19,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Node.js 24
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
@@ -111,6 +111,8 @@ jobs:
           need(installer, /^set -eu$/m, 'install.sh: set -eu');
           need(installer, /raw\.githubusercontent\.com\/k1yr5\/jackfield/, 'install.sh: download source');
           need(installer, /node_major.*22/m, 'install.sh: Node 22 gate');
+          need(installer, /node_needs_sqlite_flag/, 'install.sh: Node 22.5-22.12 sqlite flag branch');
+          need(unitRaw, /--experimental-sqlite/, 'unit: Node 22.5-22.12 sqlite flag note');
           need(installer, /chmod \+x/, 'install.sh: chmod +x');
 
           if (problems.length > 0) {
@@ -158,10 +160,26 @@ jobs:
           head -n 1 "$tmp/out/jackfield" | grep -q '^#!/usr/bin/env node'
           test -z "$(find "$tmp/out" -name '*.tmp.*' -print)"
 
+          # The default stub reports v22.5.0. node:sqlite only loads with --experimental-sqlite
+          # through Node 22.12, so the printed next steps must include it and mention Node 22.13.
+          printf '%s\n' "$out" | grep -qF "node --experimental-sqlite $tmp/out/jackfield --demo"
+          printf '%s\n' "$out" | grep -qF "node --experimental-sqlite $tmp/out/jackfield --help"
+          printf '%s\n' "$out" | grep -qF 'Node 22.13 or newer needs no flag'
+
           # A directory DEST and VERSION: placed at <dir>/jackfield.js and VERSION is reported.
-          PATH="$stub_path" VERSION=v0.1.0 DEST="$tmp/dir/" sh scripts/install.sh >"$tmp/version.log"
+          PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 VERSION=v0.1.0 DEST="$tmp/dir/" sh scripts/install.sh >"$tmp/version.log"
           test -x "$tmp/dir/jackfield.js"
           grep -qF 'jackfield (v0.1.0)' "$tmp/version.log"
+
+          # Version boundary: 22.12.9 still needs the flag, 22.13.0 and newer need none.
+          PATH="$stub_path" FAKE_NODE_VERSION=v22.12.9 DEST="$tmp/f122/jackfield" sh scripts/install.sh >"$tmp/f122.log"
+          grep -qF "node --experimental-sqlite $tmp/f122/jackfield --demo" "$tmp/f122.log"
+          PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 DEST="$tmp/f123/jackfield" sh scripts/install.sh >"$tmp/f123.log"
+          grep -qF "  $tmp/f123/jackfield --demo" "$tmp/f123.log"
+          if grep -qF -- '--experimental-sqlite' "$tmp/f123.log"; then
+            echo "::error::installer suggested --experimental-sqlite on Node 22.13.0"
+            exit 1
+          fi
 
           # Optional SHA256: the right digest (any case) installs; a wrong digest, bad format
           # and failed or empty downloads are refused without touching an existing install.
@@ -223,12 +241,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Node.js 24
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
@@ -389,7 +407,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
