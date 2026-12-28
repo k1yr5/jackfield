@@ -4,6 +4,10 @@ on:
   workflow_dispatch:
   push:
   pull_request:
+  schedule:
+    # Weekly drift check: notices a moved node:24-alpine tag, a runner image change or a broken
+    # upstream release even in a week with no pushes.
+    - cron: '23 5 * * 1'
 
 permissions:
   contents: read
@@ -89,6 +93,12 @@ jobs:
           need(compose, /^\s+max-file:\s+"?3"?\s*$/m, 'compose: log max-file 3');
           need(composeRaw, /^\s+#\s+-\s+"?host\.docker\.internal:host-gateway"?\s*$/m, 'compose: documented extra_hosts example');
           need(composeRaw, /host\.docker\.internal/, 'compose: host engine URL example');
+
+          // The build context allowlist and the ignored .env: nothing else reaches the builder,
+          // and a real token can never be committed from the Compose directory.
+          const dockerignore = read('.dockerignore').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#')).join('\n');
+          need(dockerignore, /^\*\n!package\.json\n!jackfield\.js\n!LICENSE\n!README\.md$/, '.dockerignore: allowlist of exactly package.json, jackfield.js, LICENSE, README.md');
+          need(read('.gitignore'), /^\.env$/m, '.gitignore: ignores .env');
 
           const unitRaw = read('packaging/jackfield.service');
           const unit = active('packaging/jackfield.service');
@@ -252,6 +262,79 @@ jobs:
           fi
           test ! -e "$tmp/evil"
           echo "installer: install, directory DEST, SHA256 verify/reject, failed download, Node gate OK"
+
+      - name: Exercise the installer wget fallback (no curl on PATH)
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          bin="$tmp/bin"
+          mkdir -p "$bin"
+
+          # A PATH that holds only the utilities install.sh needs plus node and a wget stub, so
+          # curl is really absent and the wget branch is the one being exercised.
+          for tool in dirname mkdir sed tr head grep mv chmod rm; do
+            ln -s "$(command -v "$tool")" "$bin/$tool"
+          done
+          cat >"$bin/node" <<'STUB'
+          #!/bin/sh
+          if [ "$1" = "-v" ]; then printf '%s\n' "v22.13.0"; fi
+          STUB
+          cat >"$bin/wget" <<'STUB'
+          #!/bin/sh
+          # FAKE_WGET_HELP picks GNU wget (mentions --https-only) or BusyBox wget (does not).
+          for arg in "$@"; do
+            if [ "$arg" = "--help" ]; then printf '%s\n' "${FAKE_WGET_HELP:-}"; exit 0; fi
+          done
+          printf '%s\n' "$*" >>"${FAKE_WGET_LOG:?}"
+          out=""
+          prev=""
+          for arg in "$@"; do
+            [ "$prev" = "-O" ] && out="$arg"
+            prev="$arg"
+          done
+          [ -n "$out" ] || exit 2
+          if [ "${FAKE_WGET_MODE:-good}" = "fail" ]; then exit 8; fi
+          printf '%s\n' '#!/usr/bin/env node' '// stub bundle' >"$out"
+          STUB
+          chmod +x "$bin/node" "$bin/wget"
+          # Every install.sh call below runs with PATH="$bin" only, so neither the real curl nor
+          # the real wget is visible and the wget stub is what the script finds.
+
+          # GNU wget: the download must pass --https-only and write to the -O file.
+          log="$tmp/gnu.log"
+          PATH="$bin" FAKE_WGET_LOG="$log" FAKE_WGET_HELP='GNU Wget usage: --https-only' \
+            DEST="$tmp/gnu/jackfield" /bin/sh scripts/install.sh >"$tmp/gnu.out"
+          grep -q -- '--https-only' "$log"
+          grep -qF "https://raw.githubusercontent.com/k1yr5/jackfield/main/jackfield.js" "$log"
+          test -x "$tmp/gnu/jackfield"
+          head -n 1 "$tmp/gnu/jackfield" | grep -q '^#!/usr/bin/env node'
+          grep -qF 'Next steps:' "$tmp/gnu.out"
+
+          # BusyBox wget: no --https-only flag (it would be rejected), plain -q download.
+          log="$tmp/busybox.log"
+          PATH="$bin" FAKE_WGET_LOG="$log" FAKE_WGET_HELP='BusyBox wget: usage' \
+            VERSION=v0.1.0 DEST="$tmp/busybox" /bin/sh scripts/install.sh >"$tmp/busybox.out"
+          if grep -q -- '--https-only' "$log"; then
+            echo "::error::installer passed --https-only to a wget whose help does not list it"
+            exit 1
+          fi
+          grep -qF "https://raw.githubusercontent.com/k1yr5/jackfield/v0.1.0/jackfield.js" "$log"
+          test -x "$tmp/busybox"
+          grep -qF 'jackfield (v0.1.0)' "$tmp/busybox.out"
+
+          # A failing wget download stops the install and leaves nothing behind.
+          cp "$tmp/gnu/jackfield" "$tmp/keep"
+          if PATH="$bin" FAKE_WGET_LOG="$tmp/fail.log" FAKE_WGET_HELP='GNU Wget usage: --https-only' \
+            FAKE_WGET_MODE=fail DEST="$tmp/keep" /bin/sh scripts/install.sh >"$tmp/fail.out" 2>&1; then
+            echo "::error::installer succeeded when the wget download failed"
+            exit 1
+          fi
+          grep -q 'download failed' "$tmp/fail.out"
+          cmp "$tmp/gnu/jackfield" "$tmp/keep"
+          test -z "$(find "$tmp/gnu" -name '*.tmp.*' -print)"
+          echo "installer: wget fallback (GNU --https-only, BusyBox plain, failed download) OK"
 
   smoke:
     name: Single-file smoke test
