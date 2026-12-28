@@ -8,60 +8,55 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `0e2e738`, eighth review pass): `src/server.js`,
-`src/cli.js`, `src/artifacts.js`, `src/store.js`, `src/engines/http.js`, `src/engines/registry.js`,
-all six engine adapters (`registry.js`, `ollama.js`, `openai.js`, `audio.js`, `comfyui.js`,
-`a1111.js`), the runner (`src/runner.js`, `src/template.js`), the demo engines (`src/demo.js`),
-the static shell (`src/ui/index.html`, `src/ui/app.css`) and the packaging files are on `main`
-and have been reviewed. Fixed and verified: `SR-001` (opaque session cookie), `SR-004`
-(`?token=` restricted to GET/HEAD), `SR-005` (token page renders with its own CSP), `SR-006`
-(malformed percent-encoding answers 404, not 500), `SR-007` (data/artifact directories are
-created `0700`, artifact files and the SQLite database with its WAL/SHM sidecars are `0600` on
-POSIX, `09cd715`), `SR-008` (`saveBuffer` rejects generated artifacts over 64 MB,
-`src/artifacts.js`), `SR-011` (the audio adapter routes every request through `http.js`, so
-redirects are rejected and response caps apply), `SR-012` (the ComfyUI/A1111 `localFetch`
-fallbacks were removed in `51585b1`; every request in both adapters now goes through `http.js`),
-`SR-003` (artifact responses serve only an allow-listed image/audio type inline, everything else
-as `application/octet-stream` + `attachment`, with `Cross-Origin-Resource-Policy: same-origin`,
-`9f1e5bc`) and `SR-014` (the runner caps engine text at 100,000 characters and model names at 80
-characters, and clamps engine-returned image dimensions/seed, `0bac8b2`). `SR-013` is fixed at
-the adapter layer: ComfyUI derives the image type from magic bytes and accepts only PNG/JPEG/GIF/
-WebP (`1e29f6d`), and `speak()` folds known audio types onto a canonical allowlist, sniffs
-missing/generic types and rejects explicit non-audio replies (`00c8ca8`). `SR-009` is fixed
-(`904b4b3`): the container healthcheck probes `/api/healthz` from Node with the token read from
-`JACKFIELD_TOKEN` (never on a command line), the image creates `/data` with mode `0700`, and
-`scripts/install.sh` passes `--https-only` to GNU wget; the residual is that there is still no
-checksum/signature verification (TOFU on `raw.githubusercontent.com`) and BusyBox wget has no
-`--https-only`. Still open: `SR-002`
-(engine response caps in `http.js` are enforced only after the whole body is buffered; all
-adapters inherit this), the residual of `SR-013` (`runner.js` still stores `result.mime`
-unconstrained and `artifacts.saveBuffer` accepts any mime — no shipped adapter can now produce a
-non-image/non-audio mime and the serving allow-list makes an unexpected type a download, so this
-is defense in depth), and `SR-010`: **`src/ui/app.js` is still not on `main`** — `src/ui/bundle.js`
-ships `js` of length 0, `/assets/app.js` is an empty 200, so the browser UI has no behaviour and
-every rendering claim in §4.4 remains unverified until that file lands and is reviewed. Details
-and line references are in the review notes (`security-findings.md`).
+Review status at the time of writing (commit `cfb4c8f`, ninth review pass): every file in
+`src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
+`engines/registry.js`, all six engine adapters (`ollama.js`, `openai.js`, `audio.js`,
+`comfyui.js`, `a1111.js`, `registry.js`), `runner.js`, `template.js`, `demo.js`, the UI
+(`ui/index.html`, `ui/app.css` and `ui/app.js`, which landed in `dcdc392`), the bundled output
+(`ui/bundle.js`, `jackfield.js`) and the packaging files — is on `main` and has been reviewed.
+Fixed and verified: `SR-001` (opaque session cookie), `SR-004` (`?token=` restricted to
+GET/HEAD), `SR-005` (token page renders with its own CSP), `SR-006` (malformed percent-encoding
+answers 404, not 500), `SR-007` (data/artifact directories are created `0700`, artifact files
+and the SQLite database with its WAL/SHM sidecars are `0600` on POSIX, `09cd715`), `SR-008`
+(`saveBuffer` rejects generated artifacts over 64 MB, `src/artifacts.js`), `SR-011` (the audio
+adapter routes every request through `http.js`, so redirects are rejected and response caps
+apply), `SR-012` (the ComfyUI/A1111 `localFetch` fallbacks were removed in `51585b1`; every
+request in both adapters now goes through `http.js`), `SR-003` (artifact responses serve only
+an allow-listed image/audio type inline, everything else as `application/octet-stream` +
+`attachment`, with `Cross-Origin-Resource-Policy: same-origin`, `9f1e5bc`), `SR-014` (the runner
+caps engine text at 100,000 characters and model names at 80 characters, and clamps
+engine-returned image dimensions/seed, `0bac8b2`), `SR-013` at the adapter layer (ComfyUI
+derives the image type from magic bytes and accepts only PNG/JPEG/GIF/WebP, `1e29f6d`;
+`speak()` folds known audio types onto a canonical allowlist, sniffs missing/generic types and
+rejects explicit non-audio replies, `00c8ca8`), `SR-009` (the container healthcheck probes
+`/api/healthz` from Node with the token read from `JACKFIELD_TOKEN`, never on a command line,
+`904b4b3`; `/data` is created `0700`; GNU wget in `scripts/install.sh` uses `--https-only`;
+residual: still no checksum/signature verification — TOFU on `raw.githubusercontent.com` — and
+BusyBox wget has no `--https-only`) and **`SR-010`** (`src/ui/app.js` landed in `dcdc392` and
+was reviewed in the ninth pass: no HTML-string sinks, every dynamic value inserted as text, no
+token in web storage, artifact ids percent-encoded; details in §4.4).
 
-Re-checked at `0e2e738` (after `ea814cc`, `a4d58b4`, `904b4b3`..`0e2e738`): `SR-002` is still
-open exactly as described (`src/engines/http.js` `res.text()` / `res.arrayBuffer()` before the
-cap check; `redirect: "error"` and the 50 ms timeout floor unchanged). `SR-010` is still open:
-`src/ui/app.js` has never been committed and `src/ui/bundle.js` still exports `js` of length 0.
-`SR-009` is fixed as described above (residual: no checksum verification). The newer commits
-only tightened input handling: `audio.js` rejects a missing, wrong-scheme or malformed engine
-URL before any request, the Ollama/OpenAI adapters report empty HTTP replies as short errors
-using `safeUrl()`, `server.js` allows STT `language` up to 80 characters (still a bounded
-`optString`), `demo.js` markdown cleanup uses bounded single-pass regexes over already-capped
-text, and the UI wording/icon changes are static HTML/SVG with no script.
+**Still open: `SR-002` only** — `src/engines/http.js` reads `res.text()` / `res.arrayBuffer()`
+and checks `maxBytes` afterwards, so a hostile or broken engine can still make the server
+buffer an unbounded reply before the cap rejects it (every adapter inherits this). The
+residual of `SR-013` (`runner.js` still stores `result.mime` unconstrained and
+`artifacts.saveBuffer` accepts any mime) is defense in depth only: no shipped adapter can
+produce a non-image or non-audio mime from an engine, and the serving allow-list turns an
+unexpected type into a download. Details and line references are in the review notes
+(`security-findings.md`).
 
-Re-checked at `d12d0f5` (after `ab07d6d`, `b0ea31c`, `290ac0f`, `d12d0f5`): the open items above
-are unchanged — `http.js` still buffers with `res.text()` / `res.arrayBuffer()` before applying
-its caps, `src/ui/bundle.js` still ships `js` of length 0 and `src/ui/app.js` is still absent,
-and `SR-009` / the `SR-013` residual are untouched. The newer commits only tightened input
-handling: `audio.js` `normalizeMime` accepts a plain `type/subtype` token pair and falls back on
-control characters or anything else, the Ollama/OpenAI `timeoutFor` helpers ignore non-numeric
-values instead of coercing them, the server applies text defaults for empty optional inputs,
-answers `GET /api/engines/discover` with 405 + `Allow: POST`, and builds `inputPreview` from the
-artifact name alone; `demo.js` added only bounded, anchored reply-routing regexes.
+Re-checked at `cfb4c8f` (after `bf43a56`, `b9352bc`, `d82a55b`, `b867f9b`, `cfb4c8f`):
+`SR-002` is unchanged (`res.text()` at `src/engines/http.js:77`, error-body `res.text()` at
+`:109`, `res.arrayBuffer()` at `:119`, caps at `:82`/`:124`; `redirect: "error"` and the 50 ms
+timeout floor unchanged). The other deltas are small and safe: `audio.js` now rejects an engine
+URL that embeds a username or password with a clear message before any request (such URLs are
+refused by `fetch()` anyway, so embedded credentials never worked and nothing is sent);
+`demo.js` gist extraction strips list markers and markdown headings line by line with bounded
+single-pass regexes over already-capped text; `index.html` only adds `aria-required`,
+`aria-expanded` and `tabindex`/`role`/`aria-label` on the static API example; the UI commits
+`dcdc392` and `cfb4c8f` are covered in §4.4. `src/server.js`, the engine client, the adapters'
+HTTP paths, `runner.js`, `artifacts.js`, `store.js` and `cli.js` did not change after
+`0e2e738`; the checks in the eighth pass still hold.
 
 ## 1. What jackfield is (and is not)
 
@@ -169,25 +164,48 @@ is the line of defence against DNS rebinding and "localhost is a different origi
 
 ### 4.4 Browser-side protections in the UI
 
-*Status at `6c3be51`: `src/ui/app.js` is still not on `main` (`src/ui/bundle.js` ships `js` of
-length 0, `/assets/app.js` is an empty 200, qa-api F-04), so the page has no client-side
-behaviour on `main` and the rendering rules below remain the contract to verify when that file
-lands.*
+*Verified at `cfb4c8f` (ninth pass; `SR-010` closed): `src/ui/app.js` landed in `dcdc392` and is
+bundled into `src/ui/bundle.js` (`node scripts/build.mjs --check` passes, and the bundle and
+`jackfield.js` contain no HTML-string sink). The rules below are what the shipped script does:*
 
 - Every dynamic value — pipeline names, step titles, prompts, engine names, engine kinds, model
   names returned by engines, run outputs, error messages, artifact names, upload filenames — is
-  inserted with `textContent` or DOM node APIs. No `innerHTML` / `outerHTML` / `insertAdjacentHTML`
-  / `document.write` with server or engine data, no `eval` or `new Function`.
-- CSP on the app page: `default-src 'self'; frame-ancestors 'none'` (no `unsafe-eval`, no
-  external scripts, styles, fonts or images, no CDN), `X-Content-Type-Options: nosniff`,
-  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, no `X-Powered-By`. `connect-src`
-  allows only `'self'` (the SSE stream is same-origin); `media-src` allows only `'self'` and
-  `img-src` allows `'self' data:`. There is no `blob:` source, so previews must be built from
-  `data:` URLs or same-origin `/api/artifacts/:id` URLs. Whether the script honours these rules
-  is pending `src/ui/app.js` landing on `main` (SR-010); the CSP and headers themselves are in
-  place in `src/server.js`.
+  inserted with `textContent` / `createTextNode` through a small DOM builder (`mk`, `applyOpts`).
+  There is no `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`,
+  `new Function`, `DOMParser` or `createContextualFragment` in the source or the bundle.
+  Attributes are set with `setAttribute` using static attribute names from literal call sites
+  (no computed keys or spreads into attribute objects); event listeners come only from `on:`
+  handlers defined in the script; `class`/`dataset` receive only stringified data. The only
+  `href`/`src` values built from data are same-origin artifact URLs
+  (`/api/artifacts/` + `encodeURIComponent(id)`), internal `#/...` hash routes
+  (`encodeURIComponent`-ed ids) and `?download=1` links; the "Open image" link uses
+  `target="_blank"` with `rel="noopener noreferrer"`. Engine URLs are shown as text, never as
+  links. `confirm()` prompts and toasts receive plain strings.
+- CSP on the app page: `default-src 'self'; img-src 'self' data:; media-src 'self';
+  style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none';
+  base-uri 'none'; form-action 'self'` (no `unsafe-eval`, no external scripts, styles, fonts or
+  images, no CDN), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, no `X-Powered-By` (`src/server.js:28-35`). The script matches
+  the policy: the SSE stream is same-origin `new EventSource("/api/stream")` with the cookie
+  sent automatically; upload previews and run artifacts use same-origin `/api/artifacts/:id`
+  URLs (no `blob:` or `data:` URLs are created); the only inline SVG is built with
+  `createElementNS` from constant coordinates and palette colours; there are no inline styles.
+- The token is never read, stored or echoed by the script: no `document.cookie`, no
+  `localStorage`/`sessionStorage`, no token in any URL, no `postMessage`. API calls use
+  `credentials: "same-origin"` with relative `/api/...` paths; a `401` shows a generic "Not
+  signed in" message without echoing the response body. Reconnect backoff for the stream is
+  capped at 15 s.
+- Dynamic text is only fed to CSS selectors after validation (input/step keys must match
+  `/^[a-z][a-z0-9_]{0,24}$/`; route ids are looked up in the in-memory state, not the DOM).
+  Regular expressions in the script are simple anchored patterns or single-class global
+  replacements (`/\s+/g` and similar) — no nested quantifiers, so no client-side ReDoS from a
+  hostile engine's model name or text.
+- `window.jackfieldUi` is a small debugging hook exposing `version`, `escapeHtml`, `escapeAttr`
+  and `refresh()`; it holds no state, no token and no DOM references, so it gives a page script
+  nothing it could not already do. The two escape helpers are exported for checks and are not
+  used to build HTML anywhere in the page.
 - The only HTML the server sends is the static app shell and static asset files from the bundle;
-  `/api/*` is JSON, errors included.
+  `/api/*` is JSON (or audio/image bytes), errors included.
 
 ### 4.5 Uploads
 
@@ -343,7 +361,7 @@ engine names, prompts and workflow JSON are never interpreted by a shell.
 | DNS rebinding reaches the API | Host header guard (token-less mode); cookie is host-scoped in token mode; no CORS | In place (`src/server.js`); edge cases reviewed, see notes |
 | Unauthorized API use when token set | Token checked on every route before routing; `timingSafeEqual` compare; opaque HttpOnly cookie (HMAC-derived, never the raw token); `?token=` only on GET/HEAD | In place (`src/server.js`; SR-001, SR-004 fixed in `470de3b`) |
 | Token leaks via `?token=` redirect or errors | 303 to same-path URL with token stripped; no echo in errors/banner | In place (`src/server.js`, `src/cli.js`) |
-| XSS via pipeline/engine/run/model text in UI | `textContent` only, strict CSP, `nosniff` | Server headers in place; `src/ui/app.js` not on `main` yet (pending review) |
+| XSS via pipeline/engine/run/model text in UI | `textContent`/`createTextNode` DOM builder, no HTML-string sinks, strict CSP + `nosniff` | In place and verified (`src/ui/app.js`, reviewed in the ninth pass; SR-010 closed) |
 | Stored XSS via artifact (SVG, engine-declared HTML) | Sandbox CSP + `nosniff` + `same-origin` CORP on artifact responses; allow-listed `Content-Type` on serve, inline only for image/audio, everything else octet-stream download; adapters constrain generated types | In place (`src/server.js:40-62,806-824`; SR-003 fixed in `9f1e5bc`; SR-013 fixed at adapter layer, `1e29f6d`, `00c8ca8`; SR-013 residual is defense in depth) |
 | Path traversal via artifact ids / `?name=` | Id regex, path containment check, name sanitizer, `Content-Disposition` encoding | In place (`src/artifacts.js`; `src/runner.js` resolves `stt` refs only via `artifacts.read`) |
 | Malicious upload (type, size, name) | Mime allow-list, 20 MB streaming cap, empty rejection, name sanitization | In place (`src/artifacts.js`, `src/server.js`) |
@@ -422,12 +440,15 @@ For each file that lands on `main`, the security review checks:
   chat text are plain strings (rendered as text by the UI).
 - `src/store.js`: parameterized SQL only, JSON serialization not interpolation, limits on list
   queries.
-- `src/ui/app.js`: **not on `main` at `6c3be51`** — nothing to review yet; `/assets/app.js` is
-  an empty 200 and the UI is non-functional until it lands (SR-010, qa-api F-04). When it does:
-  no `innerHTML` / `outerHTML` / `insertAdjacentHTML` / `eval` / `new Function` with dynamic data;
-  no token in `localStorage`/`sessionStorage`; SSE reconnect does not leak credentials; object
-  URLs revoked; `img-src 'self' data:` respected (no `blob:` previews); artifact ids passed
-  through `encodeURIComponent`.
+- `src/ui/app.js`: verified at `cfb4c8f` (SR-010 closed) — no `innerHTML` / `outerHTML` /
+  `insertAdjacentHTML` / `document.write` / `eval` / `new Function` in source or bundle; all
+  dynamic values go through `textContent` / `createTextNode` or a static-key `setAttribute`;
+  no token in `localStorage` / `sessionStorage` / `document.cookie` / URLs; SSE is same-origin
+  `EventSource("/api/stream")` and reconnect backoff is capped; no `blob:` / `data:` object URLs
+  (previews use same-origin `/api/artifacts/:id`); artifact ids pass through
+  `encodeURIComponent`; external links use `rel="noopener noreferrer"`; regexes are linear. Keep
+  these invariants on future UI changes: no HTML-string sinks, no `on*` attribute names from
+  data, no token persistence.
 - Tests added for each fixed finding before it is closed.
 
 ## 8. Reporting
