@@ -195,7 +195,9 @@ function toInt(value, fallback) {
 
 function resolveTimeout(value, fallback) {
   const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
-  return Number.isFinite(n) && n > 0 ? n : fallback;
+  // Same ceiling as http.js: a larger delay overflows the 32-bit timer or throws RangeError,
+  // and the local deadline / timeout messages must agree with the request timeout actually used.
+  return Number.isFinite(n) && n > 0 ? Math.min(http.MAX_TIMEOUT_MS, Math.max(1, Math.floor(n))) : fallback;
 }
 
 function sleep(ms) {
