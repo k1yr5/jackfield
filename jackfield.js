@@ -5463,7 +5463,9 @@ function createRunner(options = {}) {
   }
 
   function buildCtx(state, index) {
-    const ctx = { inputs: Object.assign({}, state.run.inputs), steps: {}, prev: { text: "" } };
+    // Null-prototype maps: a step id such as "__proto__" (or any inherited key) must stay an
+    // ordinary own entry, never touch the prototype chain or read through to Object.prototype.
+    const ctx = { inputs: Object.assign(Object.create(null), state.run.inputs), steps: Object.create(null), prev: { text: "" } };
     for (let j = 0; j < index; j++) {
       const id = state.stepDefs[j].id;
       if (Object.prototype.hasOwnProperty.call(state.stepOutputs, id)) {

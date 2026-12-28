@@ -179,6 +179,26 @@ test("isSingleRef: true cases return the trimmed path", () => {
   assert.equal(isSingleRef("{{inputs.a_b}}"), "inputs.a_b");
 });
 
+test("render: own prototype-named keys resolve, inherited keys and null-prototype contexts stay safe", () => {
+  const ctx = {
+    inputs: { constructor: "Ada", toString: 3 },
+    steps: { constructor: { text: "step text", artifact: "art_1" }, ["__proto__"]: { text: "proto step" } },
+    prev: { text: "prev text" },
+  };
+  assert.equal(render("{{inputs.constructor}}/{{inputs.toString}}", ctx), "Ada/3");
+  assert.equal(render("{{steps.constructor}}/{{steps.constructor.artifact}}", ctx), "step text/art_1");
+  assert.equal(render("{{inputs.hasOwnProperty}}|{{inputs.valueOf}}|{{steps.toString}}|{{steps.valueOf.artifact}}", ctx), "|||");
+  assert.equal(render("{{steps.__proto__}}|{{steps.__proto__.text}}", ctx), "proto step|proto step");
+  assert.equal(render("{{prev.constructor}}|{{prev.toString}}", ctx), "|");
+
+  const bare = Object.create(null);
+  bare.inputs = Object.assign(Object.create(null), { name: "Null proto" });
+  bare.steps = Object.assign(Object.create(null), { ask: { text: "answer" } });
+  bare.prev = { text: "before" };
+  assert.equal(render("{{inputs.name}} {{steps.ask}} {{prev}}", bare), "Null proto answer before");
+  assert.equal(render("{{inputs.constructor}} {{steps.constructor}}", bare), " ");
+});
+
 test("isSingleRef: false cases return null", () => {
   for (const tpl of [
     "",

@@ -2288,6 +2288,35 @@ test("error trimming never splits a surrogate pair at the 400-character boundary
   assert.ok(!/[\uD800-\uDFFF]/.test(run.error), "error must not end in a lone surrogate");
 });
 
+test("step and input ids that collide with Object.prototype stay ordinary context entries", async () => {
+  const store = createFakeStore({
+    pipelines: [
+      pipeline("pip_proto", [
+        { id: "constructor", type: "template", title: "First", template: "first {{inputs.constructor}} {{inputs.toString}}" },
+        { id: "__proto__", type: "template", title: "Second", template: "second {{prev}} / {{steps.constructor}}" },
+        { id: "out", type: "output", title: "Out", value: "{{steps.__proto__}} | {{steps.constructor.text}} | {{steps.toString}}" },
+      ]),
+    ],
+  });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry(),
+    demo: false,
+    emit: () => {},
+  });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_proto", inputs: { constructor: "Ada" } }).id);
+
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.deepEqual(run.steps.map((s) => s.output.text), [
+    "first Ada ",
+    "second first Ada  / first Ada ",
+    "second first Ada  / first Ada  | first Ada  | ",
+  ]);
+  assert.deepEqual(run.output, { kind: "text", text: "second first Ada  / first Ada  | first Ada  | " });
+  assert.equal(Object.prototype.text, undefined);
+});
+
 test("modelsFor answers with an empty list: status models from another capability are not used", async () => {
   const runWith = async (listModels) => {
     const adapter = makeAdapter({ chat: (args) => ({ text: "ok", model: args.model }) });
