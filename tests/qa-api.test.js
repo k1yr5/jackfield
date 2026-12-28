@@ -3,8 +3,11 @@
 // qa-api regression suite: drives the real single-file bundle (`jackfield.js`) over HTTP.
 // Every test here maps to a check in research/jackfield/qa-api.md. Tests marked `skip` with a
 // TODO describe real divergences that are still open in src/ (fixing the product turns them on).
-// Shift 2026-12-28 (later pass): runner, input-type and 405 checks are live again; open items are
-// F-04 (/assets/app.js empty) and F-09 (lenient type coercion in the pipeline validator).
+// Shift 2026-12-28 (final pass, main @ d6ce243): stt language 17..80 now works, everything else
+// in the checklist re-verified; open items are F-04 (/assets/app.js empty), F-09 (lenient type
+// coercion in the pipeline + engine validators; see qa-api.md) and F-11 (JSON content-type
+// substring match). F-09's test now also covers id:true, label:null, numeric strings and the
+// engine PATCH coercions; F-11's test adds application/jsonx.
 // F-06 (input `default` on runs), F-07 (discover 405 + Allow) and F-08 (inputPreview artifact
 // name) are fixed in src/server.js and their regression tests are live again.
 
@@ -862,17 +865,34 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
     }
   );
 
-  // Regression (F-09, open): non-string ids and booleans are coerced instead of rejected:
-  // {key: null} -> key "null", {id: null} -> id "null", temperature: true -> 1, and
-  // required: "false" becomes required: true (truthy string). SPEC §8 lists the field types.
+  // Regression (F-09, open): wrong JSON types are coerced instead of rejected:
+  // {id: null} -> id "null", {id: true} -> id "true", {key: null} -> key "null",
+  // {label: null} -> label = key, required: "false" -> required: true, temperature: true -> 1,
+  // "2" -> 2, " 1 " -> 1, maxTokens: "100" -> 100, width: "256" -> 256, seed: "5" -> 5,
+  // image steps: "5" -> 5; PATCH /api/engines/:id {enabled: "false"} / {"0"} -> true,
+  // {name: 7} -> name "7". SPEC §8 lists the field types. Expected: 400 for every variant.
   await t.test(
-    "pipelines: wrong JSON types for key/id/temperature/required are rejected with 400",
-    { skip: "TODO qa-api: validator coerces key:null/id:null/temperature:true/required:'false' instead of 400 (low); see research/jackfield/qa-api.md F-09" },
+    "pipelines: wrong JSON types for key/label/required/temperature/maxTokens/width/seed/steps are rejected with 400",
+    { skip: "TODO qa-api: validator coerces id/key:null, id:true, label:null, required:'false', temperature:true/'2'/' 1 ', maxTokens/width/seed/steps numeric strings, PATCH engine enabled:'false'/name:7 instead of 400 (low); see research/jackfield/qa-api.md F-09" },
     async () => {
       assert.equal((await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, inputs: [{ key: null, label: "A", type: "text", required: false }] })).status, 400);
-      assert.equal((await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, steps: [{ id: null, type: "output", title: "X", value: "x" }] })).status, 400);
+      assert.equal((await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, inputs: [{ key: "a", label: null, type: "text", required: false }] })).status, 400);
+      assert.equal((await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, steps: [...VALID_PIPELINE.steps, { id: null, type: "output", title: "X", value: "x" }] })).status, 400);
+      assert.equal((await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, steps: [{ id: true, type: "output", title: "X", value: "x" }] })).status, 400);
       assert.equal((await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, steps: [{ id: "l", type: "llm", title: "L", prompt: "hi", temperature: true }] })).status, 400);
+      assert.equal((await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, steps: [{ id: "l", type: "llm", title: "L", prompt: "hi", temperature: "2" }] })).status, 400);
+      assert.equal((await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, steps: [{ id: "l", type: "llm", title: "L", prompt: "hi", maxTokens: "100" }] })).status, 400);
       assert.equal((await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, inputs: [{ key: "a", label: "A", type: "text", required: "false" }] })).status, 400);
+      const img = await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, steps: [{ id: "p", type: "image", title: "P", prompt: "hi", width: "256", seed: "5", steps: "5" }] });
+      assert.equal(img.status, 400, img.text.slice(0, 120));
+      const eng = await postJson(srv.port, "/api/engines", { kind: "stt", name: "QA coerce" });
+      assert.equal(eng.status, 201, eng.text);
+      try {
+        assert.equal((await request(srv.port, "PATCH", "/api/engines/" + eng.json.engine.id, { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: "false" }) })).status, 400);
+        assert.equal((await request(srv.port, "PATCH", "/api/engines/" + eng.json.engine.id, { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: 7 }) })).status, 400);
+      } finally {
+        await request(srv.port, "DELETE", "/api/engines/" + eng.json.engine.id);
+      }
     }
   );
 
@@ -892,14 +912,14 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
   );
 
   // Regression (F-11, open): readJsonBody() gates on `content-type.includes("application/json")`, so a
-  // body sent as `text/application/json`, `application/json-patch+json` or even
+  // body sent as `text/application/json`, `application/json-patch+json`, `application/jsonx` or even
   // `text/plain; x=application/json` is parsed and accepted. SPEC §8: JSON endpoints take JSON,
   // anything else is 415.
   await t.test(
     "body: non-JSON content types are rejected with 415 even when they contain the substring application/json",
     { skip: "TODO qa-api: src/server.js readJsonBody uses type.includes('application/json'); see research/jackfield/qa-api.md F-11" },
     async () => {
-      for (const ct of ["text/application/json", "application/json-patch+json", "text/plain; x=application/json"]) {
+      for (const ct of ["text/application/json", "application/json-patch+json", "application/jsonx", "text/plain; x=application/json"]) {
         const r = await request(srv.port, "POST", "/api/pipelines", { headers: { "Content-Type": ct }, body: JSON.stringify({ ...VALID_PIPELINE, name: "QA ct" }) });
         assert.equal(r.status, 415, `${ct} -> ${r.status} ${r.text.slice(0, 80)}`);
       }
