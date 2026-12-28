@@ -71,7 +71,7 @@ Real captures of `node jackfield.js --demo` on a fresh data directory.
 
 You need Node.js 22.5 or newer. Nothing to install. On Node 22.5–22.12 and 23.0–23.3,
 `node:sqlite` still sits behind a flag, so start it as `node --experimental-sqlite jackfield.js`;
-Node 22.13+, 23.4+ and 24 LTS need no flag.
+Node 22.13+, 23.4+ (including 24 LTS, 25 and 26) need no flag.
 
 ```bash
 git clone https://github.com/k1yr5/jackfield.git
@@ -180,6 +180,13 @@ Details and non-goals: [docs/SECURITY.md](docs/SECURITY.md) and
   conditions, loops or parallel branches in v0.1.
 - **Demo engines are not models.** `--demo` gives rule-based text, a tone-pattern WAV and a
   procedural SVG. They exercise the plumbing; they do not answer questions.
+
+## Status
+
+jackfield is at **0.1.0** (December 2026). Engines, pipelines, runs, uploads, the HTTP API and
+the demo engines all work and are covered by the test suite; the release notes are in
+[CHANGELOG.md](CHANGELOG.md). Treat the API and the on-disk data format as young: they may still
+change before 1.0, so keep a copy of your data directory before upgrading.
 
 ## Docs
 

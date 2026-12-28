@@ -37,6 +37,23 @@ with Node 22.5 or newer and run it. There is no dependency tree to age out, no P
 no CUDA toolkit of its own and no container required. Storage is SQLite through Node's built-in
 `node:sqlite`; the server is Node's own `node:http`; the engine calls are plain `fetch`.
 
+## A pipeline, concretely
+
+The starter *Voice memo → summary* is a fair picture of what that looks like in practice. It
+has one audio input and three steps, each one small enough to read in a glance:
+
+| Step | Type | What it does | How it gets its content |
+| --- | --- | --- | --- |
+| `hear` — Transcribe | `stt` | Sends the uploaded clip to your speech-to-text engine. | Reads the uploaded file through `{{inputs.memo}}`. |
+| `sum` — Summarize | `llm` | Asks your chat engine for three short bullets. | Its system prompt says so, and its prompt is `{{prev}}` — the transcript from `hear`. |
+| `out` — Summary | `output` | Marks the text as the run's result. | `{{prev}}`, the answer from `sum`. |
+
+Every step can name which kind of engine it wants; when it does not, the first matching engine
+you have enabled is used. Swap Ollama for llama.cpp, or whisper.cpp for another transcription
+server, and the pipeline stays the same — only the engine URL changes. The same five starters
+for text, meeting notes, audio and images are seeded on first run, and each one can be copied
+and edited in the page.
+
 ## What jackfield deliberately is not
 
 jackfield is not a model runner. It will not download weights, manage VRAM or pick a quant for
