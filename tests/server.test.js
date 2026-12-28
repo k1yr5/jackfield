@@ -3043,6 +3043,40 @@ describe("jackfield server (token mode)", { skip }, () => {
   });
 });
 
+describe("token cookie across restarts", { skip }, () => {
+  test("the session cookie survives a restart with the same token and is refused after the token changes", { timeout: 30000 }, async () => {
+    const firstToken = "bench-token-first-7719";
+    let srv = await startServer({ token: firstToken, keepData: true });
+    const dataDir = srv.dataDir;
+    try {
+      const exchange = await get(srv.base, `/?token=${firstToken}`);
+      assert.equal(exchange.status, 303, exchange.text.slice(0, 160));
+      const cookies = typeof exchange.headers.getSetCookie === "function" ? exchange.headers.getSetCookie() : [exchange.headers.get("set-cookie") || ""];
+      const setCookie = cookies.find((c) => /^jf_token=/.test(c)) || "";
+      assert.ok(setCookie, "expected a jf_token cookie from the exchange");
+      const cookiePair = setCookie.split(";")[0];
+      assert.equal((await get(srv.base, "/api/state", { headers: { cookie: cookiePair } })).status, 200);
+
+      await srv.close();
+      srv = await startServer({ token: firstToken, dataDir, keepData: true });
+      const afterRestart = await get(srv.base, "/api/state", { headers: { cookie: cookiePair } });
+      assert.equal(afterRestart.status, 200, "an existing browser session should keep working after a restart with the same token");
+      assert.equal(afterRestart.json.meta.mode, "demo");
+
+      await srv.close();
+      const nextToken = "bench-token-second-8841";
+      srv = await startServer({ token: nextToken, dataDir, keepData: true });
+      const stale = await get(srv.base, "/api/state", { headers: { cookie: cookiePair } });
+      assert.equal(stale.status, 401, "a cookie minted for the previous token must not authenticate after the token changes");
+      assert.ok(!stale.text.includes(firstToken) && !stale.text.includes(nextToken), "the refusal must not echo either token");
+      assert.equal((await get(srv.base, "/api/state", { headers: { "x-jackfield-token": nextToken } })).status, 200);
+    } finally {
+      if (srv) await srv.close();
+      safeRm(dataDir);
+    }
+  });
+});
+
 // live mode suite: a tiny local HTTP stub speaks the Ollama API so the whole path
 // server → registry → ollama adapter → runner → HTTP API is exercised without a real model.
 describe("jackfield server (live mode with a local Ollama stub)", { skip }, () => {
