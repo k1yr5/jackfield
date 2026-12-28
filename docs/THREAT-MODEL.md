@@ -517,6 +517,22 @@ Re-checked at `23a97e1` (twenty-first pass; commits `d7d5d47`..`23a97e1`): **no 
   cap makes the `apiBase()` suffix-strip loop quadratic in URL length; not reachable through the
   HTTP API, see the findings file).
 
+Addendum (late deltas that landed on `origin/main` during this pass, on top of `23a97e1`):
+`306bbc2` rewrites `questionShape()` in `src/demo.js` so generic action verbs only signal advice
+when the question is framed around the asker (`goalVerb` + `askerFramed` literal alternations,
+`plainFactual` with a fixed negative lookahead; `goalOrAdvice` built from a constant string, no
+input interpolation) — linear regexes, plain-text output, demo-only. `9c8b93e` redraws the mark's
+cable in `src/ui/icon.svg` (static paths only, no script, no external reference) and rebuilds the
+bundles. `d30f110` adds download retries to `scripts/install.sh`: curl gains `--connect-timeout 15
+--retry 3 --retry-delay 1` while keeping `--proto '=https' --proto-redir '=https' --tlsv1.2
+-fsSL`; only GNU wget (detected by `--https-only` in its help output) gets `--tries=3
+--timeout=30`, BusyBox wget keeps the plain quoted form; options stay before the URL, the URL is
+the fixed HTTPS `raw.githubusercontent.com` address and `$tmp` comes from `mktemp`. Retries only
+re-request the same HTTPS URL; the `SR-009` residual (no checksum/signature, BusyBox without
+HTTPS-only redirects) is unchanged. `979c71c` (server test for `config.think` over the live stub),
+`bc39b02` (runner tests for tts/stt/image artifact chaining) add tests only; `fdca6ff` is docs;
+`1b49c7f` / `b282659` refresh screenshots; `33421cb` adds a toaster illustration. No open finding.
+
 ## 1. What jackfield is (and is not)
 
 jackfield is a single-user, local-first HTTP workbench on Node.js >= 22.5 with zero npm
