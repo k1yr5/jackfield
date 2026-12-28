@@ -9,6 +9,7 @@ were created for this project and are distributed under the same license.
 | `docs/assets/social-preview.png` | 1200 × 630 | Social preview card: clean putty-cream title zone on the left, patch-panel close-up on the right |
 | `docs/assets/illustrations/loop.png` | 1200 × 800 | Single braided orange patch cable looping across putty-cream paper |
 | `docs/assets/illustrations/patchbay.png` | 1200 × 900 | Compact cream patchbay module with four seated plugs, palette cables ending in calm coils and a small teal mug |
+| `docs/assets/illustrations/chain.png` | 1200 x 600 | Three blank cream modules patched in series: orange and teal cables looping between them, a muted blue cable running to a round terminal jack plate |
 | `docs/assets/illustrations/plugs.png` | 1200 × 900 | Blank cream jack strip with four seated plugs and palette cables ending in calm coils |
 | `docs/assets/illustrations/loop-sockets.png` | 1200 × 800 | Single orange braided cable seated between two round jack sockets |
 | `docs/assets/illustrations/patchwork.png` | 1200 × 800 | Four palette cables routed jack to jack in calm non-crossing arcs |
