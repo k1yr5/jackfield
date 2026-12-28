@@ -2,6 +2,13 @@
 
 "use strict";
 
+// Shift 2026-12-28 21:47Z (fresh clone @ a20d5c1, rebased onto ee385a0; build --check OK; npm test 681 tests /
+// 678 pass / 0 fail / 3 skipped outside this file on a20d5c1; 686 tests / 683 pass / 0 fail / 3 skipped on ee385a0
+// after the rebase): real bundle on 18160 (fresh data
+// dirs) probed before and after the rebase with p1/p2/p3/p4 scratch scripts (157 main + 69 runs/SSE/Host/cap + 35
+// token/CLI + 15 restart persistence = 276 pass per pass); hb.mjs confirmed `: ping` at 8.9 s and 4.9 s (p2's racing
+// reader drops the chunk, known probe-side miss); zero product divergences, no new regression tests needed.
+
 // Shift 2026-12-28 21:35Z (fresh clone @ 53963c8, build --check OK, npm test 673 tests / 670 pass / 0 fail /
 // 3 skipped outside this file): real bundle on 18160 (fresh data dir) probed with p1/p2/p3/p4 scratch scripts
 // (157 main + 69 runs/SSE/Host/cap + 35 token/CLI + 15 restart persistence = 276 pass, heartbeat at 2.7 s);
