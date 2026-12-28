@@ -8,19 +8,24 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing: `src/server.js`, `src/cli.js`, `src/artifacts.js`,
-`src/engines/http.js`, `src/engines/registry.js`, all six engine adapters
-(`registry.js`, `ollama.js`, `openai.js`, `audio.js`, `comfyui.js`, `a1111.js`) and the packaging
-files are on `main` and have been reviewed. `SR-001` (opaque session cookie) and `SR-004`
-(`?token=` restricted to GET/HEAD) were fixed in `470de3b` and verified; the `405` + `Allow`
-handling and the `?token=` method restriction are in place. Open findings: `SR-002` (engine
-response caps enforced only after buffering, in `http.js` and `audio.js`), `SR-003` (artifact
-responses reflect the stored `Content-Type` inline), `SR-011` (`audio.js` follows engine
-redirects and re-sends the body), `SR-012` (ComfyUI/A1111 local fallback drops `redirect:
-"error"` and size caps), `SR-013` (engine-declared mime accepted into artifact storage), and
-several low-severity items listed in the review notes (`SR-005`–`SR-009`).
-`src/runner.js`, `src/template.js`, `src/demo.js`, `src/ui/app.js` and `src/ui/app.css` had not
-landed yet; the rows below marked *specified* for those files are pending verification.
+Review status at the time of writing (commit `009d93a`, third review pass): `src/server.js`,
+`src/cli.js`, `src/artifacts.js`, `src/engines/http.js`, `src/engines/registry.js`, all six
+engine adapters (`registry.js`, `ollama.js`, `openai.js`, `audio.js`, `comfyui.js`, `a1111.js`),
+the runner (`src/runner.js`, `src/template.js`), the demo engines (`src/demo.js`), the static
+shell (`src/ui/index.html`) and the packaging files are on `main` and have been reviewed.
+Fixed and verified: `SR-001` (opaque session cookie), `SR-004` (`?token=` restricted to
+GET/HEAD), `SR-005` (token page renders with its own CSP), `SR-006` (malformed percent-encoding
+answers 404, not 500) and `SR-011` (the audio adapter now routes every request through
+`http.js`, so redirects are rejected and response caps apply). Open findings: `SR-002` (engine
+response caps in `http.js` are enforced only after the whole body is buffered; `audio.js`
+inherits this), `SR-003` (artifact responses reflect the stored `Content-Type` inline), `SR-007`
+(data dir modes), `SR-008` (`saveBuffer` has no size cap), `SR-009` (packaging token windows),
+`SR-012` (ComfyUI/A1111 local fallback drops `redirect: "error"` and size caps), `SR-013`
+(engine-declared mime accepted into artifact storage, now also via `runner.js`) and `SR-014`
+(runner stores and broadcasts engine text output without a length cap). `src/ui/app.js` is not
+on `main` yet (the UI bundle has no script), so every UI-side claim in §4.4 about rendering is
+unverified and is listed in §7. Details and line references are in the review notes
+(`security-findings.md`).
 
 ## 1. What jackfield is (and is not)
 
@@ -128,6 +133,9 @@ is the line of defence against DNS rebinding and "localhost is a different origi
 
 ### 4.4 Browser-side protections in the UI
 
+*Status: `src/ui/app.js` is not on `main` yet (the UI bundle has no script), so the rendering
+rules below are the contract for that file and are verified when it lands.*
+
 - Every dynamic value — pipeline names, step titles, prompts, engine names, engine kinds, model
   names returned by engines, run outputs, error messages, artifact names, upload filenames — is
   inserted with `textContent` or DOM node APIs. No `innerHTML` / `outerHTML` / `insertAdjacentHTML`
@@ -207,29 +215,39 @@ jackfield where Ollama, ComfyUI, whisper, Kokoro or a remote endpoint lives. It 
   with credentials. Known gap (SR-002): the size caps are checked only after `res.text()` /
   `res.arrayBuffer()` has buffered the whole body, so a hostile engine can still force
   unbounded allocation; the fix is a streaming reader with a byte counter and abort.
-- `src/engines/audio.js` does not use `http.js`: its own `fetch` call follows redirects by
-  default and buffers `res.text()` / `res.arrayBuffer()` with no size cap, so a hostile or
-  misconfigured STT/TTS engine can redirect the request (a `307`/`308` re-sends the transcription
-  upload or the text to be spoken to another host) or force unbounded allocation (SR-011,
-  SR-002). The OSS/ComfyUI and AUTOMATIC1111 adapters use `http.js` when present, but their
-  `localFetch` fallback path (taken on a `TypeError` or an unrecognized return shape) also omits
-  `redirect: "error"` and any response cap (SR-012). Both gaps are tracked as open findings;
-  the intended contract is the `http.js` behaviour on every engine request.
-- Error messages from engines that are stored in run records are truncated (`<= 400` chars, no
-  stack traces) and rendered as text. They may still contain text the engine echoed back from
-  the prompt; that is visible only to token holders.
+- All engine adapters, including the STT/TTS adapter (`src/engines/audio.js`), route their HTTP
+  calls through `http.js`, so every adapter inherits `redirect: "error"`, the timeout covering
+  the whole body read, and the response size caps (SR-011 is fixed: a `307`/`308` from an audio
+  engine is no longer followed). The ComfyUI and AUTOMATIC1111 adapters use `http.js` when
+  present, but their `localFetch` fallback path (taken on a `TypeError` or an unrecognized
+  return shape) also omits `redirect: "error"` and any response cap (SR-012, still open); the
+  intended contract is the `http.js` behaviour on every engine request.
+- Error messages from engines that are stored in run records are formatted by the runner
+  (`formatError`): one line, stack frames dropped, truncated to `<= 400` chars, rendered as
+  text. They may still contain text the engine echoed back from the prompt; that is visible
+  only to token holders.
 
 ### 4.8 Run data, errors and prompts
 
 - Prompt text, inputs, outputs and errors are stored in SQLite and shown in the UI and API.
   Engine-side failures surface as short messages; a hostile engine can echo prompt content in an
-  error body, so error text is treated as user-visible content (length-capped, rendered as
-  text).
-- Text outputs returned by engines are capped before they are stored in `runs` and broadcast over
-  SSE, so a single engine reply (or a ComfyUI workflow error) cannot grow a run record without
-  bound.
+  error body, so error text is treated as user-visible content (one line, `<= 400` chars, stack
+  frames dropped by `src/runner.js` `formatError`, rendered as text).
+- LLM and STT text outputs returned by engines are **not yet** length-capped by the runner
+  (SR-014, open): `src/runner.js` stores `String(result.text)` and an engine-returned `model`
+  string verbatim, so a hostile engine can put up to the JSON response cap (16 MB, itself
+  buffered before checking — SR-002) into a run record, every SSE frame for that run and the
+  SQLite file. The intended contract is a per-step text cap (for example 100,000 characters
+  with truncation) and a model-name cap (80 characters, matching pipeline validation) before
+  the step output is committed. TTS step outputs already keep only `text.slice(0, 2000)`.
 - `GET /api/stream` sends full run objects for every state change to at most 24 authenticated
-  clients; it carries what the API already exposes, nothing more.
+  clients; it carries what the API already exposes, nothing more. Each client has a
+  backpressure guard (writes are skipped above 4 MB queued), which caps slow readers but not
+  the size of a single run object (see SR-014).
+- Run history is pruned when a new run starts: finished runs beyond the newest 300 are deleted
+  together with their artifacts (`src/server.js`, `MAX_RUNS_KEPT`). A hostile engine can still
+  inflate each of those 300 records until SR-014 is fixed. There is no background pruning while
+  idle and no cap on artifacts created inside runs that are still within the window.
 
 ### 4.9 No shell invocation
 
@@ -259,19 +277,20 @@ engine names, prompts and workflow JSON are never interpreted by a shell.
 | DNS rebinding reaches the API | Host header guard (token-less mode); cookie is host-scoped in token mode; no CORS | In place (`src/server.js`); edge cases reviewed, see notes |
 | Unauthorized API use when token set | Token checked on every route before routing; `timingSafeEqual` compare; opaque HttpOnly cookie (HMAC-derived, never the raw token); `?token=` only on GET/HEAD | In place (`src/server.js`; SR-001, SR-004 fixed in `470de3b`) |
 | Token leaks via `?token=` redirect or errors | 303 to same-path URL with token stripped; no echo in errors/banner | In place (`src/server.js`, `src/cli.js`) |
-| XSS via pipeline/engine/run/model text in UI | `textContent` only, strict CSP, `nosniff` | Server headers in place; `src/ui/app.js` pending review |
-| Stored XSS via artifact (SVG, engine-declared HTML) | Sandbox CSP + `nosniff` on artifact responses; mime allow-list on serve, inline only for image/audio | Sandbox CSP in place; type allow-list pending (SR-003) |
-| Path traversal via artifact ids / `?name=` | Id regex, path containment check, name sanitizer, `Content-Disposition` encoding | In place (`src/artifacts.js`) |
+| XSS via pipeline/engine/run/model text in UI | `textContent` only, strict CSP, `nosniff` | Server headers in place; `src/ui/app.js` not on `main` yet (pending review) |
+| Stored XSS via artifact (SVG, engine-declared HTML) | Sandbox CSP + `nosniff` on artifact responses; mime allow-list on serve, inline only for image/audio | Sandbox CSP in place; type allow-list pending (SR-003, SR-013) |
+| Path traversal via artifact ids / `?name=` | Id regex, path containment check, name sanitizer, `Content-Disposition` encoding | In place (`src/artifacts.js`; `src/runner.js` resolves `stt` refs only via `artifacts.read`) |
 | Malicious upload (type, size, name) | Mime allow-list, 20 MB streaming cap, empty rejection, name sanitization | In place (`src/artifacts.js`, `src/server.js`) |
-| Hostile engine: huge bodies, header abuse | Timeouts, response size caps, capped error strings | Streaming size caps pending in `http.js` and `audio.js` (SR-002) |
-| Hostile engine redirects request elsewhere | `redirect: "error"` in `http.js` | In place in `http.js`; missing in `audio.js` (SR-011, verified: 307 re-POSTs the body) and in the ComfyUI/A1111 fallback (SR-012) |
-| Hostile engine picks artifact mime (`text/html`, `image/svg+xml`) | Artifact CSP `sandbox` + `nosniff`; mime allow-list on serve | CSP in place; ComfyUI accepts any `image/*`, TTS accepts the response header (SR-013, see SR-003) |
+| Hostile engine: huge bodies, header abuse | Timeouts, response size caps, capped error strings | Streaming size caps pending in `http.js` (SR-002); every adapter now goes through `http.js` except the ComfyUI/A1111 fallback |
+| Hostile engine redirects request elsewhere | `redirect: "error"` in `http.js` | In place in `http.js` and `audio.js` (SR-011 fixed: audio routes through `http.js`); ComfyUI/A1111 fallback still open (SR-012) |
+| Hostile engine picks artifact mime (`text/html`, `image/svg+xml`) | Artifact CSP `sandbox` + `nosniff`; mime allow-list on serve | CSP in place; ComfyUI accepts any `image/*`, TTS accepts the response header and the runner stores it with `kind: "audio"/"image"` (SR-013, see SR-003) |
+| Hostile engine returns huge chat/transcript text | Runner caps text output and engine-returned model names before storing/broadcasting | Not in place (SR-014): `src/runner.js` stores and streams `result.text` and `result.model` verbatim |
 | SSRF beyond configured engines | Discovery probes are fixed loopback ports only; engine URLs only set by token holder | In place (`src/engines/registry.js`) |
-| Resource exhaustion (SSE, connections, body, history) | 24 SSE clients, 256 connections, 20 s/30 s timeouts, 512 KB JSON body, run list max 100 | In place (`src/server.js`); run-history growth is a non-goal |
+| Resource exhaustion (SSE, connections, body, history) | 24 SSE clients, 256 connections, 20 s/30 s timeouts, 512 KB JSON body, 300 run history cap, 4 MB per-client SSE queue guard | In place (`src/server.js`); per-run output size pending SR-014 |
 | Brute force of token | 144-bit token, no lockout needed; local-first | By design |
 | Other local users reading data | Dedicated user, `0700` data dir, `UMask=0077` in systemd unit, container non-root | Packaging in place; data/artifact directory modes pending (SR-007) |
 | Token in process list / logs | Prefer `JACKFIELD_TOKEN` env or env file; unit file uses `EnvironmentFile`; banner never echoes | In place (`packaging/jackfield.service`, `src/cli.js`) |
-| Prompt leakage into stored errors | Short error strings (≤ 400 chars, no stack), rendered as text | Engine error text capped in `http.js`; runner pending review |
+| Prompt leakage into stored errors | Short error strings (≤ 400 chars, no stack), rendered as text | In place (`http.js` caps engine error echoes; `runner.js` `formatError` verified) |
 
 ## 6. Explicit non-goals
 
@@ -319,13 +338,22 @@ For each file that lands on `main`, the security review checks:
   multipart boundaries from `crypto.randomBytes`, model names treated as untrusted strings.
 - `src/engines/registry.js`: `validateEngineInput` requires `http://`/`https://`, rejects other
   schemes, caps `workflowJson`; discovery only probes the fixed loopback list.
-- `src/runner.js`: output/error length caps, `render` single-pass, artifact id validation for
-  `stt` inputs, artifact kind checks, error truncation, no stack in `run.error`.
+- `src/runner.js`: output/error length caps (error: verified, `formatError` ≤ 400 chars, no
+  stack; text output: **missing, SR-014**), engine-returned model length, artifact id
+  validation for `stt` inputs (verified: resolved through `artifacts.read`, which enforces
+  `^art_[a-z0-9]{6,32}$`), artifact kind checks (`audio/` prefix for `stt`, verified),
+  engine-declared mime normalization (SR-013), no stack in `run.error`.
+- `src/template.js`: single-pass `render`, own-property lookups only (verified); no ReDoS
+  (`/\{\{([^{}]*)\}\}/g`, linear).
+- `src/demo.js`: poster SVG contains only clamped numeric dimensions/seed and palette colours,
+  never prompt text (verified: prompt is hashed to pick a palette scheme); transcripts and
+  chat text are plain strings (rendered as text by the UI).
 - `src/store.js`: parameterized SQL only, JSON serialization not interpolation, limits on list
   queries.
 - `src/ui/app.js`: no `innerHTML` / `outerHTML` / `insertAdjacentHTML` / `eval` / `new Function`
   with dynamic data; no token in `localStorage`/`sessionStorage`; SSE reconnect does not leak
-  credentials; object URLs revoked.
+  credentials; object URLs revoked; `img-src 'self' data:` respected (no `blob:` previews);
+  artifact ids passed through `encodeURIComponent`.
 - Tests added for each fixed finding before it is closed.
 
 ## 8. Reporting
