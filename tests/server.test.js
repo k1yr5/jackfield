@@ -1,0 +1,836 @@
+"use strict";
+
+// HTTP API contract tests for src/server.js (docs/SPEC.md §8), run against a demo
+// server on an ephemeral port with a fresh temporary data directory.
+
+const { test, describe, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+
+const {
+  hasServer,
+  startServer,
+  request,
+  get,
+  post,
+  put,
+  patch,
+  del,
+  rawRequest,
+  postRaw,
+  pollRun,
+  openSse,
+  fillInputs,
+  requiresUpload,
+  makeWav,
+  sleep,
+} = require("./helpers.js");
+
+const serverReady = hasServer();
+const skip = serverReady ? false : "src/server.js (createJackfield) is not available yet";
+
+const PIPELINE_ID_RE = /^pip_[0-9a-f]{10}$/;
+const ENGINE_ID_RE = /^eng_[0-9a-f]{10}$/;
+const RUN_ID_RE = /^run_[0-9a-f]{10}$/;
+const ARTIFACT_ID_RE = /^art_[0-9a-f]{10}$/;
+const DEMO_MODELS = ["demo-text-1", "demo-whisper-1", "demo-speech-1", "demo-canvas-1"];
+const QUESTION = "What makes a quiet workbench pleasant to use every day?";
+
+function samplePipeline(over = {}) {
+  return {
+    name: "Echo bench",
+    description: "A template wired straight into an output step.",
+    inputs: [{ key: "topic", label: "Topic", type: "text", required: true }],
+    steps: [
+      { id: "note", type: "template", template: "Note: {{inputs.topic}}" },
+      { id: "result", type: "output", value: "{{prev}}" },
+    ],
+    ...over,
+  };
+}
+
+function quickLlmPipeline(over = {}) {
+  return {
+    name: "Quick question",
+    description: "One language-model step.",
+    inputs: [{ key: "question", label: "Question", type: "text", required: true }],
+    steps: [{ id: "answer", type: "llm", prompt: "{{inputs.question}}" }],
+    ...over,
+  };
+}
+
+describe("jackfield server (demo mode)", { skip }, () => {
+  let srv;
+  const ctx = {};
+
+  before(async () => {
+    srv = await startServer();
+    const res = await post(srv.base, "/api/pipelines", quickLlmPipeline());
+    assert.equal(res.status, 201, `could not create quick pipeline: ${res.text}`);
+    ctx.quickPipeline = res.json.pipeline;
+  });
+
+  after(async () => {
+    if (srv) await srv.close();
+  });
+
+  // ---------- health & state ----------
+
+  test("GET /api/healthz returns the service identity", async () => {
+    const res = await get(srv.base, "/api/healthz");
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type") || "", /application\/json/);
+    assert.equal(res.json.ok, true);
+    assert.equal(res.json.name, "jackfield");
+    assert.equal(typeof res.json.version, "string");
+    assert.ok(res.json.version.length > 0);
+  });
+
+  test("GET /api/state describes demo mode, the seeded engine, starters and runs", async () => {
+    const res = await get(srv.base, "/api/state");
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type") || "", /application\/json/);
+    const s = res.json;
+    assert.equal(typeof s.meta, "object");
+    assert.equal(s.meta.mode, "demo");
+    assert.equal(s.meta.demo, true);
+    assert.equal(s.meta.name, "jackfield");
+    assert.equal(typeof s.meta.version, "string");
+
+    assert.ok(Array.isArray(s.engines), "engines must be an array");
+    const demo = s.engines.find((e) => e.kind === "demo");
+    assert.ok(demo, "state should include the seeded demo engine");
+    assert.equal(demo.enabled, true);
+    assert.ok(demo.status && typeof demo.status === "object");
+    assert.equal(demo.status.online, true, "demo engine must be online");
+    assert.ok(Array.isArray(demo.status.models), "demo engine status.models must be an array");
+    assert.ok(demo.status.models.length >= 4, `expected 4+ demo models, got ${demo.status.models.length}`);
+    const modelIds = demo.status.models.map((m) => m && m.id).filter(Boolean);
+    for (const m of DEMO_MODELS) assert.ok(modelIds.includes(m), `demo engine is missing model ${m}`);
+    assert.equal(typeof demo.status.checkedAt, "string");
+
+    assert.ok(Array.isArray(s.pipelines), "pipelines must be an array");
+    assert.ok(s.pipelines.length >= 5, `expected at least 5 starter pipelines, got ${s.pipelines.length}`);
+    assert.ok(Array.isArray(s.runs), "runs must be an array");
+    ctx.starters = s.pipelines;
+  });
+
+  // ---------- pipelines CRUD ----------
+
+  test("pipelines: create, read, update, duplicate, delete", async () => {
+    const created = await post(srv.base, "/api/pipelines", samplePipeline({ builtin: true }));
+    assert.equal(created.status, 201, created.text);
+    const p = created.json.pipeline;
+    assert.match(p.id, PIPELINE_ID_RE);
+    assert.equal(p.name, "Echo bench");
+    assert.equal(p.description, "A template wired straight into an output step.");
+    assert.equal(p.builtin, false, "builtin must be server-controlled and ignored from clients");
+    assert.equal(p.inputs.length, 1);
+    assert.equal(p.inputs[0].key, "topic");
+    assert.equal(p.inputs[0].type, "text");
+    assert.equal(p.inputs[0].required, true);
+    assert.equal(p.steps.length, 2);
+    assert.equal(p.steps[0].id, "note");
+    assert.equal(p.steps[0].type, "template");
+    assert.equal(p.steps[1].id, "result");
+    assert.equal(p.steps[1].type, "output");
+    assert.equal(typeof p.createdAt, "string");
+    assert.equal(typeof p.updatedAt, "string");
+    assert.ok(!Number.isNaN(Date.parse(p.createdAt)));
+
+    const fetched = await get(srv.base, `/api/pipelines/${p.id}`);
+    assert.equal(fetched.status, 200);
+    assert.equal(fetched.json.pipeline.id, p.id);
+
+    const list = await get(srv.base, "/api/pipelines");
+    assert.equal(list.status, 200);
+    assert.ok(list.json.pipelines.some((x) => x.id === p.id));
+
+    const updated = await put(srv.base, `/api/pipelines/${p.id}`, {
+      name: "Echo bench v2",
+      description: "Now with a second template step.",
+      inputs: [{ key: "topic", label: "Topic", type: "text", required: true, placeholder: "Type here" }],
+      steps: [
+        { id: "note", type: "template", template: "Note: {{inputs.topic}}" },
+        { id: "sign", type: "template", template: "— bench" },
+        { id: "result", type: "output", value: "{{prev}}" },
+      ],
+    });
+    assert.equal(updated.status, 200, updated.text);
+    assert.equal(updated.json.pipeline.id, p.id);
+    assert.equal(updated.json.pipeline.name, "Echo bench v2");
+    assert.equal(updated.json.pipeline.steps.length, 3);
+    const reread = await get(srv.base, `/api/pipelines/${p.id}`);
+    assert.equal(reread.json.pipeline.name, "Echo bench v2");
+    assert.equal(reread.json.pipeline.steps.length, 3);
+
+    const dup = await post(srv.base, `/api/pipelines/${p.id}/duplicate`, {});
+    assert.equal(dup.status, 201, dup.text);
+    assert.match(dup.json.pipeline.id, PIPELINE_ID_RE);
+    assert.notEqual(dup.json.pipeline.id, p.id);
+    assert.equal(dup.json.pipeline.steps.length, 3);
+    assert.equal(dup.json.pipeline.builtin, false);
+
+    const removed = await del(srv.base, `/api/pipelines/${p.id}`);
+    assert.equal(removed.status, 200);
+    assert.equal(removed.json.ok, true);
+    const gone = await get(srv.base, `/api/pipelines/${p.id}`);
+    assert.equal(gone.status, 404);
+    assert.equal(typeof gone.json.error, "string");
+    const removedAgain = await del(srv.base, `/api/pipelines/${p.id}`);
+    assert.equal(removedAgain.status, 404);
+    await del(srv.base, `/api/pipelines/${dup.json.pipeline.id}`);
+
+    const unknown = await get(srv.base, "/api/pipelines/pip_0000000000");
+    assert.equal(unknown.status, 404);
+    assert.equal(typeof unknown.json.error, "string");
+    const unknownPut = await put(srv.base, "/api/pipelines/pip_0000000000", samplePipeline());
+    assert.equal(unknownPut.status, 404);
+  });
+
+  test("pipelines: validation rejects bad input with 400", async () => {
+    const cases = [
+      ["bad step type", samplePipeline({ steps: [{ id: "a", type: "laser", prompt: "x" }] })],
+      [
+        "duplicate step id",
+        samplePipeline({
+          steps: [
+            { id: "a", type: "template", template: "x" },
+            { id: "a", type: "output", value: "{{prev}}" },
+          ],
+        }),
+      ],
+      ["bad input key", samplePipeline({ inputs: [{ key: "Topic-1", label: "Topic", type: "text", required: true }] })],
+      ["bad step id", samplePipeline({ steps: [{ id: "Step 1", type: "template", template: "x" }] })],
+      ["empty steps", samplePipeline({ steps: [] })],
+      ["empty name", samplePipeline({ name: "" })],
+      ["bad input type", samplePipeline({ inputs: [{ key: "topic", label: "Topic", type: "video", required: true }] })],
+      [
+        "prompt over 8000 chars",
+        samplePipeline({ steps: [{ id: "a", type: "llm", prompt: "x".repeat(8001) }] }),
+      ],
+      [
+        "negative temperature",
+        samplePipeline({ steps: [{ id: "a", type: "llm", prompt: "hi", temperature: -0.1 }] }),
+      ],
+      [
+        "temperature above 2",
+        samplePipeline({ steps: [{ id: "a", type: "llm", prompt: "hi", temperature: 2.5 }] }),
+      ],
+      [
+        "width out of range",
+        samplePipeline({ steps: [{ id: "a", type: "image", prompt: "hi", width: 32 }] }),
+      ],
+      [
+        "template step over 8000 chars",
+        samplePipeline({ steps: [{ id: "a", type: "template", template: "y".repeat(8001) }] }),
+      ],
+    ];
+    for (const [label, body] of cases) {
+      const res = await post(srv.base, "/api/pipelines", body);
+      assert.equal(res.status, 400, `${label}: expected 400, got ${res.status} ${res.text.slice(0, 200)}`);
+      assert.equal(typeof res.json.error, "string", `${label}: error must be a JSON {error}`);
+      assert.ok(res.json.error.length > 0);
+    }
+
+    // Boundaries that must be accepted.
+    const okTemp = await post(
+      srv.base,
+      "/api/pipelines",
+      samplePipeline({ name: "Boundary ok", steps: [{ id: "a", type: "llm", prompt: "x".repeat(8000), temperature: 2 }] })
+    );
+    assert.equal(okTemp.status, 201, `8000-char prompt and temperature 2 should be accepted: ${okTemp.text.slice(0, 200)}`);
+    await del(srv.base, `/api/pipelines/${okTemp.json.pipeline.id}`);
+
+    // Invalid update is rejected and leaves the stored pipeline untouched.
+    const created = await post(srv.base, "/api/pipelines", samplePipeline({ name: "Keep me" }));
+    assert.equal(created.status, 201);
+    const id = created.json.pipeline.id;
+    const bad = await put(srv.base, `/api/pipelines/${id}`, samplePipeline({ name: "Broken", steps: [{ id: "a", type: "nope" }] }));
+    assert.equal(bad.status, 400);
+    const still = await get(srv.base, `/api/pipelines/${id}`);
+    assert.equal(still.json.pipeline.name, "Keep me");
+    await del(srv.base, `/api/pipelines/${id}`);
+
+    // Oversized JSON body is refused before validation.
+    const huge = JSON.stringify(samplePipeline({ description: "z".repeat(600 * 1024) }));
+    const big = await postRaw(srv.port, "/api/pipelines", huge, { "content-type": "application/json" });
+    assert.equal(big.status, 413, `expected 413 for a 600 KB JSON body, got ${big.status}`);
+  });
+
+  // ---------- engines CRUD ----------
+
+  test("engines: add demo and ollama, patch, refresh, delete, 404s", async () => {
+    const initial = await get(srv.base, "/api/engines");
+    assert.equal(initial.status, 200);
+    assert.ok(Array.isArray(initial.json.engines));
+    assert.ok(initial.json.engines.some((e) => e.kind === "demo"));
+
+    const addedDemo = await post(srv.base, "/api/engines", { kind: "demo", name: "Second demo" });
+    assert.equal(addedDemo.status, 201, addedDemo.text);
+    const demo = addedDemo.json.engine;
+    assert.match(demo.id, ENGINE_ID_RE);
+    assert.equal(demo.kind, "demo");
+    assert.equal(demo.name, "Second demo");
+    assert.equal(demo.enabled, true);
+    assert.equal(typeof demo.config, "object");
+    assert.equal(addedDemo.json.status.online, true);
+    assert.ok(addedDemo.json.status.models.length >= 4);
+
+    // Closed loopback port: registration succeeds, status reports offline.
+    const addedOllama = await post(srv.base, "/api/engines", {
+      kind: "ollama",
+      name: "Bench Ollama",
+      url: "http://127.0.0.1:1/",
+      config: { defaultModel: "llama3.2" },
+    });
+    assert.equal(addedOllama.status, 201, addedOllama.text);
+    const ollama = addedOllama.json.engine;
+    assert.match(ollama.id, ENGINE_ID_RE);
+    assert.equal(ollama.kind, "ollama");
+    assert.equal(ollama.url, "http://127.0.0.1:1", "trailing slash should be stripped");
+    assert.deepEqual(ollama.config, { defaultModel: "llama3.2" });
+    assert.equal(addedOllama.json.status.online, false);
+    assert.equal(typeof addedOllama.json.status.error, "string");
+
+    const patched = await patch(srv.base, `/api/engines/${ollama.id}`, { name: "Renamed Ollama", enabled: false });
+    assert.equal(patched.status, 200, patched.text);
+    assert.equal(patched.json.engine.name, "Renamed Ollama");
+    assert.equal(patched.json.engine.enabled, false);
+    assert.equal(patched.json.engine.url, "http://127.0.0.1:1");
+
+    const refreshed = await post(srv.base, `/api/engines/${demo.id}/refresh`, {});
+    assert.equal(refreshed.status, 200, refreshed.text);
+    assert.equal(refreshed.json.engine.id, demo.id);
+    assert.equal(refreshed.json.status.online, true);
+    assert.ok(refreshed.json.status.models.length >= 4);
+
+    const refreshedOllama = await post(srv.base, `/api/engines/${ollama.id}/refresh`, {});
+    assert.equal(refreshedOllama.status, 200, refreshedOllama.text);
+    assert.equal(refreshedOllama.json.status.online, false);
+
+    // Invalid registrations.
+    for (const [label, body] of [
+      ["unknown kind", { kind: "toaster", name: "Nope" }],
+      ["bad url scheme", { kind: "ollama", name: "Bad URL", url: "ftp://127.0.0.1:11434" }],
+      ["non-http demo", { kind: "demo", name: "Bad demo", url: "not a url" }],
+    ]) {
+      const res = await post(srv.base, "/api/engines", body);
+      assert.equal(res.status, 400, `${label}: expected 400, got ${res.status} ${res.text.slice(0, 160)}`);
+      assert.equal(typeof res.json.error, "string");
+    }
+
+    const patchMissing = await patch(srv.base, "/api/engines/eng_0000000000", { name: "Ghost" });
+    assert.equal(patchMissing.status, 404);
+    const refreshMissing = await post(srv.base, "/api/engines/eng_0000000000/refresh", {});
+    assert.equal(refreshMissing.status, 404);
+    const deleteMissing = await del(srv.base, "/api/engines/eng_0000000000");
+    assert.equal(deleteMissing.status, 404);
+
+    const removed = await del(srv.base, `/api/engines/${ollama.id}`);
+    assert.equal(removed.status, 200);
+    assert.equal(removed.json.ok, true);
+    const after = await get(srv.base, "/api/engines");
+    assert.ok(!after.json.engines.some((e) => e.id === ollama.id));
+    const removedAgain = await del(srv.base, `/api/engines/${ollama.id}`);
+    assert.equal(removedAgain.status, 404);
+
+    await del(srv.base, `/api/engines/${demo.id}`);
+  });
+
+  test("POST /api/engines/discover returns {found, probed}", async () => {
+    const res = await post(srv.base, "/api/engines/discover", { add: false });
+    assert.equal(res.status, 200, res.text);
+    assert.ok(Array.isArray(res.json.found), "found must be an array");
+    assert.ok(res.json.probed !== undefined, "probed must be present");
+    assert.ok(Array.isArray(res.json.probed) || typeof res.json.probed === "number");
+    for (const f of res.json.found) {
+      assert.equal(typeof f.kind, "string");
+      assert.equal(typeof f.url, "string");
+      assert.equal(typeof f.name, "string");
+      assert.equal(typeof f.registered, "boolean");
+    }
+    // Demo mode never contacts real engines.
+    assert.deepEqual(res.json.found, [], "no real engine should be discovered in the test environment");
+  });
+
+  // ---------- uploads & artifacts ----------
+
+  test("uploads: audio/wav bytes become an artifact with sha256; mime and size limits enforced", async () => {
+    const wav = makeWav(0.2);
+    const sha = crypto.createHash("sha256").update(wav).digest("hex");
+    const res = await request(srv.base, "POST", "/api/uploads?name=voice-memo.wav", {
+      body: wav,
+      headers: { "content-type": "audio/wav" },
+    });
+    assert.equal(res.status, 201, res.text);
+    const art = res.json.artifact;
+    assert.match(art.id, ARTIFACT_ID_RE);
+    assert.equal(art.kind, "upload");
+    assert.equal(art.mime, "audio/wav");
+    assert.equal(art.name, "voice-memo.wav");
+    assert.equal(art.bytes, wav.length);
+    assert.equal(art.sha256, sha);
+    assert.equal(typeof art.url, "string");
+    assert.ok(art.url.includes(art.id), "artifact url should point at the artifact");
+
+    const inline = await get(srv.base, `/api/artifacts/${art.id}`);
+    assert.equal(inline.status, 200);
+    assert.equal((inline.headers.get("content-type") || "").split(";")[0].trim(), "audio/wav");
+    assert.equal(inline.headers.get("content-length"), String(wav.length));
+    assert.match(inline.headers.get("cache-control") || "", /private/);
+    assert.match(inline.headers.get("cache-control") || "", /max-age=3600/);
+    assert.match(inline.headers.get("content-disposition") || "", /^inline;\s*filename="voice-memo\.wav"/);
+    assert.ok(inline.buf.equals(wav), "artifact bytes should round-trip unchanged");
+
+    const attachment = await get(srv.base, `/api/artifacts/${art.id}?download=1`);
+    assert.equal(attachment.status, 200);
+    assert.match(attachment.headers.get("content-disposition") || "", /^attachment;\s*filename="voice-memo\.wav"/);
+
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("not-a-real-png-but-an-upload")]);
+    const img = await request(srv.base, "POST", "/api/uploads?name=sketch.png", { body: png, headers: { "content-type": "image/png" } });
+    assert.equal(img.status, 201, img.text);
+    assert.equal(img.json.artifact.mime, "image/png");
+    assert.equal(img.json.artifact.kind, "upload");
+
+    const badMime = await request(srv.base, "POST", "/api/uploads?name=notes.txt", {
+      body: Buffer.from("plain text is not an allowed upload"),
+      headers: { "content-type": "text/plain" },
+    });
+    assert.equal(badMime.status, 415, badMime.text);
+    assert.equal(typeof badMime.json.error, "string");
+
+    const jsonMime = await request(srv.base, "POST", "/api/uploads?name=evil.json", {
+      body: Buffer.from("{}"),
+      headers: { "content-type": "application/json" },
+    });
+    assert.equal(jsonMime.status, 415);
+
+    const missing = await get(srv.base, "/api/artifacts/art_0000000000");
+    assert.equal(missing.status, 404);
+    assert.equal(typeof missing.json.error, "string");
+
+    // Over the 20 MB upload cap.
+    const oversize = await postRaw(srv.port, "/api/uploads?name=big.wav", Buffer.alloc(20 * 1024 * 1024 + 1, 3), {
+      "content-type": "audio/wav",
+    });
+    assert.equal(oversize.status, 413, `expected 413 for a 20 MB + 1 byte upload, got ${oversize.status}`);
+  });
+
+  // ---------- run flow ----------
+
+  test("POST /api/runs on a seeded llm starter → 202 queued → succeeded with demo text", async () => {
+    assert.ok(ctx.starters, "state was not loaded");
+    const llm =
+      ctx.starters.find((p) => (p.steps[0] || {}).type === "llm" && !requiresUpload(p) && p.steps.every((s) => s.type !== "stt")) ||
+      ctx.starters.find((p) => (p.steps[0] || {}).type === "llm");
+    assert.ok(
+      llm,
+      `expected a seeded pipeline that starts with an llm step; starters: ${ctx.starters.map((p) => p.id + ":" + p.steps.map((s) => s.type).join(">")).join(", ")}`
+    );
+    ctx.llmPipeline = llm;
+    const inputs = fillInputs(llm, QUESTION);
+    const res = await post(srv.base, "/api/runs", { pipelineId: llm.id, inputs });
+    assert.equal(res.status, 202, res.text);
+    const queued = res.json.run;
+    assert.match(queued.id, RUN_ID_RE);
+    assert.equal(queued.status, "queued");
+    assert.equal(queued.pipelineId, llm.id);
+    assert.equal(queued.pipelineName, llm.name);
+    assert.equal(queued.steps.length, llm.steps.length);
+    assert.ok(queued.steps.every((s) => s.status === "pending"));
+    ctx.llmInputs = inputs;
+    ctx.llmRunId = queued.id;
+
+    const run = await pollRun(srv.base, queued.id, { timeout: 10000 });
+    assert.equal(run.status, "succeeded", `run failed: ${run.error}`);
+    assert.equal(run.error, null);
+    assert.equal(run.id, queued.id);
+    assert.equal(typeof run.output, "object");
+    assert.equal(run.output.kind, "text");
+    assert.equal(typeof run.output.text, "string");
+    assert.ok(run.output.text.trim().length > 0, "expected non-empty text output");
+    assert.equal(run.steps[0].status, "done");
+    assert.equal(run.steps[0].type, "llm");
+    assert.equal(run.steps[0].engine, "demo");
+    assert.equal(typeof run.steps[0].model, "string");
+    assert.ok(run.steps[0].model.length > 0);
+    assert.equal(typeof run.steps[0].durationMs, "number");
+    assert.ok(run.steps[0].startedAt && run.steps[0].endedAt);
+    assert.ok(run.startedAt && run.endedAt);
+    assert.equal(typeof run.durationMs, "number");
+    assert.ok(run.steps.every((s) => s.status === "done"));
+  });
+
+  test("run on a seeded image starter → output.kind image with SVG artifact", async () => {
+    assert.ok(ctx.starters, "state was not loaded");
+    const img =
+      ctx.starters.find((p) => p.steps.some((s) => s.type === "image") && !requiresUpload(p) && p.steps.every((s) => s.type !== "stt" && s.type !== "tts")) ||
+      ctx.starters.find((p) => p.steps.some((s) => s.type === "image") && !requiresUpload(p));
+    assert.ok(
+      img,
+      `expected a seeded text-to-image pipeline; starters: ${ctx.starters.map((p) => p.id + ":" + p.steps.map((s) => s.type).join(">")).join(", ")}`
+    );
+    const inputs = fillInputs(img, "A calm wooden workbench with chunky patch cables looping between jack sockets");
+    const res = await post(srv.base, "/api/runs", { pipelineId: img.id, inputs });
+    assert.equal(res.status, 202, res.text);
+    const run = await pollRun(srv.base, res.json.run.id, { timeout: 10000 });
+    assert.equal(run.status, "succeeded", `image run failed: ${run.error}`);
+    assert.equal(run.output.kind, "image");
+    assert.match(run.output.artifactId, ARTIFACT_ID_RE);
+    assert.match(run.output.mime, /^image\/svg\+xml/);
+    assert.equal(typeof run.output.name, "string");
+    const imageStep = run.steps.find((s) => s.type === "image");
+    assert.ok(imageStep && imageStep.status === "done");
+    assert.equal(imageStep.engine, "demo");
+
+    const art = await get(srv.base, `/api/artifacts/${run.output.artifactId}`);
+    assert.equal(art.status, 200);
+    assert.match(art.headers.get("content-type") || "", /^image\/svg\+xml/);
+    assert.match(art.headers.get("content-disposition") || "", /^inline;/);
+    assert.ok(art.text.includes("<svg"), "image artifact should be SVG markup");
+    assert.match(art.text, /<svg[^>]*viewBox=/i);
+    ctx.imageRunId = run.id;
+    ctx.imageArtifactId = run.output.artifactId;
+  });
+
+  test("run on a seeded tts starter → output.kind audio with RIFF/WAVE artifact", async () => {
+    assert.ok(ctx.starters, "state was not loaded");
+    const tts =
+      ctx.starters.find((p) => p.steps.some((s) => s.type === "tts") && !requiresUpload(p) && p.steps.every((s) => s.type !== "stt")) ||
+      ctx.starters.find((p) => p.steps.some((s) => s.type === "tts") && !requiresUpload(p));
+    assert.ok(
+      tts,
+      `expected a seeded text-to-speech pipeline without required uploads; starters: ${ctx.starters.map((p) => p.id + ":" + p.steps.map((s) => s.type).join(">")).join(", ")}`
+    );
+    const inputs = fillInputs(tts, "Patch the kettle to the morning jack and let the bench warm up.");
+    const res = await post(srv.base, "/api/runs", { pipelineId: tts.id, inputs });
+    assert.equal(res.status, 202, res.text);
+    const run = await pollRun(srv.base, res.json.run.id, { timeout: 10000 });
+    assert.equal(run.status, "succeeded", `tts run failed: ${run.error}`);
+    assert.equal(run.output.kind, "audio");
+    assert.match(run.output.artifactId, ARTIFACT_ID_RE);
+    assert.equal(run.output.mime, "audio/wav");
+    const ttsStep = run.steps.find((s) => s.type === "tts");
+    assert.ok(ttsStep && ttsStep.status === "done");
+    assert.equal(ttsStep.engine, "demo");
+
+    const art = await get(srv.base, `/api/artifacts/${run.output.artifactId}`);
+    assert.equal(art.status, 200);
+    assert.equal((art.headers.get("content-type") || "").split(";")[0].trim(), "audio/wav");
+    assert.ok(art.buf.length > 44, "WAV artifact should carry audio data");
+    assert.equal(art.buf.toString("ascii", 0, 4), "RIFF");
+    assert.equal(art.buf.toString("ascii", 8, 12), "WAVE");
+    ctx.ttsRunId = run.id;
+  });
+
+  test("runs: required input, unknown pipeline, unknown run, cancel and delete", async () => {
+    const withRequired = ctx.starters.find((p) => (p.inputs || []).some((i) => i.required));
+    assert.ok(withRequired, "expected a seeded pipeline with a required input");
+    const required = withRequired.inputs.find((i) => i.required);
+
+    const missing = await post(srv.base, "/api/runs", { pipelineId: withRequired.id, inputs: {} });
+    assert.equal(missing.status, 400, missing.text);
+    assert.equal(typeof missing.json.error, "string");
+    assert.ok(
+      missing.json.error.includes(required.label),
+      `400 message should name the missing input label "${required.label}": ${missing.json.error}`
+    );
+
+    if (required.type === "text") {
+      const blank = await post(srv.base, "/api/runs", { pipelineId: withRequired.id, inputs: { [required.key]: "   " } });
+      assert.equal(blank.status, 400, "whitespace-only text should count as missing");
+    } else {
+      const wrongKind = await post(srv.base, "/api/runs", { pipelineId: withRequired.id, inputs: { [required.key]: "art_0000000000" } });
+      assert.equal(wrongKind.status, 400, "unknown upload id for a media input must be rejected");
+    }
+
+    const unknownPipeline = await post(srv.base, "/api/runs", { pipelineId: "pip_0000000000", inputs: {} });
+    assert.equal(unknownPipeline.status, 404);
+    assert.equal(typeof unknownPipeline.json.error, "string");
+
+    const noPipeline = await post(srv.base, "/api/runs", { inputs: {} });
+    assert.equal(noPipeline.status, 400);
+
+    const cancelUnknown = await post(srv.base, "/api/runs/run_0000000000/cancel", {});
+    assert.equal(cancelUnknown.status, 404);
+    const getUnknown = await get(srv.base, "/api/runs/run_0000000000");
+    assert.equal(getUnknown.status, 404);
+    const deleteUnknown = await del(srv.base, "/api/runs/run_0000000000");
+    assert.equal(deleteUnknown.status, 404);
+
+    // A finished run cannot be cancelled.
+    assert.ok(ctx.llmRunId, "llm run was not started");
+    const cancelDone = await post(srv.base, `/api/runs/${ctx.llmRunId}/cancel`, {});
+    assert.equal(cancelDone.status, 409, cancelDone.text);
+  });
+
+  test("runs list returns summaries, newest first, filterable; delete removes run and artifacts", async () => {
+    assert.ok(ctx.llmRunId && ctx.imageRunId, "runs were not started");
+    const list = await get(srv.base, "/api/runs");
+    assert.equal(list.status, 200);
+    assert.ok(Array.isArray(list.json.runs));
+    const summary = list.json.runs.find((r) => r.id === ctx.llmRunId);
+    assert.ok(summary, "llm run should be listed");
+    assert.equal(summary.pipelineId, ctx.llmPipeline.id);
+    assert.equal(summary.pipelineName, ctx.llmPipeline.name);
+    assert.equal(summary.status, "succeeded");
+    assert.equal(typeof summary.createdAt, "string");
+    assert.equal(summary.outputKind, "text");
+    assert.equal(typeof summary.outputPreview, "string");
+    assert.ok(summary.outputPreview.length > 0 && summary.outputPreview.length <= 80);
+    assert.equal(typeof summary.inputPreview, "string");
+    assert.ok(summary.inputPreview.length > 0 && summary.inputPreview.length <= 80);
+    assert.equal(summary.steps, undefined, "summaries should not carry the full step list");
+    const imageSummary = list.json.runs.find((r) => r.id === ctx.imageRunId);
+    assert.ok(imageSummary);
+    assert.equal(imageSummary.outputKind, "image");
+
+    // Newest first.
+    const times = list.json.runs.map((r) => Date.parse(r.createdAt));
+    for (let i = 1; i < times.length; i++) assert.ok(times[i - 1] >= times[i], "runs should be newest first");
+
+    const limited = await get(srv.base, "/api/runs?limit=1");
+    assert.equal(limited.status, 200);
+    assert.equal(limited.json.runs.length, 1);
+
+    const filtered = await get(srv.base, `/api/runs?pipelineId=${ctx.llmPipeline.id}`);
+    assert.equal(filtered.status, 200);
+    assert.ok(filtered.json.runs.length >= 1);
+    assert.ok(filtered.json.runs.every((r) => r.pipelineId === ctx.llmPipeline.id));
+
+    // Deleting a run with an image artifact removes the artifact too.
+    const delImage = await del(srv.base, `/api/runs/${ctx.imageRunId}`);
+    assert.equal(delImage.status, 200, delImage.text);
+    assert.equal(delImage.json.ok, true);
+    assert.equal((await get(srv.base, `/api/runs/${ctx.imageRunId}`)).status, 404);
+    const artGone = await get(srv.base, `/api/artifacts/${ctx.imageArtifactId}`);
+    assert.equal(artGone.status, 404, "artifact of a deleted run should be removed");
+
+    const delLlm = await del(srv.base, `/api/runs/${ctx.llmRunId}`);
+    assert.equal(delLlm.status, 200);
+    assert.equal((await get(srv.base, `/api/runs/${ctx.llmRunId}`)).status, 404);
+    assert.equal((await del(srv.base, `/api/runs/${ctx.llmRunId}`)).status, 404);
+    const after = await get(srv.base, "/api/runs");
+    assert.ok(!after.json.runs.some((r) => r.id === ctx.llmRunId));
+    ctx.llmRunId = null;
+    ctx.imageRunId = null;
+  });
+
+  // ---------- SSE ----------
+
+  test("GET /api/stream sends hello, then run events for a new run", async () => {
+    const sse = await openSse(srv.base);
+    try {
+      assert.equal(sse.res.status, 200);
+      assert.match(sse.res.headers.get("content-type") || "", /text\/event-stream/);
+      assert.match(sse.res.headers.get("cache-control") || "", /no-cache/);
+      const hello = await sse.waitForEvent((e) => e.event === "hello", { timeout: 3000, label: "hello event" });
+      assert.equal(hello.data.mode, "demo");
+      assert.equal(typeof hello.data.version, "string");
+
+      const res = await post(srv.base, "/api/runs", { pipelineId: ctx.quickPipeline.id, inputs: { question: "Say something short about patch cables." } });
+      assert.equal(res.status, 202, res.text);
+      const runId = res.json.run.id;
+      const done = await sse.waitForEvent((e) => e.event === "run" && e.data && e.data.id === runId && e.data.status === "succeeded", {
+        timeout: 5000,
+        label: "run succeeded event",
+      });
+      assert.equal(done.data.output.kind, "text");
+      assert.deepEqual(done.data.steps.map((s) => s.status), ["done"]);
+
+      const indexes = sse.events.map((e, i) => ({ e, i })).filter(({ e }) => e.event === "run" && e.data && e.data.id === runId);
+      assert.ok(indexes.length >= 2, `expected several run events, saw ${indexes.length}`);
+      const helloIndex = sse.events.findIndex((e) => e.event === "hello");
+      assert.ok(helloIndex === 0, "hello should be the first SSE event");
+      assert.ok(indexes[0].i > helloIndex);
+      const statuses = indexes.map(({ e }) => e.data.status);
+      assert.ok(statuses.includes("running") || statuses.includes("queued"), `expected an in-flight update, saw ${statuses.join(",")}`);
+      assert.equal(statuses[statuses.length - 1], "succeeded");
+    } finally {
+      await sse.close();
+    }
+  });
+
+  // ---------- static, security headers, routing errors ----------
+
+  test("GET / and /assets/* serve content with the right content types", async () => {
+    const root = await get(srv.base, "/");
+    assert.equal(root.status, 200);
+    assert.match(root.headers.get("content-type") || "", /^text\/html/);
+
+    const css = await get(srv.base, "/assets/app.css");
+    assert.equal(css.status, 200);
+    assert.match(css.headers.get("content-type") || "", /^text\/css/);
+    assert.match(css.headers.get("cache-control") || "", /no-cache/);
+
+    const js = await get(srv.base, "/assets/app.js");
+    assert.equal(js.status, 200);
+    assert.match(js.headers.get("content-type") || "", /javascript/);
+    assert.match(js.headers.get("cache-control") || "", /no-cache/);
+
+    const icon = await get(srv.base, "/assets/icon.svg");
+    assert.equal(icon.status, 200);
+    assert.match(icon.headers.get("content-type") || "", /^image\/svg\+xml/);
+    assert.match(icon.headers.get("cache-control") || "", /no-cache/);
+
+    const favicon = await get(srv.base, "/favicon.ico");
+    assert.equal(favicon.status, 204);
+  });
+
+  test("security headers (nosniff, CSP, frame/referrer policy) on / and /api/*", async () => {
+    for (const p of ["/", "/api/healthz", "/api/state", "/api/pipelines", "/api/nope", "/assets/app.css"]) {
+      const res = await get(srv.base, p);
+      const h = res.headers;
+      assert.equal(h.get("x-content-type-options"), "nosniff", `${p}: x-content-type-options`);
+      assert.equal(h.get("x-powered-by"), null, `${p}: must not advertise x-powered-by`);
+      const csp = h.get("content-security-policy") || "";
+      assert.ok(csp.length > 0, `${p}: Content-Security-Policy missing`);
+      assert.match(csp, /default-src\s+'self'/, `${p}: CSP should restrict default-src to 'self' (got: ${csp})`);
+      assert.match(csp, /frame-ancestors\s+'none'/, `${p}: CSP should set frame-ancestors 'none' (got: ${csp})`);
+      assert.ok(!/unsafe-eval/.test(csp), `${p}: CSP must not allow unsafe-eval`);
+      assert.ok(h.get("x-frame-options") || /frame-ancestors/.test(csp), `${p}: clickjacking protection missing`);
+      assert.ok(h.get("referrer-policy"), `${p}: referrer-policy missing`);
+    }
+  });
+
+  test("unknown routes and wrong methods return JSON errors with the right status", async () => {
+    const unknownApi = await get(srv.base, "/api/does-not-exist");
+    assert.equal(unknownApi.status, 404);
+    assert.match(unknownApi.headers.get("content-type") || "", /application\/json/);
+    assert.equal(typeof unknownApi.json.error, "string");
+
+    const unknownPage = await get(srv.base, "/not-a-real-page");
+    assert.equal(unknownPage.status, 404);
+    assert.match(unknownPage.headers.get("content-type") || "", /text\/plain/);
+
+    const postHealth = await post(srv.base, "/api/healthz", {});
+    assert.equal(postHealth.status, 405);
+    assert.match(postHealth.headers.get("content-type") || "", /application\/json/);
+    assert.equal(typeof postHealth.json.error, "string");
+    assert.match(postHealth.headers.get("allow") || "", /GET/);
+
+    const deleteState = await del(srv.base, "/api/state");
+    assert.equal(deleteState.status, 405);
+    assert.match(deleteState.headers.get("allow") || "", /GET/);
+
+    const putRuns = await put(srv.base, "/api/runs", {});
+    assert.equal(putRuns.status, 405);
+    assert.match(putRuns.headers.get("allow") || "", /GET/);
+    assert.match(putRuns.headers.get("allow") || "", /POST/);
+
+    const deletePipelines = await del(srv.base, "/api/pipelines");
+    assert.equal(deletePipelines.status, 405);
+    assert.match(deletePipelines.headers.get("allow") || "", /GET/);
+  });
+
+  // ---------- Host header guard (token-less mode) ----------
+
+  test("Host header guard rejects foreign hosts in token-less mode", async () => {
+    const evilApi = await rawRequest(srv.port, { method: "GET", path: "/api/healthz", headers: { Host: "evil.example" } });
+    assert.equal(evilApi.status, 403, `foreign Host on /api/healthz should be 403, got ${evilApi.status}`);
+    const evilRoot = await rawRequest(srv.port, { method: "GET", path: "/", headers: { Host: "evil.example:4340" } });
+    assert.equal(evilRoot.status, 403, `foreign Host on / should be 403, got ${evilRoot.status}`);
+    const evilState = await rawRequest(srv.port, { method: "GET", path: "/api/state", headers: { Host: "evil.example" } });
+    assert.equal(evilState.status, 403);
+
+    const localhost = await rawRequest(srv.port, { method: "GET", path: "/api/healthz", headers: { Host: `localhost:${srv.port}` } });
+    assert.equal(localhost.status, 200);
+    const loopback = await rawRequest(srv.port, { method: "GET", path: "/api/healthz", headers: { Host: `127.0.0.1:${srv.port}` } });
+    assert.equal(loopback.status, 200);
+    const sub = await rawRequest(srv.port, { method: "GET", path: "/api/healthz", headers: { Host: `bench.localhost:${srv.port}` } });
+    assert.equal(sub.status, 200, "*.localhost should be accepted");
+  });
+});
+
+// token mode suite: spans multiple tests
+describe("jackfield server (token mode)", { skip }, () => {
+  const TOKEN = "s3cret-token-4182";
+  let srv;
+
+  before(async () => {
+    srv = await startServer({ token: TOKEN });
+  });
+
+  after(async () => {
+    if (srv) await srv.close();
+  });
+
+  test("requests without a valid token are rejected with 401", async () => {
+    const state = await get(srv.base, "/api/state");
+    assert.equal(state.status, 401, "GET /api/state without token");
+    assert.match(state.headers.get("content-type") || "", /application\/json/);
+    assert.equal(typeof state.json.error, "string");
+    assert.ok(!state.text.includes(TOKEN) && !JSON.stringify(state.headers.get ? [...state.headers.entries()] : []).includes("s3cret"), "401 must not leak the token");
+
+    assert.equal((await get(srv.base, "/")).status, 401, "GET / without token");
+    assert.equal((await get(srv.base, "/api/healthz")).status, 401, "GET /api/healthz without token");
+    assert.equal((await get(srv.base, "/api/pipelines")).status, 401);
+    assert.equal((await get(srv.base, "/assets/app.js")).status, 401);
+    const healthz = await post(srv.base, "/api/healthz", {});
+    assert.equal(healthz.status, 401, "auth check must run before the 405 check");
+  });
+
+  test("X-Jackfield-Token and Authorization: Bearer are accepted; wrong values are 401", async () => {
+    const viaHeader = await get(srv.base, "/api/state", { headers: { "x-jackfield-token": TOKEN } });
+    assert.equal(viaHeader.status, 200, viaHeader.text.slice(0, 200));
+    assert.equal(viaHeader.json.meta.mode, "demo");
+    const health = await get(srv.base, "/api/healthz", { headers: { "x-jackfield-token": TOKEN } });
+    assert.equal(health.status, 200);
+    assert.equal(health.json.ok, true);
+
+    const viaBearer = await get(srv.base, "/api/state", { headers: { authorization: `Bearer ${TOKEN}` } });
+    assert.equal(viaBearer.status, 200);
+    assert.equal(viaBearer.json.meta.mode, "demo");
+
+    const wrongHeader = await get(srv.base, "/api/state", { headers: { "x-jackfield-token": "nope" } });
+    assert.equal(wrongHeader.status, 401);
+    const wrongBearer = await get(srv.base, "/api/state", { headers: { authorization: "Bearer nope" } });
+    assert.equal(wrongBearer.status, 401);
+    const emptyBearer = await get(srv.base, "/api/state", { headers: { authorization: "Bearer " } });
+    assert.equal(emptyBearer.status, 401);
+    const wrongCookie = await get(srv.base, "/api/state", { headers: { cookie: "jf_token=nope" } });
+    assert.equal(wrongCookie.status, 401);
+  });
+
+  test("?token= exchange sets an HttpOnly SameSite=Strict cookie via 303 and the cookie grants access", async () => {
+    const exchange = await get(srv.base, `/?token=${TOKEN}`);
+    assert.equal(exchange.status, 303, `expected 303, got ${exchange.status}: ${exchange.text.slice(0, 160)}`);
+    const location = exchange.headers.get("location") || "";
+    assert.ok(location === "/" || location.startsWith("/?"), `location should be the same URL without the token, got ${location}`);
+    assert.ok(!/token=s3cret/.test(location), "redirect target must not contain the token");
+    assert.ok(!exchange.text.includes(TOKEN), "303 body must not echo the token");
+
+    const cookies = typeof exchange.headers.getSetCookie === "function" ? exchange.headers.getSetCookie() : [exchange.headers.get("set-cookie") || ""];
+    const setCookie = cookies.find((c) => /^jf_token=/.test(c)) || "";
+    assert.ok(setCookie, `expected a jf_token Set-Cookie header, got: ${JSON.stringify(cookies)}`);
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /SameSite=Strict/i);
+    assert.match(setCookie, /Path=\//i);
+    assert.match(setCookie, /Max-Age=2592000/i);
+    const cookiePair = setCookie.split(";")[0];
+    const cookieValue = cookiePair.slice("jf_token=".length);
+    assert.ok(cookieValue.length >= 16, "cookie value should be an opaque random token, not the shared secret");
+    assert.ok(!cookieValue.includes(TOKEN), "cookie value must not be the raw shared secret");
+
+    const viaCookie = await get(srv.base, "/api/state", { headers: { cookie: cookiePair } });
+    assert.equal(viaCookie.status, 200, viaCookie.text.slice(0, 200));
+    assert.equal(viaCookie.json.meta.mode, "demo");
+
+    // Same exchange works on API URLs and keeps other query parameters.
+    const apiExchange = await get(srv.base, `/api/state?limit=5&token=${TOKEN}`);
+    assert.equal(apiExchange.status, 303);
+    const apiLocation = apiExchange.headers.get("location") || "";
+    assert.ok(apiLocation.startsWith("/api/state?"), `unexpected location: ${apiLocation}`);
+    assert.ok(apiLocation.includes("limit=5"), `other query parameters should survive the exchange: ${apiLocation}`);
+    assert.ok(!apiLocation.includes(TOKEN), "token must be stripped from the redirect target");
+
+    const wrongExchange = await get(srv.base, "/?token=wrong-token");
+    assert.equal(wrongExchange.status, 401);
+    const wrongCookies = typeof wrongExchange.headers.getSetCookie === "function" ? wrongExchange.headers.getSetCookie() : [];
+    assert.ok(!wrongCookies.some((c) => /^jf_token=/.test(c)), "a wrong token must not set a cookie");
+
+    const tampered = await get(srv.base, "/api/state", { headers: { cookie: `${cookiePair}x` } });
+    assert.equal(tampered.status, 401);
+  });
+});

@@ -1,0 +1,271 @@
+"use strict";
+
+// Bundle tests: scripts/build.mjs --check stays green and the single-file artifact
+// jackfield.js runs on its own from an otherwise empty directory.
+
+const { test, describe, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawn, spawnSync } = require("node:child_process");
+
+const { ROOT, BUNDLE_PATH, hasBundle, makeTempDir, safeRm, sleep, waitFor } = require("./helpers.js");
+
+const NODE = process.execPath;
+const CLI_PATH = path.join(ROOT, "src", "cli.js");
+const SERVER_ENTRY = path.join(ROOT, "src", "server.js");
+// A jackfield.js emitted before src/cli.js and src/server.js exist is only a scaffold
+// placeholder and cannot run; skip until the real entry points have landed.
+const bundleReady = hasBundle() && fs.existsSync(CLI_PATH) && fs.existsSync(SERVER_ENTRY);
+const skip = bundleReady ? false : "jackfield.js / src/cli.js / src/server.js are not complete on main yet";
+
+// Spawn env without inherited JACKFIELD_* variables so tests are hermetic.
+function cleanEnv(extra = {}) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!/^JACKFIELD_/i.test(k)) env[k] = v;
+  }
+  return { ...env, NO_COLOR: "1", ...extra };
+}
+
+async function killChild(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise((resolve) => {
+    let done = false;
+    let forceTimer = null;
+    let giveUpTimer = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (forceTimer) clearTimeout(forceTimer);
+      if (giveUpTimer) clearTimeout(giveUpTimer);
+      resolve();
+    };
+    child.once("exit", finish);
+    try {
+      child.kill();
+    } catch {
+      finish();
+      return;
+    }
+    forceTimer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // already gone
+      }
+    }, 1500);
+    giveUpTimer = setTimeout(finish, 4000);
+  });
+}
+
+// Spawn the bundle and collect stdout/stderr until the banner prints a URL.
+function launchBundle(bundleFile, args, { env = {}, cwd } = {}) {
+  const child = spawn(NODE, [bundleFile, ...args], {
+    cwd,
+    env: cleanEnv(env),
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const state = { out: "", err: "", exited: false, code: null, signal: null };
+  child.stdout.on("data", (d) => {
+    state.out += d.toString("utf8");
+  });
+  child.stderr.on("data", (d) => {
+    state.err += d.toString("utf8");
+  });
+  child.on("exit", (code, signal) => {
+    state.exited = true;
+    state.code = code;
+    state.signal = signal;
+  });
+  return { child, state };
+}
+
+async function waitForUrl(state, timeout = 12000) {
+  try {
+    return await waitFor(
+      () => {
+        const m = state.out.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+        return m ? { url: m[0], port: Number(m[1]) } : null;
+      },
+      { timeout, interval: 50, label: "banner URL on stdout" }
+    );
+  } catch (err) {
+    throw new Error(
+      `${err.message} (exited=${state.exited} code=${state.code}; stdout=${JSON.stringify(state.out.slice(0, 500))}; stderr=${JSON.stringify(state.err.slice(0, 500))})`
+    );
+  }
+}
+
+async function waitForHealth(url, timeout = 8000) {
+  try {
+    return await waitFor(
+      async () => {
+        try {
+          const res = await fetch(`${url}/api/healthz`);
+          return res.ok ? res : null;
+        } catch {
+          return null;
+        }
+      },
+      { timeout, interval: 80, label: "GET /api/healthz on the spawned server" }
+    );
+  } catch (err) {
+    throw new Error(`${err.message} (url=${url})`);
+  }
+}
+
+describe("build script", () => {
+  test("node scripts/build.mjs --check exits 0 when jackfield.js exists", { skip: skip }, () => {
+    const res = spawnSync(NODE, [path.join(ROOT, "scripts", "build.mjs"), "--check"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 20000,
+    });
+    assert.equal(res.status, 0, `build --check failed:\nstdout: ${res.stdout}\nstderr: ${res.stderr}`);
+    assert.match(res.stdout + res.stderr, /OK|up to date/i);
+  });
+});
+
+describe("single-file bundle jackfield.js", { skip }, () => {
+  let workDir;
+  let bundleFile;
+
+  before(() => {
+    workDir = makeTempDir("jackfield-bundle-");
+    bundleFile = path.join(workDir, "jackfield.js");
+    // Only the bundle is copied: it must run with zero dependencies.
+    fs.copyFileSync(BUNDLE_PATH, bundleFile);
+  });
+
+  after(() => {
+    safeRm(workDir);
+  });
+
+  test("--help exits 0 and mentions --demo", { timeout: 20000 }, () => {
+    const res = spawnSync(NODE, [bundleFile, "--help"], { cwd: workDir, encoding: "utf8", timeout: 15000 });
+    assert.equal(res.status, 0, `--help exited ${res.status}: ${res.stderr}`);
+    assert.match(res.stdout, /--demo/);
+    assert.match(res.stdout, /--port/);
+    assert.match(res.stdout, /--data/);
+    assert.match(res.stdout, /--token/);
+    assert.match(res.stdout, /--no-open/);
+  });
+
+  test("--version and -v exit 0 with the package version", { timeout: 20000 }, () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+    for (const flag of ["--version", "-v"]) {
+      const res = spawnSync(NODE, [bundleFile, flag], { cwd: workDir, encoding: "utf8", timeout: 15000 });
+      assert.equal(res.status, 0, `${flag} exited ${res.status}: ${res.stderr}`);
+      assert.ok(res.stdout.includes(pkg.version), `${flag} output should include ${pkg.version}: ${res.stdout}`);
+    }
+  });
+
+  test("unknown flag exits 2 with a message on stderr", { timeout: 20000 }, () => {
+    const res = spawnSync(NODE, [bundleFile, "--definitely-not-a-flag"], { cwd: workDir, encoding: "utf8", timeout: 15000 });
+    assert.equal(res.status, 2, `expected exit 2, got ${res.status}; stdout=${res.stdout}; stderr=${res.stderr}`);
+    assert.match(res.stderr, /definitely-not-a-flag/);
+    assert.ok(!fs.existsSync(path.join(workDir, "jackfield-data")), "a failed invocation must not create a data directory");
+  });
+
+  test("bad flag value exits 2", { timeout: 20000 }, () => {
+    const res = spawnSync(NODE, [bundleFile, "--port", "not-a-number", "--demo", "--no-open"], {
+      cwd: workDir,
+      encoding: "utf8",
+      timeout: 15000,
+    });
+    assert.equal(res.status, 2, `expected exit 2, got ${res.status}; stderr=${res.stderr}`);
+    assert.ok(res.stderr.trim().length > 0);
+  });
+
+  test("--demo --no-open --port 0 --data <tmp> serves healthz and demo state, then stops", { timeout: 30000 }, async () => {
+    const dataDir = path.join(workDir, "data-demo");
+    const { child, state } = launchBundle(bundleFile, ["--demo", "--no-open", "--port", "0", "--data", dataDir], { cwd: workDir });
+    try {
+      const { url, port } = await waitForUrl(state);
+      assert.ok(port > 0 && port < 65536, `expected an ephemeral port in the banner, got ${port}`);
+
+      const healthRes = await waitForHealth(url);
+      assert.equal(healthRes.status, 200);
+      const health = await healthRes.json();
+      assert.equal(health.ok, true);
+      assert.equal(health.name, "jackfield");
+      assert.equal(typeof health.version, "string");
+
+      const stateRes = await fetch(`${url}/api/state`);
+      assert.equal(stateRes.status, 200);
+      const snapshot = await stateRes.json();
+      assert.equal(snapshot.meta.mode, "demo");
+      assert.equal(snapshot.meta.demo, true);
+      assert.ok(snapshot.engines.some((e) => e.kind === "demo" && e.status.online), "demo engine should be online");
+      assert.ok(snapshot.pipelines.length >= 5, "starter pipelines should be seeded");
+      assert.ok(Array.isArray(snapshot.runs));
+
+      // The page and its assets are served from the bundle.
+      const page = await fetch(`${url}/`);
+      assert.equal(page.status, 200);
+      assert.match(page.headers.get("content-type") || "", /^text\/html/);
+      assert.match(page.headers.get("content-security-policy") || "", /default-src/);
+
+      assert.ok(fs.existsSync(dataDir), "the --data directory should be created");
+      const banner = state.out;
+      assert.match(banner, /jackfield/);
+      assert.match(banner, /demo/i);
+      assert.match(banner, new RegExp(`:${port}`), "banner should show the chosen port");
+    } finally {
+      await killChild(child);
+    }
+    assert.ok(state.exited, "server process should exit after being stopped");
+  });
+
+  test("JACKFIELD_TOKEN is never echoed in the banner", { timeout: 30000 }, async () => {
+    const token = `s3cret-${crypto.randomBytes(8).toString("hex")}`;
+    const dataDir = path.join(workDir, "data-token");
+    const { child, state } = launchBundle(bundleFile, ["--demo", "--no-open", "--port", "0", "--data", dataDir], {
+      cwd: workDir,
+      env: { JACKFIELD_TOKEN: token },
+    });
+    try {
+      const { url } = await waitForUrl(state);
+      // Give the banner a moment to finish flushing.
+      await sleep(400);
+      assert.ok(!state.out.includes(token), `stdout must not echo JACKFIELD_TOKEN: ${state.out}`);
+      assert.ok(!state.err.includes(token), `stderr must not echo JACKFIELD_TOKEN: ${state.err}`);
+      assert.match(state.out, /demo/i);
+
+      // Token mode is active: unauthenticated API calls are rejected, the header works.
+      const denied = await fetch(`${url}/api/healthz`);
+      assert.equal(denied.status, 401);
+      await denied.arrayBuffer();
+      const allowed = await fetch(`${url}/api/healthz`, { headers: { "x-jackfield-token": token } });
+      assert.equal(allowed.status, 200);
+      const body = await allowed.json();
+      assert.equal(body.ok, true);
+      await sleep(200);
+      assert.ok(!state.out.includes(token), `stdout must never echo the token: ${state.out}`);
+      assert.ok(!state.err.includes(token), `stderr must never echo the token: ${state.err}`);
+    } finally {
+      await killChild(child);
+    }
+    assert.ok(state.exited, "server process should exit after being stopped");
+  });
+
+  test("--token on the command line is not echoed in the banner", { timeout: 30000 }, async () => {
+    const token = `flag-${crypto.randomBytes(8).toString("hex")}`;
+    const dataDir = path.join(workDir, "data-flag-token");
+    const { child, state } = launchBundle(bundleFile, ["--demo", "--no-open", "--port", "0", "--data", dataDir, "--token", token], {
+      cwd: workDir,
+    });
+    try {
+      await waitForUrl(state);
+      await sleep(400);
+      assert.ok(!state.out.includes(token), `stdout must not echo --token: ${state.out}`);
+      assert.ok(!state.err.includes(token), `stderr must not echo --token: ${state.err}`);
+    } finally {
+      await killChild(child);
+    }
+    assert.ok(state.exited, "server process should exit after being stopped");
+  });
+});
