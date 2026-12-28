@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const http = require("node:http");
 
 const {
+  apiBase,
   buildMultipart,
   transcribe,
   speak,
@@ -2427,4 +2428,25 @@ test("speak: legacy-encoded (Latin-1/Windows-1252 and UTF-16) error pages are re
       }
     }
   );
+});
+
+test("apiBase: pasted endpoint suffixes are stripped from the path only, never from the host name", () => {
+  // Host "models" without a port or path: the old whole-string strip cut it down to "http:/".
+  assert.equal(apiBase({ url: "http://models" }), "http://models/v1");
+  assert.equal(apiBase({ url: "http://models/" }), "http://models/v1");
+  assert.equal(apiBase({ url: "http://models?copied=1#x" }), "http://models/v1");
+  assert.equal(apiBase({ url: "http://models/models" }), "http://models/v1");
+  assert.equal(apiBase({ url: "http://models:8880" }), "http://models:8880/v1");
+  assert.equal(apiBase({ url: "http://models:8880/models" }), "http://models:8880/v1");
+  assert.equal(apiBase({ url: "https://models/proxy/v1/models" }), "https://models/proxy/v1");
+  // Ordinary servers and pasted endpoints keep working exactly as before.
+  assert.equal(apiBase({ url: "http://127.0.0.1:8880" }), "http://127.0.0.1:8880/v1");
+  assert.equal(apiBase({ url: "http://127.0.0.1:8880/v1/" }), "http://127.0.0.1:8880/v1");
+  assert.equal(apiBase({ url: "http://127.0.0.1:8880/models//" }), "http://127.0.0.1:8880/v1");
+  assert.equal(apiBase({ url: "http://127.0.0.1:8880/v1/audio/speech" }), "http://127.0.0.1:8880/v1");
+  assert.equal(apiBase({ url: "http://127.0.0.1:8880/stt/audio/transcriptions/" }), "http://127.0.0.1:8880/stt/v1");
+  assert.equal(apiBase({ url: "http://127.0.0.1:8880/models-cache" }), "http://127.0.0.1:8880/models-cache/v1");
+  // An endpoint with no host still reports a missing URL, and a non-http scheme is still refused.
+  assert.throws(() => apiBase({ url: "/models" }), /no URL configured/);
+  assert.throws(() => apiBase({ url: "localhost:8880/models" }), /must start with http:\/\/ or https:\/\//);
 });

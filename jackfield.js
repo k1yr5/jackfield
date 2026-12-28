@@ -2973,7 +2973,18 @@ function apiBase(engine) {
     .replace(/[?#][\s\S]*$/, "")
     .replace(/\/+$/, "");
   if (!base) throw new Error("The audio engine has no URL configured.");
-  base = base.replace(/\/(?:audio\/(?:transcriptions|speech)|models)$/i, "").replace(/\/+$/, "");
+  // Drop a pasted endpoint suffix from the path only, never from the host: a hostname that
+  // happens to end in "models" (for example "http://models" or "http://models:8880") has no
+  // path at all and must keep its hostname intact instead of being cut down to "http:/".
+  const parts = /^(https?:\/\/[^/]*)(\/[\s\S]*)?$/i.exec(base);
+  if (parts) {
+    const path = (parts[2] || "").replace(/\/(?:audio\/(?:transcriptions|speech)|models)$/i, "").replace(/\/+$/, "");
+    base = parts[1] + path;
+  } else {
+    // No scheme yet: still strip a suffix such as "/models" so the "no URL" message wins over
+    // the scheme message when nothing but an endpoint was pasted.
+    base = base.replace(/\/(?:audio\/(?:transcriptions|speech)|models)$/i, "").replace(/\/+$/, "");
+  }
   if (!base) throw new Error("The audio engine has no URL configured.");
   if (/\/v1$/i.test(base)) base = base.replace(/\/v1$/i, "/v1");
   else base = base + "/v1";
@@ -3587,6 +3598,7 @@ module.exports = {
   DEFAULT_TIMEOUT_MS,
   LIST_TIMEOUT_MS,
   MAX_TIMEOUT_MS,
+  apiBase,
   buildMultipart,
   transcribe,
   speak,
