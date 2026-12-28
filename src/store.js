@@ -83,6 +83,19 @@ function toJson(value) {
   return JSON.stringify(value === undefined ? null : value);
 }
 
+// Object-shaped JSON columns (engine config, run inputs) accept records only; arrays, scalars
+// and null normalize to {} so readers can rely on the documented shape.
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// Optional numeric metrics: absent, empty-string and non-finite values become null; 0 is kept.
+function optNumber(value) {
+  if (value === undefined || value === null || value === "" || typeof value === "boolean") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
 function nowIso() {
   return new Date().toISOString();
 }
@@ -205,7 +218,7 @@ function createStore({ dbPath = ":memory:" } = {}) {
         String(name || kind),
         String(url || ""),
         enabled ? 1 : 0,
-        toJson(config && typeof config === "object" ? config : {}),
+        toJson(isRecord(config) ? config : {}),
         createdAt
       );
       return store.getEngine(eid);
@@ -217,7 +230,7 @@ function createStore({ dbPath = ":memory:" } = {}) {
         name: patch.name !== undefined ? String(patch.name) : existing.name,
         url: patch.url !== undefined ? String(patch.url) : existing.url,
         enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : existing.enabled,
-        config: patch.config !== undefined ? (patch.config && typeof patch.config === "object" ? patch.config : {}) : existing.config,
+        config: patch.config !== undefined ? (isRecord(patch.config) ? patch.config : {}) : existing.config,
       };
       db.prepare("UPDATE engines SET name = ?, url = ?, enabled = ?, config = ? WHERE id = ?").run(
         next.name,
@@ -298,8 +311,8 @@ function createStore({ dbPath = ":memory:" } = {}) {
       if (row && Number(row.n) > 0) return 0;
       // All-or-nothing: a starter that fails to serialize must not leave a half-seeded table
       // behind (a partial table counts as non-empty and would block seeding on the next start).
-      // The starters are stamped newest-first (first authored gets the latest timestamp) so the
-      // updated_at DESC listing keeps their authored order even across a millisecond boundary.
+      // The starters are stamped newest-first at or just before the seeding instant (never in the
+      // future), so updated_at DESC keeps their authored order even across a millisecond boundary.
       const list = Array.from(starters);
       let added = 0;
       db.exec("BEGIN IMMEDIATE");
@@ -307,7 +320,7 @@ function createStore({ dbPath = ":memory:" } = {}) {
         const base = Date.now();
         for (let i = 0; i < list.length; i++) {
           const s = list[i];
-          const ts = new Date(base + (list.length - i)).toISOString();
+          const ts = new Date(base - i).toISOString();
           db.prepare("INSERT INTO pipelines (id, name, description, builtin, inputs, steps, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
             newId("pip_"),
             String(s.name || "Untitled pipeline"),
@@ -343,7 +356,7 @@ function createStore({ dbPath = ":memory:" } = {}) {
         String(run.pipelineId || ""),
         String(run.pipelineName || ""),
         String(run.status || "queued"),
-        toJson(run.inputs && typeof run.inputs === "object" ? run.inputs : {}),
+        toJson(isRecord(run.inputs) ? run.inputs : {}),
         toJson(Array.isArray(run.steps) ? run.steps : []),
         run.output === undefined || run.output === null ? null : toJson(run.output),
         run.error === undefined || run.error === null ? null : String(run.error),
@@ -360,7 +373,7 @@ function createStore({ dbPath = ":memory:" } = {}) {
       const next = { ...existing };
       if (patch.pipelineName !== undefined) next.pipelineName = String(patch.pipelineName);
       if (patch.status !== undefined) next.status = String(patch.status);
-      if (patch.inputs !== undefined) next.inputs = patch.inputs && typeof patch.inputs === "object" ? patch.inputs : {};
+      if (patch.inputs !== undefined) next.inputs = isRecord(patch.inputs) ? patch.inputs : {};
       if (patch.steps !== undefined) next.steps = Array.isArray(patch.steps) ? patch.steps : [];
       if (patch.output !== undefined) next.output = patch.output;
       if (patch.error !== undefined) next.error = patch.error === null ? null : String(patch.error);
@@ -416,11 +429,11 @@ function createStore({ dbPath = ":memory:" } = {}) {
         String(meta.mime || "application/octet-stream"),
         String(meta.name || ""),
         String(meta.path || ""),
-        Number.isFinite(Number(meta.bytes)) ? Number(meta.bytes) : 0,
+        optNumber(meta.bytes) ?? 0,
         String(meta.sha256 || ""),
-        meta.width === undefined || meta.width === null ? null : Number(meta.width),
-        meta.height === undefined || meta.height === null ? null : Number(meta.height),
-        meta.durationSec === undefined || meta.durationSec === null ? null : Number(meta.durationSec),
+        optNumber(meta.width),
+        optNumber(meta.height),
+        optNumber(meta.durationSec),
         createdAt
       );
       return store.getArtifact(id);

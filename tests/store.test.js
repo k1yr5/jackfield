@@ -1038,3 +1038,124 @@ test("large JSON: 1 MB step payloads round-trip through pipelines and runs", (t)
   assert.equal(r2.inputs.items[0].length, 50000);
   assert.equal(again.listPipelines().length, 1);
 });
+
+// ---------------------------------------------------------------------------
+// normalization of loosely typed input
+
+test("pipelines: seedIfEmpty stamps starters at or before now and keeps authored order", (t) => {
+  const { store } = tempStore(t);
+  const starters = Array.from({ length: 25 }, (_, i) => ({ name: "Starter " + i, steps: [{ id: "out", type: "output", value: String(i) }] }));
+  const before = Date.now();
+  assert.equal(store.seedIfEmpty(starters), 25);
+  const after = Date.now();
+  const seeded = store.listPipelines();
+  assert.deepEqual(seeded.map((p) => p.name), starters.map((s) => s.name));
+  // authored order survives; the timestamps are strictly decreasing and never in the future
+  for (let i = 0; i < seeded.length; i++) {
+    const created = Date.parse(seeded[i].createdAt);
+    const updated = Date.parse(seeded[i].updatedAt);
+    assertIso(seeded[i].createdAt);
+    assert.equal(created, updated, "a freshly seeded starter was never updated");
+    assert.ok(updated <= after, "starter updatedAt is not in the future");
+    assert.ok(updated >= before - 1000, "starter updatedAt is not backdated");
+    if (i > 0) assert.ok(updated < Date.parse(seeded[i - 1].updatedAt), "timestamps strictly decrease in authored order");
+  }
+  // a pipeline added right afterwards sorts after every builtin, and updating a starter still moves it to the top of its group
+  const user = store.addPipeline({ name: "User", steps: [] });
+  assert.ok(Date.parse(user.updatedAt) >= Date.parse(seeded[0].updatedAt));
+  const touched = store.updatePipeline(seeded[24].id, { description: "touched" });
+  assert.ok(Date.parse(touched.updatedAt) > Date.parse(seeded[0].updatedAt));
+  assert.deepEqual(store.listPipelines().slice(0, 2).map((p) => p.name), ["Starter 24", "Starter 0"]);
+  assert.equal(store.listPipelines().at(-1).id, user.id);
+});
+
+test("normalization: object JSON columns accept only records; arrays and scalars become {}", (t) => {
+  const { store, open } = tempStore(t);
+
+  // engines.config: array, null, string and number all normalize to {} (stored as "{}" text)
+  for (const bad of [[], [{ a: 1 }], null, "config", 42, true]) {
+    const engine = store.addEngine({ kind: "ollama", name: "Odd config", config: bad });
+    assert.deepEqual(engine.config, {}, `addEngine config ${JSON.stringify(bad)}`);
+    assert.equal(store._db.prepare("SELECT config FROM engines WHERE id = ?").get(engine.id).config, "{}");
+  }
+  const engine = store.addEngine({ kind: "ollama", name: "Keep", config: { defaultModel: "m" } });
+  for (const bad of [[], null, "nope"]) {
+    const patched = store.updateEngine(engine.id, { config: bad });
+    assert.deepEqual(patched.config, {});
+    assert.equal(store._db.prepare("SELECT config FROM engines WHERE id = ?").get(engine.id).config, "{}");
+  }
+  // a bad config patch never disturbs the other columns
+  assert.equal(store.getEngine(engine.id).name, "Keep");
+  assert.equal(store.getEngine(engine.id).kind, "ollama");
+
+  // runs.inputs: same rule for addRun and updateRun; arrays are not valid inputs objects
+  const run = store.addRun({ pipelineId: "pip_1", inputs: [{ smuggled: true }] });
+  assert.deepEqual(run.inputs, {});
+  assert.equal(store._db.prepare("SELECT inputs FROM runs WHERE id = ?").get(run.id).inputs, "{}");
+  const good = store.updateRun(run.id, { inputs: { q: "ok" } });
+  assert.deepEqual(good.inputs, { q: "ok" });
+  for (const bad of [[], null, "text", 7]) {
+    const patched = store.updateRun(run.id, { inputs: bad });
+    assert.deepEqual(patched.inputs, {});
+    assert.equal(store._db.prepare("SELECT inputs FROM runs WHERE id = ?").get(run.id).inputs, "{}");
+    assert.equal(patched.status, good.status);
+  }
+  // nested arrays/objects inside a valid record are preserved untouched
+  const nested = { items: [1, 2], deep: { ok: true } };
+  assert.deepEqual(store.updateRun(run.id, { inputs: nested }).inputs, nested);
+
+  store.close();
+  const again = open();
+  assert.deepEqual(again.getEngine(engine.id).config, {});
+  assert.deepEqual(again.getRun(run.id).inputs, nested);
+});
+
+test("artifacts: optional numeric metrics become null when non-numeric; bytes defaults to 0", (t) => {
+  const { store, open } = tempStore(t);
+  const base = { runId: "run_1", stepId: "s1", kind: "image", mime: "image/png", name: "a.png", path: "artifacts/a.png", sha256: "e".repeat(64) };
+
+  // empty strings, junk text, NaN and Infinity never turn into 0, NaN or text
+  const junk = store.addArtifact({ ...base, bytes: "", width: "", height: "tall", durationSec: "none" });
+  assert.equal(junk.bytes, 0);
+  assert.equal(junk.width, null);
+  assert.equal(junk.height, null);
+  assert.equal(junk.durationSec, null);
+  const nonFinite = store.addArtifact({ ...base, bytes: "abc", width: NaN, height: Infinity, durationSec: NaN });
+  assert.equal(nonFinite.bytes, 0);
+  assert.equal(nonFinite.width, null);
+  assert.equal(nonFinite.height, null);
+  assert.equal(nonFinite.durationSec, null);
+  const booleans = store.addArtifact({ ...base, bytes: true, width: true, height: false, durationSec: true });
+  assert.equal(booleans.bytes, 0);
+  assert.equal(booleans.width, null);
+  assert.equal(booleans.height, null);
+  assert.equal(booleans.durationSec, null);
+  // the SQL columns are really NULL, not the strings "NaN"/"null"
+  const raw = store._db.prepare("SELECT bytes, width, height, duration_sec FROM artifacts WHERE id = ?").get(nonFinite.id);
+  assert.equal(raw.bytes, 0);
+  assert.equal(raw.width, null);
+  assert.equal(raw.height, null);
+  assert.equal(raw.duration_sec, null);
+
+  // zero and numeric strings are honoured (0 is a valid width/height/duration)
+  const zeros = store.addArtifact({ ...base, bytes: 0, width: 0, height: 0, durationSec: 0 });
+  assert.equal(zeros.bytes, 0);
+  assert.equal(zeros.width, 0);
+  assert.equal(zeros.height, 0);
+  assert.equal(zeros.durationSec, 0);
+  const numeric = store.addArtifact({ ...base, bytes: "4096", width: "1024", height: "768", durationSec: "1.25" });
+  assert.equal(numeric.bytes, 4096);
+  assert.equal(numeric.width, 1024);
+  assert.equal(numeric.height, 768);
+  assert.equal(numeric.durationSec, 1.25);
+  const absent = store.addArtifact({ ...base });
+  assert.equal(absent.bytes, 0);
+  assert.equal(absent.width, null);
+  assert.equal(absent.height, null);
+  assert.equal(absent.durationSec, null);
+
+  store.close();
+  const again = open();
+  assert.deepEqual(again.getArtifact(numeric.id), numeric);
+  assert.deepEqual(again.getArtifact(nonFinite.id), nonFinite);
+});
