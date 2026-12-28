@@ -4067,3 +4067,195 @@ describe("run list limits", { skip }, () => {
     }
   });
 });
+
+describe("jackfield server (live mode with a local OpenAI-compatible stub)", { skip }, () => {
+  const STUB_MODEL = "stub-gpt-mini";
+  const JSON_SCHEMA_FORMAT = {
+    type: "json_schema",
+    json_schema: {
+      name: "bench_answer",
+      strict: true,
+      schema: {
+        type: "object",
+        properties: { reply: { type: "string" } },
+        required: ["reply"],
+        additionalProperties: false,
+      },
+    },
+  };
+  let srv;
+  let stub = null;
+  let stubUrl = "";
+  const chatRequests = [];
+  let replyContent = JSON.stringify({ reply: "STUB-JSON-OK: cables seated." });
+
+  function startStub() {
+    return new Promise((resolve, reject) => {
+      const s = http.createServer((req, res) => {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          const raw = Buffer.concat(chunks).toString("utf8");
+          const sendJson = (status, obj) => {
+            res.writeHead(status, { "content-type": "application/json" });
+            res.end(JSON.stringify(obj));
+          };
+          const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+          if (req.method === "GET" && pathname === "/v1/models") {
+            return sendJson(200, { object: "list", data: [{ id: STUB_MODEL, object: "model", owned_by: "stub" }] });
+          }
+          if (req.method === "POST" && pathname === "/v1/chat/completions") {
+            let body = null;
+            try {
+              body = JSON.parse(raw);
+            } catch {
+              body = null;
+            }
+            chatRequests.push({ body, authorization: req.headers.authorization || null });
+            return sendJson(200, {
+              id: "chatcmpl-stub",
+              object: "chat.completion",
+              created: 1,
+              model: STUB_MODEL,
+              choices: [{ index: 0, message: { role: "assistant", content: replyContent }, finish_reason: "stop" }],
+            });
+          }
+          return sendJson(404, { error: { message: "not found" } });
+        });
+      });
+      s.once("error", reject);
+      s.listen(0, "127.0.0.1", () => {
+        stub = s;
+        stubUrl = `http://127.0.0.1:${s.address().port}`;
+        resolve(s);
+      });
+    });
+  }
+
+  async function stopStub() {
+    const s = stub;
+    stub = null;
+    if (!s) return;
+    if (typeof s.closeAllConnections === "function") s.closeAllConnections();
+    await new Promise((resolve) => s.close(() => resolve()));
+  }
+
+  before(async () => {
+    await startStub();
+    srv = await startServer({ demo: false });
+  });
+
+  after(async () => {
+    if (srv) await srv.close();
+    await stopStub();
+  });
+
+  async function runOpenAiPipeline(pipeline, question) {
+    const started = await post(srv.base, "/api/runs", { pipelineId: pipeline.id, inputs: { question } });
+    assert.equal(started.status, 202, started.text);
+    return pollRun(srv.base, started.json.run.id, { timeout: 10000 });
+  }
+
+  test("an OpenAI-compatible engine from POST /api/engines forwards config.responseFormat and its structured reply reaches the output", { timeout: 20000 }, async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const state = await get(srv.base, "/api/state");
+    assert.equal(state.json.meta.mode, "live");
+    assert.deepEqual(state.json.engines, [], "live mode starts with no engines registered");
+
+    const added = await post(srv.base, "/api/engines", {
+      kind: "openai",
+      name: "Stub OpenAI",
+      url: stubUrl,
+      config: { defaultModel: STUB_MODEL, responseFormat: { ...JSON_SCHEMA_FORMAT, type: "JSON_SCHEMA" }, timeoutMs: 5000 },
+    });
+    assert.equal(added.status, 201, added.text.slice(0, 300));
+    const engine = added.json.engine;
+    assert.match(engine.id, ENGINE_ID_RE);
+    assert.equal(added.json.status.online, true, `stub engine should be online: ${added.text.slice(0, 300)}`);
+    assert.ok(added.json.status.models.some((m) => m.id === STUB_MODEL), `models should list ${STUB_MODEL}`);
+
+    const created = await post(srv.base, "/api/pipelines", {
+      name: "Live OpenAI structured question",
+      inputs: [{ key: "question", label: "Question", type: "text", required: true }],
+      steps: [
+        { id: "answer", type: "llm", system: "Reply as compact JSON.", prompt: "Answer: {{inputs.question}}", temperature: 0.1, maxTokens: 48 },
+        { id: "result", type: "output", value: "{{prev.text}}" },
+      ],
+    });
+    assert.equal(created.status, 201, created.text);
+    const pipeline = created.json.pipeline;
+
+    chatRequests.length = 0;
+    const question = "Is the schema forwarded end to end?";
+    const run = await runOpenAiPipeline(pipeline, question);
+    assert.equal(run.status, "succeeded", `live OpenAI run failed: ${run.error}`);
+    assert.deepEqual(run.steps.map((s) => s.status), ["done", "done"]);
+    assert.equal(run.steps[0].engine, "openai");
+    assert.equal(run.steps[0].model, STUB_MODEL, "the configured defaultModel should be used");
+    assert.equal(run.output.kind, "text");
+    assert.equal(run.output.text, replyContent, "the structured reply should pass through unchanged");
+    assert.deepEqual(JSON.parse(run.output.text), { reply: "STUB-JSON-OK: cables seated." });
+
+    assert.equal(chatRequests.length, 1, "exactly one chat completion should have reached the stub");
+    const sent = chatRequests[0].body;
+    assert.deepEqual(Object.keys(sent), ["model", "messages", "temperature", "max_tokens", "response_format"]);
+    assert.equal(sent.model, STUB_MODEL);
+    assert.equal(sent.temperature, 0.1);
+    assert.equal(sent.max_tokens, 48);
+    assert.deepEqual(sent.messages, [
+      { role: "system", content: "Reply as compact JSON." },
+      { role: "user", content: `Answer: ${question}` },
+    ]);
+    assert.equal(sent.response_format.type, "json_schema", "the type should be normalised before it is sent upstream");
+    assert.deepEqual(sent.response_format.json_schema, JSON_SCHEMA_FORMAT.json_schema);
+    assert.equal(chatRequests[0].authorization, null, "no credentials are invented for a local engine");
+  });
+
+  test("PATCHing config.responseFormat switches the wire format, drops it when unset, and an unusable value fails the run before any request", { timeout: 20000 }, async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const engines = (await get(srv.base, "/api/engines")).json.engines;
+    const engine = engines.find((e) => e.name === "Stub OpenAI");
+    assert.ok(engine, "the stub engine from the previous test should still be registered");
+    const pipelines = (await get(srv.base, "/api/pipelines")).json.pipelines;
+    const pipeline = pipelines.find((p) => p.name === "Live OpenAI structured question");
+    assert.ok(pipeline, "the live OpenAI pipeline from the previous test should still exist");
+
+    try {
+      const jsonObject = await patch(srv.base, `/api/engines/${engine.id}`, { config: { defaultModel: STUB_MODEL, responseFormat: { type: "json_object" } } });
+      assert.equal(jsonObject.status, 200, jsonObject.text.slice(0, 240));
+      chatRequests.length = 0;
+      replyContent = JSON.stringify({ reply: "second pass" });
+      const second = await runOpenAiPipeline(pipeline, "And with json_object?");
+      assert.equal(second.status, "succeeded", `json_object run failed: ${second.error}`);
+      assert.equal(second.output.text, replyContent);
+      assert.equal(chatRequests.length, 1);
+      assert.deepEqual(chatRequests[0].body.response_format, { type: "json_object" });
+
+      // Clearing the option through PATCH restores the documented request body (no response_format key).
+      const cleared = await patch(srv.base, `/api/engines/${engine.id}`, { config: { defaultModel: STUB_MODEL } });
+      assert.equal(cleared.status, 200, cleared.text.slice(0, 240));
+      chatRequests.length = 0;
+      const third = await runOpenAiPipeline(pipeline, "And without it?");
+      assert.equal(third.status, "succeeded", `unformatted run failed: ${third.error}`);
+      assert.equal(chatRequests.length, 1);
+      assert.deepEqual(Object.keys(chatRequests[0].body), ["model", "messages", "temperature", "max_tokens"]);
+      assert.equal("response_format" in chatRequests[0].body, false);
+
+      // An unusable config value is stored as-is by the generic engine validator, but must stop
+      // the run with a clear message before the adapter contacts the upstream server.
+      const invalid = await patch(srv.base, `/api/engines/${engine.id}`, { config: { defaultModel: STUB_MODEL, responseFormat: { type: "yaml" } } });
+      assert.equal(invalid.status, 200, invalid.text.slice(0, 240));
+      chatRequests.length = 0;
+      const failed = await runOpenAiPipeline(pipeline, "And with a bad format?");
+      assert.equal(failed.status, "failed");
+      assert.match(failed.error, /responseFormat/i);
+      assert.ok(failed.error.length <= 400, "the run error stays a short message");
+      assert.ok(!/\n\s+at\s/.test(failed.error), "the run error must not leak a stack trace");
+      assert.equal(failed.steps[0].status, "failed");
+      assert.equal(failed.steps[1].status, "skipped");
+      assert.equal(chatRequests.length, 0, "no chat request should be sent when the option is unusable");
+    } finally {
+      replyContent = JSON.stringify({ reply: "STUB-JSON-OK: cables seated." });
+    }
+  });
+});
