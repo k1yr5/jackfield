@@ -1883,3 +1883,39 @@ test("ollama suffix stripping handles chained endpoint suffixes, never eats the 
     }
   );
 });
+
+test("both adapters accept an uppercase scheme in engine.url and fall back when the echoed model is not a usable string", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/llama/api/tags") return sendJson(res, 200, { models: [{ name: "m1" }] });
+      if (record.url === "/llama/v1/models") return sendJson(res, 200, { data: [{ id: "m1" }] });
+      const prompt = record.json.messages[record.json.messages.length - 1].content;
+      const echoed = prompt === "number" ? 42 : prompt === "blank" ? "   " : null;
+      if (record.url === "/llama/api/chat") return sendJson(res, 200, { model: echoed, message: { content: "ok" } });
+      return sendJson(res, 200, { model: echoed, choices: [{ message: { content: "ok" } }] });
+    },
+    async (origin, requests) => {
+      const engine = { url: `${origin.replace("http://", "HTTP://")}/llama/`, config: {} };
+      assert.deepEqual(await ollama.listModels(engine), { models: [{ id: "m1", name: "m1" }] });
+      assert.deepEqual(await openai.listModels(engine), { models: [{ id: "m1" }] });
+      for (const prompt of ["number", "blank", "null"]) {
+        assert.deepEqual(await ollama.chat({ engine, model: "requested", prompt }), { text: "ok", model: "requested" });
+        assert.deepEqual(await openai.chat({ engine, model: "requested", prompt }), { text: "ok", model: "requested" });
+      }
+      assert.deepEqual(
+        requests.map((r) => `${r.method} ${r.url}`),
+        [
+          "GET /llama/api/tags",
+          "GET /llama/v1/models",
+          "POST /llama/api/chat",
+          "POST /llama/v1/chat/completions",
+          "POST /llama/api/chat",
+          "POST /llama/v1/chat/completions",
+          "POST /llama/api/chat",
+          "POST /llama/v1/chat/completions",
+        ]
+      );
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
