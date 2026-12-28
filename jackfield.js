@@ -6439,7 +6439,7 @@ function createRunner(options = {}) {
 
     if (adapter && typeof adapter.listModels === "function") {
       try {
-        const result = demoOn ? await adapter.listModels(capability) : await adapter.listModels(engine, capability);
+        const result = demoPick ? await adapter.listModels(capability) : await adapter.listModels(engine, capability);
         const id = pickModel(result && Array.isArray(result.models) ? result.models : result, capability, demoPick);
         if (id) return id;
       } catch (err) {

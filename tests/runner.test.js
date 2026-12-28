@@ -1183,6 +1183,33 @@ test("a demo engine picked in live mode resolves the demo model for the step cap
   assert.equal(run.output.kind, "image");
 });
 
+test("live demo-kind engine asks its adapter for models by capability, not by engine row", async () => {
+  const listArgs = [];
+  const demoAdapter = {
+    listModels(capability) {
+      listArgs.push(clone(capability));
+      if (typeof capability !== "string") return [];
+      return [{ id: "studio-" + capability + "-2", name: "Studio demo" }];
+    },
+    async generate(args) {
+      return { image: Buffer.from("<svg/>"), mime: "image/svg+xml", width: args.width, height: args.height, seed: args.seed, model: args.model };
+    },
+  };
+  const store = createFakeStore({
+    engines: [engine("eng_demo", "demo", { name: "Demo engines", url: "", config: {} })],
+    pipelines: [pipeline("pip_demo_live_cap", [{ id: "poster", type: "image", title: "Draw", prompt: "a quiet bench" }])],
+  });
+  const registry = createFakeRegistry({ adapters: { demo: demoAdapter }, models: {} });
+  const runner = createRunner({ store, artifacts: createFakeArtifacts(), registry, demo: false, emit: () => {} });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_demo_live_cap", inputs: {} }).id);
+
+  assert.equal(run.status, "succeeded", run.error || "");
+  assert.deepEqual(listArgs, ["image"], "demo adapters take the capability, never the engine row");
+  assert.equal(run.steps[0].engine, "demo");
+  assert.equal(run.steps[0].model, "studio-image-2");
+  assert.equal(run.output.kind, "image");
+});
+
 test("model lookup failure surfaces the underlying refresh error without stack frames", async () => {
   const adapter = makeAdapter({ chat: () => ({ text: "never", model: "m" }) });
   const registry = createFakeRegistry({ adapters: { ollama: adapter }, models: {} });
