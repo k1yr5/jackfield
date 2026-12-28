@@ -1061,6 +1061,48 @@ jobs:
             exit 1
           fi
           echo "container: healthcheck healthy via the login-cookie fallback for a non-header token, and a wrong token fails"
+          docker rm --force "$name" >/dev/null
+
+          # Leading and trailing whitespace is significant in a token, but HTTP headers trim it, so
+          # a padded token must authenticate through the cookie exchange and the trimmed variant
+          # must NOT count as healthy. This is the second case the Dockerfile comment promises.
+          padded=' padded-ci-token '
+          padded_trimmed='padded-ci-token'
+          docker run --detach --name "$name" \
+            --health-interval=1s --health-retries=5 --health-start-period=2s \
+            --publish 127.0.0.1:14342:4340 \
+            --env JACKFIELD_TOKEN="$padded" \
+            jackfield:ci
+
+          code=000
+          for _ in $(seq 1 40); do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/healthz" 2>/dev/null || true)"
+            [ "$code" = "401" ] && break
+            sleep 0.5
+          done
+          if [ "$code" != "401" ]; then
+            echo "::error::expected HTTP 401 without a token (padded token run), got $code; logs:"
+            docker logs "$name" || true
+            exit 1
+          fi
+          docker exec "$name" node -e "$hc_js"
+          if docker exec -e JACKFIELD_TOKEN="$padded_trimmed" "$name" node -e "$hc_js"; then
+            echo "::error::HEALTHCHECK probe passed with the trimmed token; whitespace in the token must be significant"
+            exit 1
+          fi
+          status=unknown
+          for _ in $(seq 1 40); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' "$name")"
+            [ "$status" = "healthy" ] && break
+            sleep 1
+          done
+          if [ "$status" != "healthy" ]; then
+            echo "::error::HEALTHCHECK status is '$status' with a padded token; health log:"
+            docker inspect --format '{{json .State.Health}}' "$name" || true
+            docker logs "$name" || true
+            exit 1
+          fi
+          echo "container: healthcheck healthy via the login-cookie fallback for a padded token, and the trimmed token fails"
 
       - name: Run the Compose stack
         shell: bash
