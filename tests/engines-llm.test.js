@@ -1232,3 +1232,35 @@ test("both adapters never forward credentials stored in engine.config as request
     }
   );
 });
+
+test("both adapters apply the 50 ms timeout floor to positive sub-millisecond timeouts", async () => {
+  await withServer(
+    async (req, res, record) => {
+      await sleep(200);
+      if (record.url === "/api/tags") return sendJson(res, 200, { models: [{ name: "m1" }] });
+      if (record.url === "/api/chat") return sendJson(res, 200, { message: { content: "too late" } });
+      if (record.url === "/v1/models") return sendJson(res, 200, { data: [{ id: "m1" }] });
+      return sendJson(res, 200, { choices: [{ message: { content: "too late" } }] });
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      const shortConfig = { url: origin, config: { timeoutMs: 0.5 } };
+      const timedOutAt50 = (err) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.code, "ETIMEOUT");
+        assert.match(err.message, /did not answer within 50 ms/);
+        return true;
+      };
+      // Explicit sub-millisecond numbers and numeric strings: 0.5 must not round down to 0,
+      // which http.js would treat as unset and turn into the 60 s default.
+      await assert.rejects(ollama.chat({ engine, model: "m1", prompt: "hi", timeoutMs: 0.5 }), timedOutAt50);
+      await assert.rejects(ollama.listModels(engine, { timeoutMs: 0.5 }), timedOutAt50);
+      await assert.rejects(openai.chat({ engine, model: "m1", prompt: "hi", timeoutMs: 0.5 }), timedOutAt50);
+      await assert.rejects(openai.listModels(engine, { timeoutMs: "0.5" }), timedOutAt50);
+      // The same applies when the tiny timeout comes from engine.config.timeoutMs.
+      await assert.rejects(ollama.chat({ engine: shortConfig, model: "m1", prompt: "hi" }), timedOutAt50);
+      await assert.rejects(openai.listModels(shortConfig), timedOutAt50);
+      assert.equal(requests.length, 6);
+    }
+  );
+});
