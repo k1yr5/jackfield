@@ -2027,6 +2027,205 @@ describe("jackfield server (demo mode)", { skip }, () => {
       safeRm(dataDir);
     }
   });
+
+  test("run inputs: optional text falls back to its default, non-object inputs count as empty, unknown keys are dropped", { timeout: 20000 }, async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const created = await post(srv.base, "/api/pipelines", {
+      name: "Inputs bench",
+      description: "Exercises every optional-input rule at run time.",
+      inputs: [
+        { key: "question", label: "Question", type: "text", required: true },
+        { key: "style", label: "Style", type: "text", required: false, default: "calm and plain" },
+        { key: "notes", label: "Notes", type: "text", required: false },
+        { key: "clip", label: "Clip", type: "audio", required: false },
+      ],
+      steps: [
+        { id: "note", type: "template", template: "{{inputs.question}} / {{inputs.style}} / {{inputs.notes}} / {{inputs.clip}}" },
+        { id: "result", type: "output", value: "{{prev}}" },
+      ],
+    });
+    assert.equal(created.status, 201, created.text.slice(0, 240));
+    const pipe = created.json.pipeline;
+    try {
+      // Missing `inputs` or a non-object `inputs` (array, string) is the same as no inputs at all.
+      for (const [label, body] of [
+        ["no inputs key", { pipelineId: pipe.id }],
+        ["inputs is null", { pipelineId: pipe.id, inputs: null }],
+        ["inputs is an array", { pipelineId: pipe.id, inputs: ["question"] }],
+        ["inputs is a string", { pipelineId: pipe.id, inputs: "question=hi" }],
+      ]) {
+        const res = await post(srv.base, "/api/runs", body);
+        assert.equal(res.status, 400, `${label}: expected 400, got ${res.status} ${res.text.slice(0, 200)}`);
+        assert.ok(res.json.error.includes("Question"), `${label}: error should name the required label, got "${res.json.error}"`);
+      }
+
+      const blank = await post(srv.base, "/api/runs", { pipelineId: pipe.id, inputs: { question: "   \t\n " } });
+      assert.equal(blank.status, 400, "a whitespace-only required text must be treated as empty");
+      assert.ok(blank.json.error.includes("Question"));
+
+      const badStyle = await post(srv.base, "/api/runs", { pipelineId: pipe.id, inputs: { question: "hi", style: ["calm"] } });
+      assert.equal(badStyle.status, 400, "an optional text input still has to be a string when provided");
+      assert.ok(badStyle.json.error.includes("Style"), badStyle.text.slice(0, 200));
+
+      // Optional media inputs are only skipped when empty; a non-empty value must be a real upload id.
+      const badClip = await post(srv.base, "/api/runs", { pipelineId: pipe.id, inputs: { question: "hi", clip: "art_0000000000" } });
+      assert.equal(badClip.status, 400, "an optional audio input must be an existing upload when provided");
+      assert.ok(badClip.json.error.includes("Clip"), badClip.text.slice(0, 200));
+
+      // A real audio upload satisfies the optional clip input, and its id reaches the template.
+      const wavUp = await request(srv.base, "POST", "/api/uploads?name=answer.wav", {
+        body: makeWav(0.1),
+        headers: { "content-type": "audio/wav" },
+      });
+      assert.equal(wavUp.status, 201, wavUp.text.slice(0, 200));
+      const clipId = wavUp.json.artifact.id;
+      const withClip = await post(srv.base, "/api/runs", { pipelineId: pipe.id, inputs: { question: "hi", clip: clipId } });
+      assert.equal(withClip.status, 202, withClip.text.slice(0, 240));
+      const clipRun = await pollRun(srv.base, withClip.json.run.id, { timeout: 10000 });
+      assert.equal(clipRun.status, "succeeded", `run failed: ${clipRun.error}`);
+      assert.equal(clipRun.inputs.clip, clipId);
+      assert.equal(clipRun.output.text, `hi / calm and plain /  / ${clipId}`);
+
+      const accepted = await post(srv.base, "/api/runs", {
+        pipelineId: pipe.id,
+        inputs: { question: "hi", style: "", unknown_key: "must be dropped" },
+      });
+      assert.equal(accepted.status, 202, accepted.text.slice(0, 240));
+      const run = await pollRun(srv.base, accepted.json.run.id, { timeout: 10000 });
+      assert.equal(run.status, "succeeded", `run failed: ${run.error}`);
+      assert.deepEqual(run.inputs, { question: "hi", style: "calm and plain", notes: "", clip: "" });
+      assert.equal(run.output.kind, "text");
+      assert.equal(run.output.text, "hi / calm and plain /  / ");
+    } finally {
+      await del(srv.base, `/api/pipelines/${pipe.id}`);
+    }
+  });
+
+  test("demo discovery is explicit, add:true adds nothing and discovery only answers POST", async () => {
+    const before = await get(srv.base, "/api/engines");
+    const countBefore = before.json.engines.length;
+
+    const res = await post(srv.base, "/api/engines/discover", { add: true });
+    assert.equal(res.status, 200, res.text.slice(0, 200));
+    assert.deepEqual(res.json.found, [], "demo mode never reports local engines");
+    assert.equal(res.json.demo, true, "demo discovery should say so explicitly");
+    assert.equal(typeof res.json.probed, "number", "demo discovery reports how many candidates were skipped");
+    assert.ok(res.json.probed >= 1);
+    assert.equal(typeof res.json.notice, "string");
+    assert.ok(res.json.notice.length > 0, "demo discovery should carry a short notice");
+
+    const after = await get(srv.base, "/api/engines");
+    assert.equal(after.json.engines.length, countBefore, "add:true must not register anything in demo mode");
+
+    const getDiscover = await get(srv.base, "/api/engines/discover");
+    assert.equal(getDiscover.status, 405);
+    assert.equal(getDiscover.headers.get("allow"), "POST");
+    assert.equal(typeof getDiscover.json.error, "string");
+
+    const bodyless = await request(srv.base, "POST", "/api/engines/discover");
+    assert.equal(bodyless.status, 200, bodyless.text.slice(0, 160));
+    assert.equal(bodyless.json.probed, res.json.probed);
+  });
+
+  test("known item routes pin their allowed methods: PATCH pipelines, refresh, cancel, OPTIONS and HEAD", async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const pipe = ctx.quickPipeline;
+    const demo = (await get(srv.base, "/api/engines")).json.engines.find((e) => e.kind === "demo");
+
+    const patchPipe = await patch(srv.base, `/api/pipelines/${pipe.id}`, { name: "Nope" });
+    assert.equal(patchPipe.status, 405, `PATCH on a pipeline should be 405, got ${patchPipe.status}`);
+    const pipeAllow = (patchPipe.headers.get("allow") || "").split(",").map((s) => s.trim()).sort();
+    assert.deepEqual(pipeAllow, ["DELETE", "GET", "PUT"], `unexpected Allow for /api/pipelines/:id: ${pipeAllow.join(", ")}`);
+    assert.equal(typeof patchPipe.json.error, "string");
+
+    const postPipe = await post(srv.base, `/api/pipelines/${pipe.id}`, {});
+    assert.equal(postPipe.status, 405);
+    assert.match(postPipe.headers.get("allow") || "", /PUT/);
+
+    // The stored pipeline is untouched by the refused PATCH.
+    const still = await get(srv.base, `/api/pipelines/${pipe.id}`);
+    assert.equal(still.json.pipeline.name, pipe.name);
+
+    const getRefresh = await get(srv.base, `/api/engines/${demo.id}/refresh`);
+    assert.equal(getRefresh.status, 405);
+    assert.equal(getRefresh.headers.get("allow"), "POST");
+
+    const getCancel = await get(srv.base, "/api/runs/run_0000000000/cancel");
+    assert.equal(getCancel.status, 405, "cancel only answers POST even for unknown run ids");
+    assert.equal(getCancel.headers.get("allow"), "POST");
+
+    const optionsState = await request(srv.base, "OPTIONS", "/api/state");
+    assert.equal(optionsState.status, 405, "OPTIONS on a known route is a method error, not a 404");
+    assert.equal(optionsState.headers.get("allow"), "GET");
+    assert.match(optionsState.headers.get("content-type") || "", /application\/json/);
+
+    const headHealth = await request(srv.base, "HEAD", "/api/healthz");
+    assert.equal(headHealth.status, 405, "healthz is GET-only per the contract");
+    assert.equal(headHealth.headers.get("allow"), "GET");
+    assert.equal(headHealth.buf.length, 0, "HEAD responses carry no body");
+
+    const optionsUnknown = await request(srv.base, "OPTIONS", "/api/does-not-exist");
+    assert.equal(optionsUnknown.status, 404);
+    assert.equal(typeof optionsUnknown.json.error, "string");
+
+    const postUnknownItem = await post(srv.base, "/api/artifacts/art_0000000000/nope", {});
+    assert.equal(postUnknownItem.status, 404, "an unknown sub-route is still a 404, not a 405");
+  });
+
+  test("static aliases: /index.html mirrors /, HEAD sends headers only, uploads fall back to X-Filename or 'upload'", async () => {
+    const root = await get(srv.base, "/");
+    assert.equal(root.status, 200);
+    const index = await get(srv.base, "/index.html");
+    assert.equal(index.status, 200, index.text.slice(0, 160));
+    assert.equal(index.text, root.text, "/index.html should serve the same document as /");
+    assert.match(index.headers.get("content-type") || "", /^text\/html/);
+    assert.equal(index.headers.get("cache-control"), "no-cache");
+    assert.ok(index.buf.length > 0);
+
+    const headRoot = await request(srv.base, "HEAD", "/");
+    assert.equal(headRoot.status, 200);
+    assert.equal(headRoot.buf.length, 0, "HEAD / must not send a body");
+    assert.equal(headRoot.headers.get("content-length"), String(root.buf.length), "HEAD / keeps the GET Content-Length");
+    assert.match(headRoot.headers.get("content-type") || "", /^text\/html/);
+
+    const css = await get(srv.base, "/assets/app.css");
+    assert.equal(css.status, 200, css.text.slice(0, 160));
+    assert.match(css.headers.get("content-type") || "", /^text\/css/);
+    assert.equal(css.headers.get("cache-control"), "no-cache");
+    const headCss = await request(srv.base, "HEAD", "/assets/app.css");
+    assert.equal(headCss.status, 200);
+    assert.equal(headCss.buf.length, 0, "HEAD on an asset must not send the file body");
+    assert.match(headCss.headers.get("content-type") || "", /^text\/css/);
+    assert.equal(headCss.headers.get("cache-control"), "no-cache");
+
+    const icon = await get(srv.base, "/assets/icon.svg");
+    assert.equal(icon.status, 200, icon.text.slice(0, 160));
+    assert.match(icon.headers.get("content-type") || "", /^image\/svg\+xml/);
+
+    const favicon = await get(srv.base, "/favicon.ico");
+    assert.equal(favicon.status, 204);
+    assert.equal(favicon.buf.length, 0);
+
+    const wav = makeWav(0.1);
+    const viaHeader = await request(srv.base, "POST", "/api/uploads", {
+      body: wav,
+      headers: { "content-type": "audio/wav", "x-filename": "field-recording.wav" },
+    });
+    assert.equal(viaHeader.status, 201, viaHeader.text.slice(0, 200));
+    assert.equal(viaHeader.json.artifact.name, "field-recording.wav", "X-Filename names the upload when ?name= is absent");
+    assert.equal(viaHeader.json.artifact.mime, "audio/wav");
+    const fetched = await get(srv.base, `/api/artifacts/${viaHeader.json.artifact.id}`);
+    assert.equal(fetched.status, 200);
+    assert.ok(fetched.buf.equals(wav));
+
+    const unnamed = await request(srv.base, "POST", "/api/uploads", {
+      body: wav,
+      headers: { "content-type": "audio/wav" },
+    });
+    assert.equal(unnamed.status, 201, unnamed.text.slice(0, 200));
+    assert.equal(unnamed.json.artifact.name, "upload", "an unnamed upload falls back to the name upload");
+    assert.equal(unnamed.json.artifact.kind, "upload");
+  });
 });
 
 // token mode suite: spans multiple tests
