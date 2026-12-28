@@ -9,12 +9,18 @@ corresponding file lands; findings and gaps are tracked in the security review n
 shift.
 
 Review status at the time of writing: `src/server.js`, `src/cli.js`, `src/artifacts.js`,
-`src/engines/http.js`, `src/engines/registry.js` and the packaging files are on `main` and have
-been reviewed; open findings are `SR-001` (session cookie currently carries the shared token),
-`SR-002` (engine response caps enforced after buffering), `SR-003` (artifact responses reflect
-the stored `Content-Type` inline) and several low-severity items listed in the review notes.
-`src/runner.js`, `src/template.js`, `src/demo.js`, the LLM/image adapters and `src/ui/app.js`
-had not landed yet; the rows below marked *specified* for those files are pending verification.
+`src/engines/http.js`, `src/engines/registry.js`, all six engine adapters
+(`registry.js`, `ollama.js`, `openai.js`, `audio.js`, `comfyui.js`, `a1111.js`) and the packaging
+files are on `main` and have been reviewed. `SR-001` (opaque session cookie) and `SR-004`
+(`?token=` restricted to GET/HEAD) were fixed in `470de3b` and verified; the `405` + `Allow`
+handling and the `?token=` method restriction are in place. Open findings: `SR-002` (engine
+response caps enforced only after buffering, in `http.js` and `audio.js`), `SR-003` (artifact
+responses reflect the stored `Content-Type` inline), `SR-011` (`audio.js` follows engine
+redirects and re-sends the body), `SR-012` (ComfyUI/A1111 local fallback drops `redirect:
+"error"` and size caps), `SR-013` (engine-declared mime accepted into artifact storage), and
+several low-severity items listed in the review notes (`SR-005`–`SR-009`).
+`src/runner.js`, `src/template.js`, `src/demo.js`, `src/ui/app.js` and `src/ui/app.css` had not
+landed yet; the rows below marked *specified* for those files are pending verification.
 
 ## 1. What jackfield is (and is not)
 
@@ -97,14 +103,16 @@ is the line of defence against DNS rebinding and "localhost is a different origi
 
 - Accepted credentials: `jf_token` cookie, `X-Jackfield-Token: <token>` header,
   `Authorization: Bearer <token>`, or `?token=<token>` on a GET.
-- `?token=` is exchanged once for a cookie: `Set-Cookie: jf_token=<opaque random value>;
-  HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` and `303` to the same URL with the token
-  removed. The cookie value must be an opaque session value derived server-side, never the shared
-  secret itself (current code sets the raw token as the cookie value — tracked as SR-001, a
-  failing test in `tests/server.test.js`, fix in progress).
-  The redirect target is always a same-origin relative path (no scheme, no `//host`), so
-  `?token=` cannot be turned into an open redirect. A wrong token sets no cookie and returns
-  `401`. Error bodies never echo the token or request headers.
+- `?token=` is accepted only on `GET`/`HEAD`. On a valid exchange the server answers with
+  `Set-Cookie: jf_token=<opaque value>; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` and
+  `303` to the same URL with the token removed. The cookie value is an opaque session handle
+  derived server-side (`HMAC-SHA256("jackfield-cookie-v1", token)`), never the shared secret
+  itself; a cookie carrying the raw token is rejected. The value is stable for a given token, so
+  rotating the token invalidates every session. `?token=` on any other method is ignored (the
+  request is unauthenticated unless a header, Bearer or cookie authenticates it), so the secret
+  is never used for state-changing URLs. The redirect target is always a same-origin relative
+  path (no scheme, no `//host`), so `?token=` cannot be turned into an open redirect. A wrong
+  token sets no cookie and returns `401`. Error bodies never echo the token or request headers.
 - Token comparison uses `crypto.timingSafeEqual` on equal-length digests so invalid tokens do
   not leak length or prefix information through timing.
 - The token is **not** marked `Secure` by default because the default deployment is plain HTTP
@@ -193,12 +201,20 @@ jackfield where Ollama, ComfyUI, whisper, Kokoro or a remote endpoint lives. It 
   and are only registered when the caller passes `add:true`.
 - Engine requests never carry the jackfield token or any other jackfield credential. They carry
   only the body the pipeline produces (prompt, system prompt, input text, uploaded file).
-- The engine HTTP helper (`src/engines/http.js`) enforces the timeout on every request,
+- The shared engine HTTP helper (`src/engines/http.js`) enforces the timeout on every request,
   rejects redirects outright (`redirect: "error"`), caps response sizes (16 MB JSON, 64 MB
   binary) and produces short `Error` messages from status codes — never raw headers or URLs
   with credentials. Known gap (SR-002): the size caps are checked only after `res.text()` /
   `res.arrayBuffer()` has buffered the whole body, so a hostile engine can still force
   unbounded allocation; the fix is a streaming reader with a byte counter and abort.
+- `src/engines/audio.js` does not use `http.js`: its own `fetch` call follows redirects by
+  default and buffers `res.text()` / `res.arrayBuffer()` with no size cap, so a hostile or
+  misconfigured STT/TTS engine can redirect the request (a `307`/`308` re-sends the transcription
+  upload or the text to be spoken to another host) or force unbounded allocation (SR-011,
+  SR-002). The OSS/ComfyUI and AUTOMATIC1111 adapters use `http.js` when present, but their
+  `localFetch` fallback path (taken on a `TypeError` or an unrecognized return shape) also omits
+  `redirect: "error"` and any response cap (SR-012). Both gaps are tracked as open findings;
+  the intended contract is the `http.js` behaviour on every engine request.
 - Error messages from engines that are stored in run records are truncated (`<= 400` chars, no
   stack traces) and rendered as text. They may still contain text the engine echoed back from
   the prompt; that is visible only to token holders.
@@ -241,13 +257,15 @@ engine names, prompts and workflow JSON are never interpreted by a shell.
 | --- | --- | --- |
 | Malicious page posts to `127.0.0.1:4340` (CSRF) | `SameSite=Strict` cookie, no CORS, JSON content type, token for headers/Bearer, Host guard | In place (`src/server.js`) |
 | DNS rebinding reaches the API | Host header guard (token-less mode); cookie is host-scoped in token mode; no CORS | In place (`src/server.js`); edge cases reviewed, see notes |
-| Unauthorized API use when token set | Token checked on every route before routing; `timingSafeEqual` compare; opaque HttpOnly cookie | Gate in place; cookie value is currently the shared token (SR-001, fix pending) |
+| Unauthorized API use when token set | Token checked on every route before routing; `timingSafeEqual` compare; opaque HttpOnly cookie (HMAC-derived, never the raw token); `?token=` only on GET/HEAD | In place (`src/server.js`; SR-001, SR-004 fixed in `470de3b`) |
 | Token leaks via `?token=` redirect or errors | 303 to same-path URL with token stripped; no echo in errors/banner | In place (`src/server.js`, `src/cli.js`) |
 | XSS via pipeline/engine/run/model text in UI | `textContent` only, strict CSP, `nosniff` | Server headers in place; `src/ui/app.js` pending review |
 | Stored XSS via artifact (SVG, engine-declared HTML) | Sandbox CSP + `nosniff` on artifact responses; mime allow-list on serve, inline only for image/audio | Sandbox CSP in place; type allow-list pending (SR-003) |
 | Path traversal via artifact ids / `?name=` | Id regex, path containment check, name sanitizer, `Content-Disposition` encoding | In place (`src/artifacts.js`) |
 | Malicious upload (type, size, name) | Mime allow-list, 20 MB streaming cap, empty rejection, name sanitization | In place (`src/artifacts.js`, `src/server.js`) |
-| Hostile engine: huge bodies, redirects, header abuse | Timeouts, no redirects, response size caps, capped error strings | Redirects/timeouts in place; streaming size caps pending (SR-002) |
+| Hostile engine: huge bodies, header abuse | Timeouts, response size caps, capped error strings | Streaming size caps pending in `http.js` and `audio.js` (SR-002) |
+| Hostile engine redirects request elsewhere | `redirect: "error"` in `http.js` | In place in `http.js`; missing in `audio.js` (SR-011, verified: 307 re-POSTs the body) and in the ComfyUI/A1111 fallback (SR-012) |
+| Hostile engine picks artifact mime (`text/html`, `image/svg+xml`) | Artifact CSP `sandbox` + `nosniff`; mime allow-list on serve | CSP in place; ComfyUI accepts any `image/*`, TTS accepts the response header (SR-013, see SR-003) |
 | SSRF beyond configured engines | Discovery probes are fixed loopback ports only; engine URLs only set by token holder | In place (`src/engines/registry.js`) |
 | Resource exhaustion (SSE, connections, body, history) | 24 SSE clients, 256 connections, 20 s/30 s timeouts, 512 KB JSON body, run list max 100 | In place (`src/server.js`); run-history growth is a non-goal |
 | Brute force of token | 144-bit token, no lockout needed; local-first | By design |
