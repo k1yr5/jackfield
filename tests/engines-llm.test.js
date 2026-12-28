@@ -976,8 +976,12 @@ test("openai tolerates pasted /v1 endpoints and keeps prefixes that look like en
         [`${origin}/v1/chat/completions/`, "/v1/models", "/v1/chat/completions"],
         [`${origin}/v1/models`, "/v1/models", "/v1/chat/completions"],
         [`${origin}/v1/models/`, "/v1/models", "/v1/chat/completions"],
+        [`${origin}/v1/completions`, "/v1/models", "/v1/chat/completions"],
+        [`${origin}/v1/embeddings`, "/v1/models", "/v1/chat/completions"],
+        [`${origin}/v1/responses`, "/v1/models", "/v1/chat/completions"],
         [`${origin}/llama/v1/chat/completions`, "/llama/v1/models", "/llama/v1/chat/completions"],
         [`${origin}/llama/V1/models?copied=1`, "/llama/v1/models", "/llama/v1/chat/completions"],
+        [`${origin}/llama/v1/responses?copied=1`, "/llama/v1/models", "/llama/v1/chat/completions"],
         [`${origin}/V1`, "/v1/models", "/v1/chat/completions"],
         [`${origin}/llama/V1/`, "/llama/v1/models", "/llama/v1/chat/completions"],
         // Prefixes that merely share an endpoint's name are real base paths, not pasted endpoints.
@@ -985,6 +989,7 @@ test("openai tolerates pasted /v1 endpoints and keeps prefixes that look like en
         [`${origin}/chat/completions`, "/chat/completions/v1/models", "/chat/completions/v1/chat/completions"],
         [`${origin}/llama/models?x=1#y`, "/llama/models/v1/models", "/llama/models/v1/chat/completions"],
         [`${origin}/llama/chat/completions`, "/llama/chat/completions/v1/models", "/llama/chat/completions/v1/chat/completions"],
+        [`${origin}/llama/responses`, "/llama/responses/v1/models", "/llama/responses/v1/chat/completions"],
       ];
       for (const [url, modelsPath, chatPath] of cases) {
         const engine = { url, config: {} };
@@ -1827,8 +1832,8 @@ test("both adapters surface FastAPI-style {detail} error payloads in HTTP 200 re
 });
 
 test("ollama suffix stripping handles chained endpoint suffixes, never eats the whole authority and stays linear on very long URLs (SR-018)", async () => {
-  const okTags = new Set(["/llama/api/tags", "/api/tags", "/llama/apiary/api/tags"]);
-  const okChat = new Set(["/llama/api/chat", "/api/chat", "/llama/apiary/api/chat"]);
+  const okTags = new Set(["/llama/api/tags", "/api/tags", "/llama/apiary/api/tags", "/llama/generate/api/tags"]);
+  const okChat = new Set(["/llama/api/chat", "/api/chat", "/llama/apiary/api/chat", "/llama/generate/api/chat"]);
   await withServer(
     (req, res, record) => {
       if (okTags.has(record.url)) return sendJson(res, 200, { models: [{ name: "m1" }] });
@@ -1841,10 +1846,13 @@ test("ollama suffix stripping handles chained endpoint suffixes, never eats the 
         [`${origin}/llama/api/chat/v1`, "/llama/api/tags", "/llama/api/chat"],
         [`${origin}/llama/v1/models/api/tags`, "/llama/api/tags", "/llama/api/chat"],
         [`${origin}/llama/api/v1/chat/completions/`, "/llama/api/tags", "/llama/api/chat"],
+        [`${origin}/llama/api/generate`, "/llama/api/tags", "/llama/api/chat"],
+        [`${origin}/api/generate`, "/api/tags", "/api/chat"],
         // Empty segments exposed by a strip are dropped like trailing slashes were.
         [`${origin}/llama//api`, "/llama/api/tags", "/llama/api/chat"],
         // Lookalike segments are still kept as a base path.
         [`${origin}/llama/apiary/v1/chat/completions`, "/llama/apiary/api/tags", "/llama/apiary/api/chat"],
+        [`${origin}/llama/generate`, "/llama/generate/api/tags", "/llama/generate/api/chat"],
       ];
       for (const [url, tagsPath, chatPath] of cases) {
         const engine = { url, config: {} };

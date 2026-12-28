@@ -36,10 +36,11 @@ function timeoutFor(value, fallback, engine) {
 // engine.url may be the server root (http://host:8080), a path prefix (http://host:8080/llama)
 // or already end in /v1. Path prefixes are preserved; /v1 is appended only when missing.
 // People also paste the endpoint a server prints in its UI ("Use this URL:
-// http://localhost:1234/v1/chat/completions"), so a trailing /chat/completions or /models
-// suffix is dropped only when it directly follows /v1 - the canonical endpoint form. Real
-// proxy prefixes that merely share those names (http://host/models, http://host/llama/chat/completions)
-// are kept as base paths. A trailing /v1 in any letter case is normalized to lowercase. A
+// http://localhost:1234/v1/chat/completions"), so a trailing /v1 endpoint suffix
+// (/chat/completions, /completions, /models, /embeddings, /responses) is dropped only when
+// it directly follows /v1 - the canonical endpoint form. Real proxy prefixes that merely share
+// those names (http://host/models, http://host/llama/chat/completions) are kept as base paths.
+// A trailing /v1 in any letter case is normalized to lowercase. A
 // query string or fragment (for example from a URL copied out of a browser tab) is dropped:
 // endpoints are joined onto the path, so keeping it would corrupt every request. Suffix work
 // happens on the path only, never on the host, so a host called "v1" stays intact.
@@ -53,7 +54,7 @@ function apiBase(engine) {
   const authority = m ? m[1] : "";
   let path = m ? m[2] || "" : base;
   if (authority) {
-    path = path.replace(/\/v1\/(?:chat\/completions|models)$/i, "/v1");
+    path = path.replace(/\/v1\/(?:chat\/completions|completions|models|embeddings|responses)$/i, "/v1");
   } else {
     // A relative leftover such as "/models" or "/chat/completions" is not an address.
     path = path.replace(/\/(?:chat\/completions|models)$/i, "");

@@ -4127,6 +4127,7 @@ const STRIP_SUFFIXES = [
   ["api"],
   ["api", "tags"],
   ["api", "chat"],
+  ["api", "generate"],
   ["v1"],
   ["v1", "chat", "completions"],
   ["v1", "models"],
@@ -4162,8 +4163,8 @@ function stripEndpointSuffix(path) {
 // the Ollama endpoints are appended to it. A query string or fragment (for example from a URL
 // copied out of a browser tab) is dropped: endpoints are joined onto the path, so keeping it
 // would corrupt every request. Endpoint URLs pasted from Ollama's docs or a client
-// (http://host:11434/api/tags, .../api/chat) are accepted as well: the endpoint suffix is
-// dropped before /api/tags or /api/chat is joined, so it is never sent twice. The API root
+// (http://host:11434/api/tags, .../api/chat, .../api/generate) are accepted as well: the endpoint
+// suffix is dropped before /api/tags or /api/chat is joined, so it is never sent twice. The API root
 // (.../api) is dropped the same way, so http://host:11434/api still reaches /api/tags instead
 // of /api/api/tags; only a whole trailing segment counts, so /llama/my-api stays intact. The same goes
 // for the OpenAI-compatible address Ollama documents for other clients: a trailing /v1 (or
@@ -4378,10 +4379,11 @@ function timeoutFor(value, fallback, engine) {
 // engine.url may be the server root (http://host:8080), a path prefix (http://host:8080/llama)
 // or already end in /v1. Path prefixes are preserved; /v1 is appended only when missing.
 // People also paste the endpoint a server prints in its UI ("Use this URL:
-// http://localhost:1234/v1/chat/completions"), so a trailing /chat/completions or /models
-// suffix is dropped only when it directly follows /v1 - the canonical endpoint form. Real
-// proxy prefixes that merely share those names (http://host/models, http://host/llama/chat/completions)
-// are kept as base paths. A trailing /v1 in any letter case is normalized to lowercase. A
+// http://localhost:1234/v1/chat/completions"), so a trailing /v1 endpoint suffix
+// (/chat/completions, /completions, /models, /embeddings, /responses) is dropped only when
+// it directly follows /v1 - the canonical endpoint form. Real proxy prefixes that merely share
+// those names (http://host/models, http://host/llama/chat/completions) are kept as base paths.
+// A trailing /v1 in any letter case is normalized to lowercase. A
 // query string or fragment (for example from a URL copied out of a browser tab) is dropped:
 // endpoints are joined onto the path, so keeping it would corrupt every request. Suffix work
 // happens on the path only, never on the host, so a host called "v1" stays intact.
@@ -4395,7 +4397,7 @@ function apiBase(engine) {
   const authority = m ? m[1] : "";
   let path = m ? m[2] || "" : base;
   if (authority) {
-    path = path.replace(/\/v1\/(?:chat\/completions|models)$/i, "/v1");
+    path = path.replace(/\/v1\/(?:chat\/completions|completions|models|embeddings|responses)$/i, "/v1");
   } else {
     // A relative leftover such as "/models" or "/chat/completions" is not an address.
     path = path.replace(/\/(?:chat\/completions|models)$/i, "");

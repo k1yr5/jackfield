@@ -40,6 +40,7 @@ const STRIP_SUFFIXES = [
   ["api"],
   ["api", "tags"],
   ["api", "chat"],
+  ["api", "generate"],
   ["v1"],
   ["v1", "chat", "completions"],
   ["v1", "models"],
@@ -75,8 +76,8 @@ function stripEndpointSuffix(path) {
 // the Ollama endpoints are appended to it. A query string or fragment (for example from a URL
 // copied out of a browser tab) is dropped: endpoints are joined onto the path, so keeping it
 // would corrupt every request. Endpoint URLs pasted from Ollama's docs or a client
-// (http://host:11434/api/tags, .../api/chat) are accepted as well: the endpoint suffix is
-// dropped before /api/tags or /api/chat is joined, so it is never sent twice. The API root
+// (http://host:11434/api/tags, .../api/chat, .../api/generate) are accepted as well: the endpoint
+// suffix is dropped before /api/tags or /api/chat is joined, so it is never sent twice. The API root
 // (.../api) is dropped the same way, so http://host:11434/api still reaches /api/tags instead
 // of /api/api/tags; only a whole trailing segment counts, so /llama/my-api stays intact. The same goes
 // for the OpenAI-compatible address Ollama documents for other clients: a trailing /v1 (or
