@@ -955,7 +955,7 @@ jobs:
           for _ in $(seq 1 10); do
             docker compose -p "$project" logs --no-color jackfield >compose-onetime.log 2>&1 || true
             if grep -Eq 'http://[^[:space:]]*4340/?\?token=[A-Za-z0-9_-]+' compose-onetime.log \
-              && grep -Eq 'token generated.*shown here once' compose-onetime.log; then
+              && grep -Eq 'token [a-z]+ because the bind address is not loopback; it is shown here once' compose-onetime.log; then
               onetime_ok=1
               break
             fi
