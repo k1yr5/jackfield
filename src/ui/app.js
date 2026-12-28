@@ -796,7 +796,9 @@
           var f = mk("div", { class: "ui-field" });
           var label = mk("label", { class: "field-caption", attrs: { for: fid }, text: (inp.label || inp.key) + (inp.required ? " *" : "") });
           if (!inp.required) label.appendChild(mk("span", { class: "optional", text: " optional" }));
-          var long = String(inp.default || "").length > 90 || String(inp.default || "").indexOf("\n") >= 0 || String(inp.placeholder || "").length > 90;
+          // A hint longer than a short field is worth wrapping: single-line inputs clip it at narrow widths,
+          // so use a two-row textarea for long defaults or placeholders (36+ chars).
+          var long = String(inp.default || "").length > 90 || String(inp.default || "").indexOf("\n") >= 0 || String(inp.placeholder || "").length >= 36;
           var control;
           if (long) {
             control = mk("textarea", { id: fid, class: "quick-input", rows: "2", maxlength: "20000", placeholder: inp.placeholder || "", value: inp.default || "", dataset: { quickKey: inp.key } });
