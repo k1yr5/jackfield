@@ -914,6 +914,7 @@ jobs:
           token=compose-ci-token-not-a-secret
           cleanup() {
             JACKFIELD_TOKEN="$token" docker compose -p "$project" down --volumes --remove-orphans >/dev/null 2>&1 || true
+            rm -f .env
           }
           trap cleanup EXIT
           cleanup
@@ -963,9 +964,12 @@ jobs:
           echo "compose: default run without JACKFIELD_TOKEN logged the one-time token URL, 401 without it, 200 with the logged token, healthcheck healthy"
           docker compose -p "$project" down --volumes --remove-orphans >/dev/null
 
-          # With a token supplied from the environment (the recommended mode): build, named volume,
-          # token from the environment, caps dropped, no-new-privileges, HEALTHCHECK from the image.
-          export JACKFIELD_TOKEN="$token"
+          # With a token supplied through the documented .env workflow: a .env file next to
+          # docker-compose.yml (gitignored, never committed) holds JACKFIELD_TOKEN, and the host
+          # environment no longer carries it. Then build, named volume, caps dropped,
+          # no-new-privileges, HEALTHCHECK from the image.
+          printf 'JACKFIELD_TOKEN=%s\n' "$token" >.env
+          unset JACKFIELD_TOKEN
           docker compose -p "$project" up --detach --build --wait --wait-timeout 120
 
           # Published on loopback only.
@@ -997,6 +1001,14 @@ jobs:
           # escalation, the image healthcheck, and the named volume mounted at /data.
           cid="$(docker compose -p "$project" ps --quiet jackfield)"
           test -n "$cid"
+          # The token reached the container through the .env file: no JACKFIELD_TOKEN was exported
+          # in this shell, yet the container environment carries exactly the .env value.
+          test -z "${JACKFIELD_TOKEN:-}"
+          envs="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid")"
+          if ! printf '%s\n' "$envs" | grep -qx "JACKFIELD_TOKEN=$token"; then
+            echo "::error::JACKFIELD_TOKEN from .env did not reach the compose container"
+            exit 1
+          fi
           user="$(docker inspect --format '{{.Config.User}}' "$cid")"
           if [ "$user" != "node" ]; then
             echo "::error::compose container runs as '$user', expected node"
@@ -1101,4 +1113,4 @@ jobs:
             docker compose -p "$project" logs || true
             exit 1
           fi
-          echo "compose: healthy on 127.0.0.1:4340, 401 without token, 200 with X-Jackfield-Token, user node, cap_drop ALL, no-new-privileges, volume at /data, upload $upload_id stored and read back, run $run_id succeeded"
+          echo "compose: healthy on 127.0.0.1:4340, 401 without token, 200 with X-Jackfield-Token from .env, user node, cap_drop ALL, no-new-privileges, volume at /data, upload $upload_id stored and read back, run $run_id succeeded"
