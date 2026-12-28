@@ -1264,3 +1264,48 @@ test("both adapters apply the 50 ms timeout floor to positive sub-millisecond ti
     }
   );
 });
+
+test("both adapters report a stalled reply body as a timeout instead of hanging", async () => {
+  await withServer(
+    (req, res) => {
+      // Headers and the first bytes of JSON arrive at once; the rest never comes.
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.write('{"models":[{"name":"m1"}],"data":[{"id":"m1"}],"message":{"content":"hal');
+      // Deliberately never call res.end(): the client must give up on its own timeout.
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      const stalled = (err) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /stopped answering while sending its reply/);
+        return true;
+      };
+      const started = Date.now();
+      await assert.rejects(ollama.listModels(engine, { timeoutMs: 250 }), stalled);
+      await assert.rejects(ollama.chat({ engine, model: "m1", prompt: "hi", timeoutMs: 250 }), stalled);
+      await assert.rejects(openai.listModels(engine, { timeoutMs: 250 }), stalled);
+      await assert.rejects(openai.chat({ engine, model: "m1", prompt: "hi", timeoutMs: 250 }), stalled);
+      const elapsed = Date.now() - started;
+      assert.ok(elapsed >= 800, `each call should wait out its own timeout (took ${elapsed} ms)`);
+      assert.ok(elapsed < 5000, `each call must give up at its timeout (took ${elapsed} ms)`);
+      assert.deepEqual(
+        requests.map((r) => `${r.method} ${r.url}`),
+        ["GET /api/tags", "POST /api/chat", "GET /v1/models", "POST /v1/chat/completions"]
+      );
+      // The chat requests were fully sent before the reply stalled, and still carry no credentials.
+      assert.deepEqual(requests[1].json, {
+        model: "m1",
+        stream: false,
+        messages: [{ role: "user", content: "hi" }],
+        options: { temperature: 0.7, num_predict: 1024 },
+      });
+      assert.deepEqual(requests[3].json, {
+        model: "m1",
+        messages: [{ role: "user", content: "hi" }],
+        temperature: 0.7,
+        max_tokens: 1024,
+      });
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
