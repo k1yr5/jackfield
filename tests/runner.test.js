@@ -1926,3 +1926,190 @@ test("cancel returns false for unknown, finished and already-cancelled runs", as
   assert.equal(cancelled.status, "cancelled");
   assert.equal(cancelled.steps[0].status, "cancelled");
 });
+
+test("cancel from inside emit on the run-running and step-running transitions stops before the engine call", async () => {
+  for (const target of ["running:pending,pending", "running:running,pending"]) {
+    const adapter = makeAdapter({ chat: () => ({ text: "late", model: "m" }) });
+    const store = createFakeStore({
+      engines: [engine("eng_llm", "ollama", { config: { defaultModel: "m" } })],
+      pipelines: [
+        pipeline("pip_emit_cancel", [
+          { id: "first", type: "llm", title: "First", prompt: "one" },
+          { id: "second", type: "llm", title: "Second", prompt: "two" },
+        ]),
+      ],
+    });
+    const emitted = [];
+    const cancelResults = [];
+    let runner;
+    runner = createRunner({
+      store,
+      artifacts: createFakeArtifacts(),
+      registry: createFakeRegistry({ adapters: { ollama: adapter } }),
+      demo: false,
+      emit: (run) => {
+        emitted.push(run);
+        const shape = `${run.status}:${run.steps.map((s) => s.status).join(",")}`;
+        if (shape === target) cancelResults.push(runner.cancel(run.id));
+      },
+    });
+    const started = runner.startRun({ pipelineId: "pip_emit_cancel", inputs: {} });
+    const run = await waitFor(store, started.id);
+
+    assert.deepEqual(cancelResults, [true], target);
+    assert.equal(run.status, "cancelled", target);
+    assert.equal(run.error, null, target);
+    assert.equal(run.output, null, target);
+    assert.deepEqual(run.steps.map((s) => s.status), ["cancelled", "cancelled"], target);
+    assert.equal(adapter.calls.length, 0, `${target}: no engine call may start after the cancel`);
+    assert.equal(run.steps[1].startedAt, null, target);
+    assert.equal(run.steps[1].endedAt, null, target);
+    assert.equal(typeof run.durationMs, "number", target);
+    assert.equal(typeof run.endedAt, "string", target);
+    const last = emitted[emitted.length - 1];
+    assert.equal(last.status, "cancelled", target);
+    assert.deepEqual(store.getRun(started.id), last, target);
+    assert.deepEqual(
+      emitted.map((e) => `${e.status}:${e.steps.map((s) => s.status).join(",")}`),
+      target === "running:pending,pending"
+        ? ["queued:pending,pending", "running:pending,pending", "cancelled:cancelled,cancelled"]
+        : ["queued:pending,pending", "running:pending,pending", "running:running,pending", "cancelled:cancelled,cancelled"]
+    );
+  }
+});
+
+test("cancel while queued records no start time, zero duration and exactly one persisted update", async () => {
+  const store = createFakeStore({
+    pipelines: [
+      pipeline("pip_queued_cancel", [
+        { id: "first", type: "template", title: "First", template: "one" },
+        { id: "second", type: "template", title: "Second", template: "two" },
+      ]),
+    ],
+  });
+  const emitted = [];
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry(),
+    demo: false,
+    emit: (run) => emitted.push(run),
+  });
+  const started = runner.startRun({ pipelineId: "pip_queued_cancel", inputs: {} });
+  assert.equal(started.status, "queued");
+  assert.deepEqual(store.updates, []);
+  assert.equal(runner.cancel(started.id), true);
+
+  const run = await waitFor(store, started.id);
+  assert.equal(run.status, "cancelled");
+  assert.equal(run.error, null);
+  assert.equal(run.output, null);
+  assert.equal(run.createdAt, started.createdAt);
+  assert.equal(run.startedAt, null, "a run cancelled before it started never gets a start time");
+  assert.equal(new Date(run.endedAt).toISOString(), run.endedAt);
+  assert.equal(run.durationMs, 0);
+  for (const step of run.steps) {
+    assert.equal(step.status, "cancelled");
+    assert.equal(step.engine, null);
+    assert.equal(step.model, null);
+    assert.equal(step.startedAt, null);
+    assert.equal(step.endedAt, null);
+    assert.equal(step.durationMs, null);
+    assert.equal(step.error, null);
+    assert.equal(step.output, null);
+  }
+  assert.equal(store.updates.length, 1, "only the queued → cancelled transition is written");
+  assert.equal(store.updates[0].patch.status, "cancelled");
+  assert.deepEqual(emitted.map((e) => e.status), ["queued", "cancelled"]);
+  assert.deepEqual(store.getRun(started.id), emitted[emitted.length - 1], "the cancelled emit carries the persisted run");
+
+  await sleep(15);
+  assert.equal(store.updates.length, 1, "the scheduled execution must not touch the run after cancellation");
+  assert.equal(store.getRun(started.id).status, "cancelled");
+});
+
+test("output step passes artifacts through single refs only: whitespace, prev.artifact and whole-step refs", async () => {
+  const demoAdapter = makeDemoAdapter();
+  const store = createFakeStore({
+    pipelines: [
+      pipeline("pip_refs", [
+        { id: "note", type: "template", title: "Note", template: "hello" },
+        { id: "voice", type: "tts", title: "Say", text: "{{prev}}" },
+        { id: "o1", type: "output", title: "Padded ref", value: " {{steps.voice.artifact}}\n" },
+        { id: "o2", type: "output", title: "Prev artifact", value: "{{prev.artifact}}" },
+        { id: "o3", type: "output", title: "Step text", value: "{{steps.voice.text}}" },
+        { id: "o4", type: "output", title: "Repeated ref", value: "{{steps.voice.artifact}} {{steps.voice.artifact}}" },
+        { id: "o5", type: "output", title: "Template step", value: "{{steps.note}}" },
+        { id: "o6", type: "output", title: "Whole step", value: "{{steps.voice}}" },
+      ]),
+    ],
+  });
+  const artifacts = createFakeArtifacts();
+  const runner = createRunner({
+    store,
+    artifacts,
+    registry: createFakeRegistry(),
+    demo: demoAdapter,
+    emit: () => {},
+  });
+  const run = await waitFor(store, runner.startRun({ pipelineId: "pip_refs", inputs: {} }).id);
+
+  assert.equal(run.status, "succeeded", run.error || "");
+  const artifactId = artifacts.saves[0].id;
+  const artifactOut = { kind: "audio", artifactId, mime: "audio/wav", name: "voice.wav" };
+  assert.deepEqual(run.steps[2].output, artifactOut, "a single ref padded with whitespace still passes the artifact through");
+  assert.deepEqual(run.steps[3].output, artifactOut, "prev.artifact names the previous output step's artifact");
+  assert.deepEqual(run.steps[4].output, { kind: "text", text: "hello" }, "steps.<id>.text is always text");
+  assert.deepEqual(run.steps[5].output, { kind: "text", text: `${artifactId} ${artifactId}` }, "two refs render as text");
+  assert.deepEqual(run.steps[6].output, { kind: "text", text: "hello" }, "steps.<id> without an artifact renders text");
+  assert.deepEqual(run.steps[7].output, artifactOut, "a whole-step ref to an artifact output passes it through");
+  assert.deepEqual(run.output, artifactOut, "the last output step wins");
+  assert.equal(artifacts.saves.length, 1, "passing artifacts through never saves copies");
+});
+
+test("every emit carries the freshly persisted run as an isolated copy, including the failure transition", async () => {
+  const store = createFakeStore({
+    engines: [engine("eng_llm", "ollama", { config: { defaultModel: "m" } })],
+    pipelines: [
+      pipeline("pip_emit_persist", [
+        { id: "ask", type: "llm", title: "Ask", prompt: "hi" },
+        { id: "after", type: "template", title: "After", template: "never" },
+      ]),
+    ],
+  });
+  const snapshots = [];
+  const adapter = makeAdapter({
+    chat: () => {
+      throw new Error("engine said no");
+    },
+  });
+  const runner = createRunner({
+    store,
+    artifacts: createFakeArtifacts(),
+    registry: createFakeRegistry({ adapters: { ollama: adapter } }),
+    demo: false,
+    emit: (run) => snapshots.push({ run, stored: store.getRun(run.id) }),
+  });
+  const started = runner.startRun({ pipelineId: "pip_emit_persist", inputs: {} });
+  const run = await waitFor(store, started.id);
+
+  assert.equal(run.status, "failed");
+  assert.equal(run.error, "engine said no");
+  assert.deepEqual(
+    snapshots.map((s) => `${s.run.status}:${s.run.steps.map((x) => x.status).join(",")}`),
+    ["queued:pending,pending", "running:pending,pending", "running:running,pending", "failed:failed,skipped"]
+  );
+  for (const snap of snapshots) {
+    assert.deepEqual(snap.stored, snap.run, "the store must already hold the state that is emitted");
+  }
+  assert.equal(store.updates.length, 3, "running, step running, and the terminal failure are each persisted once");
+  assert.deepEqual(store.updates.map((u) => u.patch.status), ["running", "running", "failed"]);
+
+  // Emitted objects are snapshots: mutating or keeping an early one never rewrites history.
+  snapshots[0].run.status = "mutated";
+  snapshots[0].run.steps[0].status = "mutated";
+  const persisted = store.getRun(started.id);
+  assert.equal(persisted.status, "failed");
+  assert.deepEqual(persisted, snapshots[snapshots.length - 1].run);
+  assert.equal(snapshots[1].run.status, "running");
+});
