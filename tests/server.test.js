@@ -3019,3 +3019,119 @@ describe("pipeline listing order and builtin starters", { skip }, () => {
     }
   });
 });
+
+describe("prototype-named input keys and step ids", { skip }, () => {
+  let srv;
+
+  before(async () => {
+    srv = await startServer();
+  });
+
+  after(async () => {
+    if (srv) await srv.close();
+  });
+
+  test("constructor/tostring ids and inputs run as ordinary keys through the whole pipeline", { timeout: 20000 }, async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const created = await post(srv.base, "/api/pipelines", {
+      name: "Prototype keys",
+      inputs: [
+        { key: "constructor", label: "Constructor note", type: "text", required: true },
+        { key: "tostring", label: "Extra note", type: "text", required: false, default: "dflt" },
+        { key: "valueof", label: "Number word", type: "text", required: false },
+      ],
+      steps: [
+        { id: "constructor", type: "template", title: "First", template: "c={{inputs.constructor}}|t={{inputs.tostring}}|v={{inputs.valueof}}" },
+        { id: "tostring", type: "llm", title: "Second", prompt: "Notes on {{prev.text}}" },
+        { id: "hasownproperty", type: "template", title: "Third", template: "seen:{{steps.constructor.text}}|{{prev.text}}" },
+        { id: "valueof", type: "output", title: "Fourth", value: "{{steps.hasownproperty}}\n--\n{{steps.tostring.text}}" },
+      ],
+    });
+    assert.equal(created.status, 201, created.text);
+    const pipeline = created.json.pipeline;
+    assert.deepEqual(pipeline.inputs.map((i) => i.key), ["constructor", "tostring", "valueof"]);
+    assert.deepEqual(pipeline.steps.map((s) => s.id), ["constructor", "tostring", "hasownproperty", "valueof"]);
+
+    const started = await post(srv.base, "/api/runs", { pipelineId: pipeline.id, inputs: { constructor: "alpha", valueof: "seven" } });
+    assert.equal(started.status, 202, started.text);
+    const run = await pollRun(srv.base, started.json.run.id, { timeout: 10000 });
+    assert.equal(run.status, "succeeded", `run failed: ${run.error}`);
+    assert.equal(run.error, null);
+    assert.deepEqual(run.steps.map((s) => s.status), ["done", "done", "done", "done"]);
+    assert.deepEqual(run.inputs, { constructor: "alpha", tostring: "dflt", valueof: "seven" });
+    assert.equal(run.steps[0].output.text, "c=alpha|t=dflt|v=seven");
+    assert.equal(run.steps[1].engine, "demo");
+    assert.equal(run.steps[1].model, "demo-text-1");
+    const llmText = run.steps[1].output.text;
+    assert.equal(typeof llmText, "string");
+    assert.ok(llmText.includes("c=alpha|t=dflt|v=seven"), `the llm step should see the earlier step by id; got: ${llmText.slice(0, 120)}`);
+    assert.equal(run.steps[2].output.text, `seen:c=alpha|t=dflt|v=seven|${llmText}`);
+    assert.equal(run.output.kind, "text");
+    assert.equal(run.output.text, `seen:c=alpha|t=dflt|v=seven|${llmText}\n--\n${llmText}`);
+
+    // Persisted and listed like any other run.
+    const fetched = await get(srv.base, `/api/runs/${run.id}`);
+    assert.equal(fetched.status, 200);
+    assert.equal(fetched.json.run.output.text, run.output.text);
+    const listed = await get(srv.base, "/api/runs");
+    assert.ok(listed.json.runs.some((r) => r.id === run.id && r.status === "succeeded" && r.outputKind === "text"));
+
+    // The required input is enforced under its own label, not treated as inherited from Object.prototype.
+    const missing = await post(srv.base, "/api/runs", { pipelineId: pipeline.id, inputs: { valueof: "seven" } });
+    assert.equal(missing.status, 400, missing.text);
+    assert.match(missing.json.error, /Constructor note/);
+  });
+
+  test("__proto__ is rejected as an input key or step id, and an own __proto__ run input is ignored", { timeout: 20000 }, async (t) => {
+    const badInput = await post(srv.base, "/api/pipelines", samplePipeline({ name: "Bad input key", inputs: [{ key: "__proto__", label: "X", type: "text", required: false }] }));
+    assert.equal(badInput.status, 400, badInput.text);
+    assert.match(badInput.json.error, /key/i);
+    const badStep = await post(srv.base, "/api/pipelines", samplePipeline({ name: "Bad step id", steps: [{ id: "__proto__", type: "output", value: "x" }] }));
+    assert.equal(badStep.status, 400, badStep.text);
+    assert.match(badStep.json.error, /id/i);
+
+    const created = await post(srv.base, "/api/pipelines", quickLlmPipeline({ name: "Own proto input" }));
+    assert.equal(created.status, 201, created.text);
+    const pipeline = created.json.pipeline;
+    try {
+      // A raw JSON body keeps "__proto__" as an own key after parsing, unlike an object literal.
+      const raw = JSON.stringify({ pipelineId: pipeline.id, inputs: { question: "hello bench" } }).replace('"inputs":{', '"inputs":{"__proto__":"polluted",');
+      const started = await post(srv.base, "/api/runs", raw);
+      assert.equal(started.status, 202, started.text);
+      assert.equal(Object.prototype.hasOwnProperty.call(started.json.run.inputs, "__proto__"), false, "unknown __proto__ input must be dropped");
+      assert.equal({}.polluted, undefined, "request input must never touch Object.prototype");
+      const run = await pollRun(srv.base, started.json.run.id, { timeout: 10000 });
+      assert.equal(run.status, "succeeded", `run failed: ${run.error}`);
+      assert.deepEqual(run.inputs, { question: "hello bench" });
+      assert.ok(!JSON.stringify(run).includes("polluted"));
+      assert.equal(run.output.kind, "text");
+      assert.ok(run.output.text.length > 0);
+
+      // Only an own __proto__ key counts as nothing, so the required input is still missing.
+      const onlyProto = JSON.stringify({ pipelineId: pipeline.id, inputs: {} }).replace('"inputs":{}', '"inputs":{"__proto__":"polluted"}');
+      const rejected = await post(srv.base, "/api/runs", onlyProto);
+      assert.equal(rejected.status, 400, rejected.text);
+      assert.match(rejected.json.error, /Question/);
+      assert.equal({}.polluted, undefined);
+    } finally {
+      await del(srv.base, `/api/pipelines/${pipeline.id}`);
+    }
+  });
+
+  test("templates never resolve Object.prototype members as step or input values", { timeout: 20000 }, async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const created = await post(srv.base, "/api/pipelines", {
+      name: "Prototype paths",
+      inputs: [{ key: "q", label: "Q", type: "text", required: false }],
+      steps: [{ id: "out", type: "output", value: "[{{steps.tostring}}][{{steps.constructor}}][{{steps.valueof}}][{{prev.text}}][{{inputs.constructor}}]" }],
+    });
+    assert.equal(created.status, 201, created.text);
+    const started = await post(srv.base, "/api/runs", { pipelineId: created.json.pipeline.id, inputs: { q: "x" } });
+    assert.equal(started.status, 202, started.text);
+    const run = await pollRun(srv.base, started.json.run.id, { timeout: 10000 });
+    assert.equal(run.status, "succeeded", `run failed: ${run.error}`);
+    assert.equal(run.output.kind, "text");
+    assert.equal(run.output.text, "[][][][][]");
+    assert.ok(!/function|\[object/i.test(run.output.text));
+  });
+});
