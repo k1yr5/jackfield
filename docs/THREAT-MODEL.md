@@ -8,8 +8,8 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `25afea8`, thirteenth review pass; deltas re-checked at
-`77c4c18` in the twelfth and at `68095d1` in the eleventh): every file in
+Review status at the time of writing (commit `a4b6d4d`, fourteenth review pass; deltas re-checked at
+`25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1` in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
 `comfyui.js`, `a1111.js`), `runner.js`, `template.js`, `demo.js`, the UI
@@ -149,6 +149,50 @@ such URLs. `fd6e531` adds the release workflow, the scoped package metadata and
 unchanged since `77c4c18` (`git log 77c4c18..25afea8 -- <paths>` is empty apart from
 `ollama.js` / `openai.js`). `node scripts/build.mjs --check` at `25afea8`: OK (17 modules).
 `ae95288` is documentation only.
+
+Re-checked at `a4b6d4d` (fourteenth pass; commits `25afea8`..`a4b6d4d`): **no open finding.**
+- `src/server.js` `publicEngine()` (`c60b014`) now projects exactly the SPEC §8 `EngineWithStatus`
+  keys (`id, kind, name, url, enabled, config, status`); it drops the internal `createdAt` field
+  from engine views, so responses carry no more server metadata than before, and `config`/`url`
+  remain token-holder configuration echoed back to the token holder only. `383b7f3` seeds the demo
+  engine with `{defaultModel: ""}` (same value the runner already treated as "auto").
+- `src/engines/audio.js` (`8f2ae84`, `7b87205`): `timeoutFor` accepts only positive finite numbers
+  or non-empty numeric strings (booleans/arrays/objects/junk fall back to the default, so a
+  hostile config cannot coerce a timeout); new `AUDIO_MIME_ALIASES` entries all fold onto types
+  in the server's artifact allow-list (`audio/wav`, `audio/mpeg`, `audio/ogg`, `audio/opus`,
+  `audio/aac`, `audio/pcm`). The new AAC sniff (`ADIF` magic or ADTS sync with layer bits `00`,
+  at least 7 bytes) cannot overlap the MPEG frame check above it, which requires layer bits
+  non-zero. No new target, header or body.
+- `src/engines/openai.js` (`ea895bd`): `textPayload` / `collectParts` tolerate `{ value: "..." }`
+  text payloads and one or more levels of nested arrays inside `choices[0].message.content`.
+  Text parts are plain strings joined in order, capped by the runner like any LLM output. New
+  informational note `SR-016`: the recursion in `collectParts` has no depth limit, so a hostile
+  engine endpoint that returns deeply nested arrays (that still parse as JSON within the 16 MB
+  cap) makes it exceed the call stack; the `RangeError` rejects the adapter promise, the runner
+  catches it and the step fails with a short message (`Maximum call stack size exceeded`). No
+  crash, hang, leak or partial artifact; an explicit depth cap or iterative flatten would remove
+  the noise.
+- `src/runner.js` (`b7e5e9c`): when a run is cancelled while `artifacts.saveBuffer` is resolving,
+  the freshly saved audio/image artifact is removed again through the artifacts remover
+  (`discardArtifact`, best-effort, only the id returned by `saveBuffer` is passed). This closes
+  an orphaned-artifact leak on cancel; no new file path or user-controlled argument.
+- `src/demo.js` (`2a8ef9a`): new `ACTION_GREETING` regex and reply-routing alternation use only
+  bounded repetitions over literal/word-class atoms, anchored at `^` where repeated; no nested
+  unbounded quantifier on long prompts. Output is still a plain string.
+- `docker-compose.yml` (`bfa71ee`): the `json-file` log driver is bounded at 3 files × 10 MB so a
+  long-running or noisy instance cannot fill the host disk with container logs; the systemd unit
+  comments now state that `JACKFIELD_DATA` cannot override `--data` (flag wins) and keep the
+  token in the root-readable `EnvironmentFile`. `.github/workflows/ci.yml` (`70a3fc6`) adds a
+  static packaging-invariant check (reads files, regex assertions, no network, no untrusted
+  input in `run:`). `src/ui/index.html` (`4578faa`) adds `disabled` attributes to three action
+  buttons and fixes `aria-controls`; static markup only. `src/ui/bundle.js` was rebuilt in sync.
+- Re-verified at `a4b6d4d`: `src/engines/http.js` unchanged since `77c4c18` (`readCapped`
+  streaming caps, `redirect: "error"` at `:52`, 50 ms floor at `:49`, `safeUrl` redaction);
+  `src/server.js` token gate before routing, `constantTimeEquals` + HMAC-derived cookie,
+  `?token=` only on GET/HEAD with same-path `Location`, Host guard in token-less mode, artifact
+  type allow-list + `sandbox` CSP + `nosniff` + `same-origin` CORP, upload streaming cap all
+  unchanged (`a4b6d4d` adds tests `09817ce` covering malformed ids, upload media types, hardening
+  limits and remote-bind token). `node scripts/build.mjs --check`: OK (17 modules).
 
 ## 1. What jackfield is (and is not)
 
@@ -336,7 +380,7 @@ serving layer does not trust the stored type. Serving generated bytes inline wit
 script-capable or unexpected stored type on the app origin would be stored XSS if a user opens
 the URL directly.
 
-Controls (in place in `src/server.js:40-62,806-824`, `SR-003` fixed in `9f1e5bc`, verified):
+Controls (in place in `src/server.js:40-62,825-842`, `SR-003` fixed in `9f1e5bc`, verified):
 
 - Artifact responses carry `Content-Security-Policy: default-src 'none'; style-src
   'unsafe-inline'; sandbox`, `X-Content-Type-Options: nosniff` and
@@ -450,6 +494,10 @@ engine names, prompts and workflow JSON are never interpreted by a shell.
   serialized, not interpolated into SQL.
 - Backups, disk images, swap and crash dumps are outside jackfield's control and may retain
   copies of the data.
+- Container logs: `docker-compose.yml` configures the `json-file` driver with `max-size: 10m` and
+  `max-file: 3`, so logs from the container (startup errors, healthcheck noise) are bounded to
+  about 30 MB instead of growing until the host disk fills. Native and systemd installs keep logs
+  in the operator's journal, which has its own rotation.
 
 ### 4.11 Release pipeline (`.github/workflows/publish.yml`)
 
@@ -489,13 +537,14 @@ dependencies to pull in at build time:
 | Unauthorized API use when token set | Token checked on every route before routing; `timingSafeEqual` compare; opaque HttpOnly cookie (HMAC-derived, never the raw token); `?token=` only on GET/HEAD | In place (`src/server.js`; SR-001, SR-004 fixed in `470de3b`) |
 | Token leaks via `?token=` redirect or errors | 303 to same-path URL with token stripped; no echo in errors/banner | In place (`src/server.js`, `src/cli.js`) |
 | XSS via pipeline/engine/run/model text in UI | `textContent`/`createTextNode` DOM builder, no HTML-string sinks, strict CSP + `nosniff` | In place and verified (`src/ui/app.js`, reviewed in the ninth pass; SR-010 closed) |
-| Stored XSS via artifact (SVG, engine-declared HTML) | Sandbox CSP + `nosniff` + `same-origin` CORP on artifact responses; allow-listed `Content-Type` on serve, inline only for image/audio, everything else octet-stream download; adapters constrain generated types; runner folds engine mimes onto the canonical sets | In place (`src/server.js:40-62,806-824`; SR-003 fixed in `9f1e5bc`; SR-013 fixed in `1e29f6d`, `00c8ca8`, `25afea8`) |
+| Stored XSS via artifact (SVG, engine-declared HTML) | Sandbox CSP + `nosniff` + `same-origin` CORP on artifact responses; allow-listed `Content-Type` on serve, inline only for image/audio, everything else octet-stream download; adapters constrain generated types; runner folds engine mimes onto the canonical sets | In place (`src/server.js:40-62,825-842`; SR-003 fixed in `9f1e5bc`; SR-013 fixed in `1e29f6d`, `00c8ca8`, `25afea8`) |
 | Path traversal via artifact ids / `?name=` | Id regex, path containment check, name sanitizer, `Content-Disposition` encoding | In place (`src/artifacts.js`; `src/runner.js` resolves `stt` refs only via `artifacts.read`) |
 | Malicious upload (type, size, name) | Mime allow-list, 20 MB streaming cap, empty rejection, name sanitization | In place (`src/artifacts.js`, `src/server.js`) |
 | Hostile engine: huge bodies, header abuse | Timeouts, streaming response size caps (16 MB JSON, 64 MB binary, 64 KB error bodies, cancelled at the cap), capped error strings | In place (`src/engines/http.js` `readCapped`, `77c4c18`); all adapters go through `http.js` |
 | Hostile engine redirects request elsewhere | `redirect: "error"` in `http.js`, used by every adapter | In place (`src/engines/http.js`; SR-011 fixed in `5e0a959`, SR-012 fixed in `51585b1`) |
 | Hostile engine picks artifact mime (`text/html`, `image/svg+xml`) | Artifact CSP `sandbox` + `nosniff` + serve-side allow-list; ComfyUI sniffs raster bytes, TTS rejects non-audio types, runner folds mimes onto canonical sets | In place (SR-003 fixed in `9f1e5bc`; SR-013 fixed in `1e29f6d`, `00c8ca8`, `25afea8`) |
 | Hostile engine returns huge chat/transcript text or model names | Runner caps text output at 100,000 chars and engine-returned model names at 80 chars, clamps image numbers, before storing/broadcasting | In place (`src/runner.js`; SR-014 fixed in `0bac8b2`) |
+| Hostile engine returns odd JSON shapes (nested content-part arrays) | OpenAI reply parsing tolerates nested arrays and `{ value }` text parts; recursion depth is unconstrained (`SR-016`, INFO) but a `RangeError` only fails that step with a short error | Noted, accepted for 0.1.x (`src/engines/openai.js`; depth cap suggested) |
 | SSRF beyond configured engines | Discovery probes are fixed loopback ports only; engine URLs only set by token holder | In place (`src/engines/registry.js`) |
 | Resource exhaustion (SSE, connections, body, history, generated artifacts) | 24 SSE clients, 256 connections, 20 s/30 s timeouts, 512 KB JSON body, 300 run history cap, 4 MB per-client SSE queue guard, 64 MB `saveBuffer` cap, 100k-char step text cap | In place (`src/server.js`, `src/artifacts.js`, `src/runner.js`, `src/engines/http.js` streaming caps `77c4c18`) |
 | Brute force of token | 144-bit token, no lockout needed; local-first | By design |
@@ -564,8 +613,9 @@ For each file that lands on `main`, the security review checks:
   id validation for `stt` inputs (verified: resolved through `artifacts.read`, which enforces
   `^art_[a-z0-9]{6,32}$`), artifact kind checks (`audio/` prefix for `stt`, verified),
   engine-declared mime normalization (verified at the adapter layer: ComfyUI/audio constrain the
-  mime; the runner still passes `normalizeMime(result.mime)` into `saveBuffer`, which is
-  defense in depth behind the serving allow-list, SR-013 residual), model-lookup errors
+  mime; the runner folds `result.mime` onto the canonical audio/image sets via `mediaMime()` before
+  `saveBuffer`, so SR-013 is closed; `saveBuffer` itself still accepts any mime as defense in
+  depth behind the serving allow-list), model-lookup errors
   surfaced in `run.error` via `formatError` (<= 400 chars, no stack), no stack in `run.error`.
 - `src/template.js`: single-pass `render`, own-property lookups only (verified); no ReDoS
   (`/\{\{([^{}]*)\}\}/g`, linear).
