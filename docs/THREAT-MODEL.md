@@ -8,8 +8,8 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `76b5187`, nineteenth review pass; deltas re-checked at
-`fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (commit `d7d5d47`, twentieth review pass; deltas re-checked at
+`11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -420,6 +420,46 @@ is rebased on top): `6d1258f` tightens `src/store.js` `listRuns({ limit })` so o
 and non-empty numeric strings are treated as a limit (booleans, arrays and objects that `Number()`
 would coerce, e.g. `true` → 1, now fall back to 50), with tests in `b44988d`; `jackfield.js`
 rebuilt. Parameterized SQL and the 1..500 clamp are unchanged; tightening only, no new exposure.
+
+Re-checked at `d7d5d47` (twentieth pass; commits `11db72d`..`d7d5d47`): **no open finding.**
+- `src/engines/ollama.js` (`d7d5d47`): `chat()` accepts an optional top-level `think` field taken
+  from the call argument or `engine.config.think` (explicit argument wins; `null`/absent omits the
+  field). `thinkOption` passes booleans through and accepts only `"low"`, `"medium"` or `"high"`
+  (trimmed, lowercased) strings; every other type or value throws a fixed-text `Error` before any
+  request is built, surfaced through `formatError` (<= 400 chars, no stack). The value is placed in
+  the JSON request body only; URL, headers, redirect refusal, sizing caps and the `engine.config`
+  8 KB validator are unchanged. No new input, network or output surface.
+- `src/store.js` (`6d1258f`): `listRuns({ limit })` now accepts only real numbers and non-empty
+  numeric strings, so booleans/arrays/objects that `Number()` coerced (`true`, `[5]`) fall back to
+  50 instead of becoming a SQL `LIMIT`; the finite truncate/clamp to 1..500 and the single
+  parameterized statement are unchanged. Tests in `b44988d`. Tightening only.
+- `src/demo.js` (`dc24262`): reply-recipient and topic regexes are bounded or anchored
+  (`REPLY_ADDRESS` lazy `{1,48}` with a fixed lookahead, `REPLY_ABOUT` `{2,70}`, `REPLY_TOPIC_STOP`
+  anchored line tail, `ABBREV_END` anchored literal alternation); `splitSentences` merges pieces
+  after abbreviations in one linear pass; the name is re-validated against a bounded
+  capitalization pattern before it can appear as a greeting. Timed via `createDemo().chat` on
+  100k-char adversarial prompts (`"Dr. "` / `"A. "` repeats): <= 175 ms. Output is still a plain
+  string rendered as text by the UI; demo-only, no network/fs/token/DOM/command surface.
+- `src/ui/app.js` (`e504f87`), rebuilt bundles: `seedEditorLastRun` picks the newest summary for
+  the open pipeline from `state.runs` and loads the full run from `runCache` or one same-origin
+  `/api/runs/` + `encodeURIComponent(id)` GET, then updates `editor.lastRun` (only if not older
+  than the current run) and calls the existing `renderRunStatus()`, which builds nodes with
+  `textContent`. Stale responses are dropped when the editor switched pipeline or the tracked id
+  was cleared; no HTML string, attribute-from-data, token/storage or URL change.
+- `src/ui/index.html` (`b28dfdf`), rebuilt bundles: static "CLI flags" table and "Specifications"
+  card in the `#api-content` fallback; literal markup only, no script, no data source.
+- `.github/workflows/ci.yml` (`1a099b1`): new no-token Compose first-run step runs with
+  `env JACKFIELD_TOKEN=` (empty for that command only), polls `docker compose logs` for the
+  one-time `/?token=` URL and the shown-once notice, checks `401` without a token, `200` with the
+  logged token via a quoted `-H "X-Jackfield-Token: $onetime_token"`, and container health
+  `healthy`. All variables are quoted, uses the already-present `jq`, no new triggers, secrets,
+  permissions, actions or artifact uploads; the throwaway local container token appears only in
+  the disposable runner's steps/logs (printed solely on failure diagnostics).
+- `2c76ee9` (runner tests), `1edd935` (QA live-pass notes), `a1c3f57` (screenshots), docs/assets
+  (`d03c67d`, `4b78aa6`, `7d8b7a9`, `b3e9b8e`, `dc27f0e`, `578432a`) change tests, docs and images
+  only. `node scripts/build.mjs --check`: OK (17 modules); sink scan zero matches; 187/187 tests
+  pass for `engines-llm`, `demo`, `store` and `qa-api`. `SR-016` stays fixed; `SR-017` remains
+  informational (accepted for 0.1.x).
 
 ## 1. What jackfield is (and is not)
 
