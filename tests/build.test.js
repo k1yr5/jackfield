@@ -262,7 +262,48 @@ describe("single-file bundle jackfield.js", { skip }, () => {
       await waitForUrl(state);
       await sleep(400);
       assert.ok(!state.out.includes(token), `stdout must not echo --token: ${state.out}`);
-      assert.ok(!state.err.includes(token), `stderr must not echo --token: ${state.err}`);
+      assert.ok(!state.err.includes(token), `stderr must not echo the token: ${state.err}`);
+    } finally {
+      await killChild(child);
+    }
+    assert.ok(state.exited, "server process should exit after being stopped");
+  });
+
+  test("remote bind without a token generates one, prints the full URL once, and enforces it", { timeout: 30000 }, async () => {
+    const dataDir = path.join(workDir, "data-remote");
+    const { child, state } = launchBundle(bundleFile, ["--demo", "--no-open", "--port", "0", "--host", "0.0.0.0", "--data", dataDir], {
+      cwd: workDir,
+    });
+    try {
+      const { url } = await waitForUrl(state);
+      await sleep(300);
+      const match = state.out.match(/\?token=([A-Za-z0-9_-]+)/);
+      assert.ok(match, `banner should print the one-time URL with ?token= for a non-loopback bind: ${state.out}`);
+      const token = match[1];
+      assert.ok(token.length >= 16, `generated token should be long enough, got ${token.length} chars`);
+      assert.equal(state.out.split(token).length - 1, 1, "the generated token should be printed exactly once");
+      assert.match(state.out, /token required/i, "banner should state that a token is required");
+
+      // The API is locked until the generated token is presented.
+      const healthDenied = await fetch(`${url}/api/healthz`);
+      assert.equal(healthDenied.status, 401, "unauthenticated API call must be 401 in token mode");
+      await healthDenied.arrayBuffer();
+      const stateDenied = await fetch(`${url}/api/state`);
+      assert.equal(stateDenied.status, 401);
+      await stateDenied.arrayBuffer();
+
+      const allowed = await fetch(`${url}/api/healthz`, { headers: { "x-jackfield-token": token } });
+      assert.equal(allowed.status, 200, "generated token via X-Jackfield-Token should grant access");
+      const health = await allowed.json();
+      assert.equal(health.ok, true);
+      assert.equal(health.name, "jackfield");
+
+      // The printed ?token= URL exchanges for the session cookie.
+      const exchange = await fetch(`${url}/?token=${encodeURIComponent(token)}`, { redirect: "manual" });
+      assert.equal(exchange.status, 303, `expected 303 from the ?token= exchange, got ${exchange.status}`);
+      await exchange.arrayBuffer();
+      const cookies = typeof exchange.headers.getSetCookie === "function" ? exchange.headers.getSetCookie() : [exchange.headers.get("set-cookie") || ""];
+      assert.ok(cookies.some((c) => /^jf_token=/.test(c) && /HttpOnly/i.test(c) && /SameSite=Strict/i.test(c)), "exchange should set an HttpOnly SameSite=Strict jf_token cookie");
     } finally {
       await killChild(child);
     }

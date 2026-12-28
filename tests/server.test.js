@@ -1582,6 +1582,100 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.ok(!res.text.includes(srv.dataDir), "state must not leak the absolute dataDir path");
     assert.ok(!res.text.includes(srv.dataDir.replace(/\\/g, "\\\\")), "state must not leak the escaped dataDir path");
   });
+
+  test("HTTP server hardening matches the contract limits", () => {
+    assert.ok(srv.server, "startServer should expose the underlying http.Server");
+    assert.equal(srv.server.maxConnections, 256, "SPEC §8: server.maxConnections = 256");
+    assert.equal(srv.server.headersTimeout, 20000, "SPEC §8: headersTimeout = 20 s");
+    assert.equal(srv.server.requestTimeout, 30000, "SPEC §8: requestTimeout = 30 s");
+  });
+
+  test("malformed percent-encoded item ids return 404 JSON, never 500", async () => {
+    const BAD = "%E0%A4%A";
+    const host = `127.0.0.1:${srv.port}`;
+    const jsonHeaders = { Host: host, "content-type": "application/json", "content-length": 2 };
+    const routes = [
+      ["GET", `/api/pipelines/${BAD}`, null],
+      ["PUT", `/api/pipelines/${BAD}`, "{}"],
+      ["DELETE", `/api/pipelines/${BAD}`, null],
+      ["POST", `/api/pipelines/${BAD}/duplicate`, "{}"],
+      ["GET", `/api/engines/${BAD}`, null],
+      ["PATCH", `/api/engines/${BAD}`, "{}"],
+      ["DELETE", `/api/engines/${BAD}`, null],
+      ["POST", `/api/engines/${BAD}/refresh`, "{}"],
+      ["GET", `/api/runs/${BAD}`, null],
+      ["POST", `/api/runs/${BAD}/cancel`, "{}"],
+      ["DELETE", `/api/runs/${BAD}`, null],
+      ["GET", `/api/artifacts/${BAD}`, null],
+    ];
+    for (const [method, pathname, body] of routes) {
+      const res = await rawRequest(srv.port, {
+        method,
+        path: pathname,
+        headers: body === null ? { Host: host } : jsonHeaders,
+        body: body === null ? undefined : body,
+      });
+      assert.equal(res.status, 404, `${method} ${pathname}: expected 404, got ${res.status} ${res.text.slice(0, 120)}`);
+      assert.match(res.headers["content-type"] || "", /application\/json/, `${method} ${pathname}: expected a JSON error`);
+      let parsed = null;
+      try {
+        parsed = JSON.parse(res.text);
+      } catch {
+        parsed = null;
+      }
+      assert.ok(parsed && typeof parsed.error === "string" && parsed.error.length > 0, `${method} ${pathname}: expected {error}, got ${res.text.slice(0, 120)}`);
+    }
+
+    // A well-formed unknown id on the same routes still answers the same 404 shape.
+    const normal = await rawRequest(srv.port, { method: "GET", path: "/api/pipelines/pip_0000000000", headers: { Host: host } });
+    assert.equal(normal.status, 404);
+    assert.equal(typeof JSON.parse(normal.text).error, "string");
+  });
+
+  test("uploads accept every allowed image type and audio subtype, and reject other image types", async () => {
+    const allowed = [
+      ["image/jpeg", "photo.jpg"],
+      ["image/webp", "sketch.webp"],
+      ["image/gif", "loop.gif"],
+      ["image/svg+xml", "badge.svg"],
+      ["audio/mpeg", "memo.mp3"],
+      ["audio/ogg", "memo.ogg"],
+    ];
+    for (const [mime, name] of allowed) {
+      const bytes = Buffer.from(`jackfield upload fixture for ${mime}\n`);
+      const sha = crypto.createHash("sha256").update(bytes).digest("hex");
+      const res = await request(srv.base, "POST", `/api/uploads?name=${encodeURIComponent(name)}`, {
+        body: bytes,
+        headers: { "content-type": mime },
+      });
+      assert.equal(res.status, 201, `${mime}: ${res.text.slice(0, 200)}`);
+      const art = res.json.artifact;
+      assert.match(art.id, ARTIFACT_ID_RE);
+      assert.equal(art.kind, "upload", `${mime}: kind`);
+      assert.equal(art.mime, mime, `${mime}: stored mime`);
+      assert.equal(art.name, name, `${mime}: stored name`);
+      assert.equal(art.bytes, bytes.length, `${mime}: byte count`);
+      assert.equal(art.sha256, sha, `${mime}: sha256`);
+
+      const inline = await get(srv.base, `/api/artifacts/${art.id}`);
+      assert.equal(inline.status, 200, `${mime}: artifact should be readable`);
+      assert.equal((inline.headers.get("content-type") || "").split(";")[0].trim(), mime, `${mime}: served content-type`);
+      assert.ok(inline.buf.equals(bytes), `${mime}: bytes should round-trip`);
+    }
+
+    for (const [mime, name] of [
+      ["image/bmp", "bitmap.bmp"],
+      ["image/tiff", "scan.tiff"],
+      ["application/pdf", "notes.pdf"],
+    ]) {
+      const res = await request(srv.base, "POST", `/api/uploads?name=${name}`, {
+        body: Buffer.from("not an allowed upload type"),
+        headers: { "content-type": mime },
+      });
+      assert.equal(res.status, 415, `${mime}: expected 415, got ${res.status} ${res.text.slice(0, 120)}`);
+      assert.equal(typeof res.json.error, "string");
+    }
+  });
 });
 
 // token mode suite: spans multiple tests
