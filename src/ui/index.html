@@ -146,7 +146,7 @@
             <p class="lead">A pipeline is a short chain of steps — a prompt, a recording, a picture, a template. Starter pipelines are ready to run in demo mode; duplicate one or start from a blank page.</p>
           </div>
           <div class="view-actions">
-            <button type="button" id="btn-new-pipeline" class="btn btn-primary">New pipeline</button>
+            <button type="button" id="btn-new-pipeline" class="btn btn-primary" aria-controls="view-editor">New pipeline</button>
           </div>
         </header>
         <div id="pipeline-list" class="pipeline-list">
@@ -258,7 +258,7 @@
                   <p class="placeholder">Save the pipeline first. Its inputs appear here when it is ready to run.</p>
                 </div>
                 <div class="run-actions">
-                  <button type="submit" id="btn-run" class="btn btn-primary btn-run">Run pipeline</button>
+                  <button type="submit" id="btn-run" class="btn btn-primary btn-run" aria-controls="run-status" aria-describedby="editor-run-hint">Run pipeline</button>
                   <p id="editor-run-hint" class="hint">Every run also gets its own page under <a href="#/runs">Runs</a>.</p>
                 </div>
               </form>
@@ -292,7 +292,7 @@
           </div>
           <section class="panel card run-detail-panel" aria-labelledby="run-detail-heading">
             <header class="panel-head">
-              <h2 id="run-detail-heading">Run detail</h2>
+              <h2 id="run-detail-heading" tabindex="-1">Run detail</h2>
             </header>
             <div id="run-detail" class="run-detail" hidden>
               <p class="placeholder">Loading run…</p>
