@@ -1166,6 +1166,20 @@ const PROMPT_SUMMARY_REQUEST = new RegExp(
   "i"
 );
 
+const TRAILING_SUMMARY_REQUEST = new RegExp(
+  "^" +
+    "(?:" +
+    SUMMARY_REQUEST_LEAD +
+    "(?:summari[sz]e|condense|digest|tl;?dr)\\b[^.\\n]{0,60}" +
+    "|" +
+    SUMMARY_REQUEST_LEAD +
+    "(?:give|write|make|pull|produce|create|draft|prepare|build|put\\s+together|get)\\s+(?:me\\s+|us\\s+)?(?:a\\s+|an\\s+|the\\s+)?(?:quick\\s+|short\\s+|brief\\s+|simple\\s+)?(?:summary|bullets?|bullet points?|key points|takeaways?|tl;?dr|digest)\\b[^.\\n]{0,40}" +
+    "|" +
+    "(?:i\\s+(?:need|want)|i(?:'d| would)\\s+like)\\s+(?:a\\s+|an\\s+|the\\s+)?(?:quick\\s+|short\\s+)?(?:summary|tl;?dr|digest|bullets?)\\b[^.\\n]{0,40}" +
+    ")" +
+    "\\s*(?:please)?\\s*[.!]?$",
+  "i"
+);
 const ACTION_CUE =
   /\b(will|need(?:s)? to|should|must|have to|has to|had to|by (?:mon|tues|wednes|thurs|fri|satur|sun)day|by (?:tomorrow|tonight|next week|the end of (?:the )?(?:day|week|month))|end of (?:the )?(?:day|week|month)|tomorrow|next week|owner|follow[- ]?up)\b/i;
 const INSTRUCTION_WORDS = new Set(
@@ -1177,7 +1191,7 @@ const QUESTION_START =
   /^(?:what|how|why|when|where|who|whom|whose|which|can|could|should|would|will|is|are|am|do|does|did|have|has|had|may|might|explain|describe|compare|tell me|help me understand|walk me through)\b/i;
 
 function isBulletLine(line) {
-  return /^(?:[-*•–—+]\s+|\d{1,2}[.)]\s+|\[\s?[xX]?\s*\]\s*|(?:TODO|TASK|ACTION|TO-?DO)\b)/.test(line);
+  return /^(?:[-*•–—+]\s+|\d{1,2}[.)](?:\s+|(?=[A-Za-z]))|\[\s?[xX]?\s*\]\s*|(?:TODO|TASK|ACTION|TO-?DO)\b)/.test(line);
 }
 
 function stripListMarker(line) {
@@ -1185,7 +1199,7 @@ function stripListMarker(line) {
   for (let i = 0; i < 4; i++) {
     const before = s;
     s = s.replace(/^[-*•–—+]\s+/, "");
-    s = s.replace(/^\d{1,2}[.)]\s+/, "");
+    s = s.replace(/^\d{1,2}[.)](?:\s+|(?=[A-Za-z]))/, "");
     s = s.replace(/^\[\s?[xX]?\s*\]\s*/, "");
     s = s.replace(/^(?:TODO|TASK|ACTION|TO-?DO)\b\s*[:\-–]?\s*/i, "");
     if (s === before) break;
@@ -1345,6 +1359,9 @@ function replyDraft(prompt) {
 // Turn notes into clean summary sentences: markdown headings label the notes rather than
 // becoming bullets, list markers ("- ", "1. ", checkbox, TODO) and emphasis markers are
 // dropped before sentences are split, so "1. Kitchen over budget" is one sentence, not "1.".
+const LEAD_IN_LABEL =
+  /^(?:here (?:are|is)|below (?:are|is)|these are|the following are)\b[^.!?\n]{0,60}\b(?:notes?|memo|minutes|transcript|text|e-?mails?|messages?|recap|summary|document)\b[.!]?$/i;
+
 function summarySentences(body) {
   const lines = cleanText(body).replace(/\r/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
   const isLabel = (line) => isMarkdownHeading(line) || looksLikeHeading(stripListMarker(line), true);
@@ -1365,6 +1382,8 @@ function summarySentences(body) {
       if (/[A-Za-z0-9]/.test(text)) out.push(text);
     }
   }
+  // "Here are my meeting notes." introduces the notes; it is not one of their points.
+  while (out.length > 1 && LEAD_IN_LABEL.test(out[0])) out.shift();
   return out;
 }
 
@@ -1428,6 +1447,19 @@ function questionReply(prompt) {
   ];
   const s3 = `Putting it together: begin with ${k1}, use what you learn to refine ${k2}, and revisit ${k3} once you have a concrete result.`;
   return `${s1} ${s2}\n\n${bullets.join("\n")}\n\n${s3}\n\n${DEMO_NOTE_QUESTION}`;
+}
+
+// A request that arrives as the closing line after the content ("...notes...\nPlease summarize.",
+// "The lamp arrived broken.\nDraft a reply to the customer."): the closing line must read as an
+// instruction on its own, so notes that merely end with a question or a task line stay notes.
+function stripTrailingRequest(prompt, isRequest) {
+  const lines = cleanText(prompt).replace(/\r/g, "").split("\n");
+  let end = lines.length - 1;
+  while (end > 0 && !lines[end].trim()) end--;
+  if (end <= 0) return null;
+  if (!isRequest(lines[end].trim())) return null;
+  const rest = lines.slice(0, end).join("\n").trim();
+  return rest || null;
 }
 
 // Headings and label lines ("Meeting notes", "Attendees: Ana, Bo") are poor gists when real
@@ -1529,8 +1561,15 @@ function buildChatReply(system, prompt) {
   const promptTrim = p.trim();
 
   if (WANTS_ACTIONS.test(sys) || promptWantsActions(promptTrim)) return actionItemsReply(p);
+
   if (WANTS_REPLY_SYSTEM.test(sys) || REPLY_INSTRUCTION.test(promptTrim)) return replyDraft(p);
+  const replyBody = stripTrailingRequest(p, (line) => REPLY_INSTRUCTION.test(line));
+  if (replyBody) return replyDraft(replyBody);
+
   if (systemWantsSummary(sys) || PROMPT_SUMMARY_REQUEST.test(promptTrim)) return summaryReply(p);
+  const summaryBody = stripTrailingRequest(p, (line) => TRAILING_SUMMARY_REQUEST.test(line));
+  if (summaryBody) return summaryReply(summaryBody);
+
   if (looksLikeQuestion(promptTrim)) return questionReply(promptTrim);
   return genericReply(promptTrim);
 }

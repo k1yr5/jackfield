@@ -65,7 +65,8 @@ The demo text engine inspects the system prompt and the prompt, in this order:
 
 1. **Action items** — if the system prompt or prompt asks for action items, tasks or a to-do list,
    it answers with an `Action items` heading and a numbered list (at most six). Items are lines
-   that start with `-`, `*`, a number or `TODO`, plus sentences containing cues such as `will`,
+   that start with `-`, `*`, a number (`1.`, `1)` or even `1.Send` without a space; decimal
+   numbers like `3.5 hours` are not markers) or `TODO`, plus sentences containing cues such as `will`,
    `need to`, `should`, `must`, `by Friday`, `tomorrow`, `next week` or `owner`. Questions are
    skipped and duplicates are dropped. If nothing matches it says
    `No clear action items were found in the notes.` A question that only mentions a to-do list,
@@ -86,7 +87,9 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    source lacked it). Leading mail header lines (`Subject:`, `From:`, `To:`, `Date:` and
    similar) are skipped so the body is what gets quoted; when the prompt is only a subject
    line, its value is used as the gist. When the prompt is only an instruction, the reply
-   refers to its topic keywords instead. A bare instruction verb is not enough: "Write a
+   refers to its topic keywords instead. A request can also arrive as the closing line after the
+   message ("The lamp arrived broken.\nDraft a reply to the customer."): the last line is treated
+   as the instruction and the content above it is what gets quoted. A bare instruction verb is not enough: "Write a
    haiku", "Give me ideas", "Make a packing list" or "Help me understand …" fall through to
    the question or generic branch below.
 3. **Summary** — if the system prompt mentions summarize/summary/bullets, or the prompt asks
@@ -101,7 +104,10 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    checkboxes, emphasis markers and markdown headings are stripped before sentences are
    split, so a numbered list stays one bullet per item instead of turning `1.` into a bullet,
    and label lines such as `## Meeting`, `Meeting notes` or `Attendees: Ana, Bo` are skipped
-   while real content remains (they only become a bullet when the input has nothing else).
+   while real content remains (they only become a bullet when the input has nothing else), and
+   an opening label sentence such as "Here are my meeting notes." is dropped when real points
+   follow it. The request may also be the closing line after the notes ("…notes…\nPlease
+   summarize."): the last line is the instruction and the content above it is summarized.
 4. **Questions** — if the opening line of the prompt is a question (it contains `?`, or starts
    with a question word or "explain/compare/tell me"; a lead-in such as "Quick question:"
    followed by a line with `?` counts too), it restates the prompt keywords, offers three

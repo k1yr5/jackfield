@@ -1203,3 +1203,65 @@ test("chat generic gist reads numbered notes and markdown headings cleanly", asy
   const again = await demo.chat({ prompt: "3 things to know about brewing tea:\n1. Water temperature matters\n2. Steep for three minutes\n3. Warm the pot first" });
   assert.equal(again.text, numbered.text);
 });
+
+// ---------------------------------------------------------------------------
+// chat: requests that arrive as the closing line after the content
+// ---------------------------------------------------------------------------
+
+test("chat honours a summary or reply request written as the last line after the content", async () => {
+  const notes = "Here are my meeting notes. The launch is Friday. Testing starts Monday. Tickets go live Tuesday.\nPlease summarize.";
+  const summary = await demo.chat({ prompt: notes });
+  assert.match(summary.text, /^Summary\n/);
+  assert.deepEqual(
+    summary.text.split("\n").filter((l) => l.startsWith("- ")),
+    ["- The launch is Friday.", "- Testing starts Monday.", "- Tickets go live Tuesday."]
+  );
+  assert.ok(!summary.text.includes("meeting notes"), "the lead-in label is not a bullet");
+  assert.ok(!summary.text.includes("Please summarize"));
+  assert.equal(summary.text.split("built-in demo engine").length - 1, 1);
+  assert.equal((await demo.chat({ prompt: notes })).text, summary.text);
+
+  const asked = await demo.chat({
+    prompt: "The kitchen is over budget. The tiles arrived late.\nCan you summarize these notes?",
+  });
+  assert.match(asked.text, /^Summary\n/);
+  assert.ok(asked.text.includes("- The kitchen is over budget."));
+  assert.ok(asked.text.includes("- The tiles arrived late."));
+  assert.ok(!asked.text.includes("Can you summarize"));
+  assert.equal(asked.text.split("\n").filter((l) => l.startsWith("- ")).length, 3);
+
+  const reply = await demo.chat({ prompt: "The lamp arrived broken.\nDraft a reply to the customer." });
+  assert.match(reply.text, /^Draft reply\n/);
+  assert.ok(reply.text.includes('"The lamp arrived broken."'));
+  assert.ok(!reply.text.includes("Draft a reply"));
+  const body = reply.text.split("\n\n")[1];
+  const sentences = body.split(/(?<=[.!?])\s+/).filter(Boolean);
+  assert.ok(sentences.length >= 2 && sentences.length <= 3);
+  assert.equal(reply.text.split("built-in demo engine").length - 1, 1);
+  assert.equal((await demo.chat({ prompt: "The lamp arrived broken.\nDraft a reply to the customer." })).text, reply.text);
+
+  // Notes that merely end with a question or a task line are still not requests.
+  const later = [
+    "Meeting notes\n- Ana will send the deck\nWe should ask: will the vendor deliver?",
+    "Meeting notes\n- Ana will send the deck\nWe need to summarize the report by Friday.",
+    "Meeting notes\n- Ana will send the deck\nThe summary is due Friday.",
+  ];
+  for (const prompt of later) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Here is a short, structured take/, prompt);
+    assert.ok(!res.text.startsWith("Summary"), prompt);
+    assert.ok(!res.text.startsWith("Draft reply"), prompt);
+  }
+});
+
+test("chat extracts numbered lines written without a space after the marker", async () => {
+  const res = await demo.chat({ prompt: "Extract action items:\n1.Send invoice by Friday\n2)Review budget\n3.5 hours were spent on planning" });
+  assert.match(res.text, /^Action items\n/);
+  assert.ok(res.text.includes("1. Send invoice by Friday"));
+  assert.ok(res.text.includes("2. Review budget"));
+  assert.ok(!res.text.includes("5 hours"), "a decimal number is not a list marker");
+
+  // A decimal line at the start of plain notes is not stripped either.
+  const plain = await demo.chat({ prompt: "3.5 hours were spent on planning. The kettle is warm." });
+  assert.ok(plain.text.includes("- Gist: 3.5 hours were spent on planning."));
+});
