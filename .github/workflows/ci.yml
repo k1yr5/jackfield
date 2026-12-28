@@ -140,6 +140,54 @@ jobs:
           need(installer, /--speed-limit 1024 --speed-time 30/, 'install.sh: curl aborts stalled transfers');
           need(installer, /--tries=3 --timeout=30/, 'install.sh: GNU wget retries transient failures');
 
+          // The HEALTHCHECK probe is an inline node -e script stored as a JSON exec array, which no
+          // shell step above actually runs. Make sure the array parses and the script is valid
+          // JavaScript here, so a typo fails fast without waiting for a container build.
+          const hcArray = dockerfile.match(/^HEALTHCHECK\b[^\n]*\\\n\s*CMD (\[.*\])\s*$/m);
+          if (!hcArray) {
+            problems.push('Dockerfile: HEALTHCHECK probe must be a CMD ["node", "-e", ...] JSON array on a continued line');
+          } else {
+            try {
+              const parts = JSON.parse(hcArray[1]);
+              if (!(Array.isArray(parts) && parts.length === 3 && parts[0] === 'node' && parts[1] === '-e' && parts[2].length > 0)) {
+                problems.push('Dockerfile: HEALTHCHECK array must be exactly ["node", "-e", <non-empty script>]');
+              } else {
+                new Function(parts[2]);
+              }
+            } catch (err) {
+              problems.push(`Dockerfile: HEALTHCHECK probe is not valid JSON/JavaScript (${err.message})`);
+            }
+          }
+
+          // Cross-directive consistency in the unit: a changed --data directory or install path
+          // must move with WorkingDirectory, ReadWritePaths and StateDirectory, or the hardened
+          // service starts but cannot write its database (or is silently less confined than the
+          // comments promise).
+          const workdir = (unit.match(/^WorkingDirectory=(.+)$/m) || [])[1] || '';
+          const execStart = (unit.match(/^ExecStart=(.+)$/m) || [])[1] || '';
+          const dataArg = (execStart.match(/ --data (\S+)/) || [])[1] || '';
+          if (!workdir || !dataArg || execStart !== `/usr/bin/node ${workdir}/jackfield.js --data ${dataArg} --no-open`) {
+            problems.push('unit: ExecStart must be /usr/bin/node <WorkingDirectory>/jackfield.js --data <dir> --no-open');
+          }
+          if (!dataArg || (unit.match(/^ReadWritePaths=(.+)$/m) || [])[1] !== dataArg) {
+            problems.push('unit: ReadWritePaths must be exactly the --data directory from ExecStart');
+          }
+          if (!dataArg || (unit.match(/^StateDirectory=(.+)$/m) || [])[1] !== dataArg.split('/').pop()) {
+            problems.push('unit: StateDirectory must name the same directory as the --data path');
+          }
+
+          // Compose passes an empty token through when none is configured; the app must treat that
+          // as "create one at startup" (covered in the container job), so keep the :- form and make
+          // sure no literal secret or default token value creeps into the file.
+          need(compose, /^\s+JACKFIELD_TOKEN:\s+"?\$\{JACKFIELD_TOKEN:-\}"?\s*$/m, 'compose: JACKFIELD_TOKEN interpolated from host env with empty default');
+          if (/JACKFIELD_TOKEN:[^\n]*["']?[A-Za-z0-9_-]{16,}["']?\s*$/m.test(compose.replace(/\$\{[^}]*\}/g, ''))) {
+            problems.push('compose: JACKFIELD_TOKEN must not carry a literal default value');
+          }
+          need(compose, /^\s+read_only:\s+true$/m, 'compose: read_only stays on with the tmpfs /tmp and /data volume');
+          if (/^\s+read_only:\s+true\s*$/m.test(compose) && !/^\s+tmpfs:\s*\n\s+-\s+\/tmp\s*$/m.test(compose)) {
+            problems.push('compose: read_only root filesystem needs the /tmp tmpfs');
+          }
+
           if (problems.length > 0) {
             for (const p of problems) console.log(`::error::packaging invariant missing: ${p}`);
             process.exit(1);
