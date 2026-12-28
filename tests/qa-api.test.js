@@ -33,6 +33,11 @@
 // Shift 2026-12-28 19:22Z (fresh clone @ 979c71c, build --check OK, npm test 523 / 520 pass / 0 fail /
 // 3 skipped outside this file): stale previous-shift bundle on 18160 stopped, real bundle probed with
 // three scratch scripts (179 checks: 94 main + 45 runs/SSE + 40 token/CLI/restart); zero divergences.
+// Shift 2026-12-28 16:45Z (fresh clone @ e5f06f3, re-probed on f653c10, build --check OK, npm test 531 /
+// 528 pass / 0 fail / 3 skipped outside this file): real bundle on 18160 probed with four scratch scripts
+// (216 checks: 102 main + 39 runs + 26 SSE/Host + 49 CLI/token/restart). One new low finding F-16:
+// hostHeaderName accepted Host "[::1]evil.example" as "[::1]"; fixed upstream in f653c10 during the shift
+// and the hardening test below now asserts the strict 403/200 Host cases on the rebuilt bundle.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -490,12 +495,12 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
 
     const hz = await request(srv.port, "GET", "/api/healthz");
     assert.equal(hz.status, 200);
-    for (const host of ["evil.example", "127.0.0.1.evil.example", "localhost.evil.example"]) {
+    for (const host of ["evil.example", "127.0.0.1.evil.example", "localhost.evil.example", "[::1]evil.example", `[::1].evil.example:${srv.port}`, "[::1]x", `[::1]:${srv.port}junk`, "localhost:abc"]) {
       const r = await request(srv.port, "GET", "/api/healthz", { headers: { Host: host } });
       assert.equal(r.status, 403, "Host " + host);
       assert.equal(typeof r.json.error, "string");
     }
-    for (const host of [`127.0.0.1:${srv.port}`, `localhost:${srv.port}`, `app.localhost:${srv.port}`]) {
+    for (const host of [`127.0.0.1:${srv.port}`, `localhost:${srv.port}`, `app.localhost:${srv.port}`, "[::1]", `[::1]:${srv.port}`]) {
       const r = await request(srv.port, "GET", "/api/healthz", { headers: { Host: host } });
       assert.equal(r.status, 200, "Host " + host);
     }
