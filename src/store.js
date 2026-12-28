@@ -1,0 +1,402 @@
+// SQLite persistence for jackfield (node:sqlite, Node >= 22.5). See docs/SPEC.md §5.
+// Synchronous, zero dependencies. All JSON columns are exposed parsed.
+
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const { DatabaseSync } = require("node:sqlite");
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS engines (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  config TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pipelines (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  builtin INTEGER NOT NULL DEFAULT 0,
+  inputs TEXT NOT NULL DEFAULT '[]',
+  steps TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY,
+  pipeline_id TEXT NOT NULL,
+  pipeline_name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,
+  inputs TEXT NOT NULL DEFAULT '{}',
+  steps TEXT NOT NULL DEFAULT '[]',
+  output TEXT,
+  error TEXT,
+  created_at TEXT NOT NULL,
+  started_at TEXT,
+  ended_at TEXT,
+  duration_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_pipeline ON runs(pipeline_id);
+CREATE TABLE IF NOT EXISTS artifacts (
+  id TEXT PRIMARY KEY,
+  run_id TEXT,
+  step_id TEXT,
+  kind TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  path TEXT NOT NULL,
+  bytes INTEGER NOT NULL DEFAULT 0,
+  sha256 TEXT NOT NULL DEFAULT '',
+  width INTEGER,
+  height INTEGER,
+  duration_sec REAL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(run_id);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`;
+
+function newId(prefix) {
+  return prefix + crypto.randomBytes(5).toString("hex");
+}
+
+function parseJson(text, fallback) {
+  if (text === null || text === undefined || text === "") return fallback;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return fallback;
+  }
+}
+
+function toJson(value) {
+  return JSON.stringify(value === undefined ? null : value);
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function mapEngine(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    kind: r.kind,
+    name: r.name,
+    url: r.url,
+    enabled: Boolean(r.enabled),
+    config: parseJson(r.config, {}),
+    createdAt: r.created_at,
+  };
+}
+
+function mapPipeline(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    name: r.name,
+    description: r.description,
+    builtin: Boolean(r.builtin),
+    inputs: parseJson(r.inputs, []),
+    steps: parseJson(r.steps, []),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function mapRun(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    pipelineId: r.pipeline_id,
+    pipelineName: r.pipeline_name,
+    status: r.status,
+    inputs: parseJson(r.inputs, {}),
+    steps: parseJson(r.steps, []),
+    output: r.output === null || r.output === undefined ? null : parseJson(r.output, null),
+    error: r.error === null || r.error === undefined ? null : r.error,
+    createdAt: r.created_at,
+    startedAt: r.started_at === undefined ? null : r.started_at,
+    endedAt: r.ended_at === undefined ? null : r.ended_at,
+    durationMs: r.duration_ms === undefined || r.duration_ms === null ? null : r.duration_ms,
+  };
+}
+
+function mapArtifact(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    runId: r.run_id === undefined ? null : r.run_id,
+    stepId: r.step_id === undefined ? null : r.step_id,
+    kind: r.kind,
+    mime: r.mime,
+    name: r.name,
+    path: r.path,
+    bytes: r.bytes,
+    sha256: r.sha256,
+    width: r.width === undefined ? null : r.width,
+    height: r.height === undefined ? null : r.height,
+    durationSec: r.duration_sec === undefined ? null : r.duration_sec,
+    createdAt: r.created_at,
+  };
+}
+
+function createStore({ dbPath = ":memory:" } = {}) {
+  const isMemory = dbPath === ":memory:";
+  if (!isMemory) fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  if (!isMemory) {
+    try {
+      db.exec("PRAGMA journal_mode = WAL;");
+    } catch {
+      // some filesystems refuse WAL; the default journal still works
+    }
+  }
+  db.exec("PRAGMA foreign_keys = ON;");
+  db.exec("PRAGMA busy_timeout = 5000;");
+  db.exec(SCHEMA);
+
+  const store = {
+    // ---------- engines ----------
+    listEngines() {
+      return db.prepare("SELECT * FROM engines ORDER BY created_at ASC, id ASC").all().map(mapEngine);
+    },
+    getEngine(id) {
+      return mapEngine(db.prepare("SELECT * FROM engines WHERE id = ?").get(String(id)));
+    },
+    addEngine({ id, kind, name, url = "", config = {}, enabled = true } = {}) {
+      const eid = id || newId("eng_");
+      const createdAt = nowIso();
+      db.prepare("INSERT INTO engines (id, kind, name, url, enabled, config, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+        eid,
+        String(kind),
+        String(name || kind),
+        String(url || ""),
+        enabled ? 1 : 0,
+        toJson(config && typeof config === "object" ? config : {}),
+        createdAt
+      );
+      return store.getEngine(eid);
+    },
+    updateEngine(id, patch = {}) {
+      const existing = store.getEngine(id);
+      if (!existing) return null;
+      const next = {
+        name: patch.name !== undefined ? String(patch.name) : existing.name,
+        url: patch.url !== undefined ? String(patch.url) : existing.url,
+        enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : existing.enabled,
+        config: patch.config !== undefined ? (patch.config && typeof patch.config === "object" ? patch.config : {}) : existing.config,
+      };
+      db.prepare("UPDATE engines SET name = ?, url = ?, enabled = ?, config = ? WHERE id = ?").run(
+        next.name,
+        next.url,
+        next.enabled ? 1 : 0,
+        toJson(next.config),
+        String(id)
+      );
+      return store.getEngine(id);
+    },
+    deleteEngine(id) {
+      const res = db.prepare("DELETE FROM engines WHERE id = ?").run(String(id));
+      return Number(res.changes) > 0;
+    },
+
+    // ---------- pipelines ----------
+    listPipelines() {
+      return db.prepare("SELECT * FROM pipelines ORDER BY builtin DESC, updated_at DESC, id ASC").all().map(mapPipeline);
+    },
+    getPipeline(id) {
+      return mapPipeline(db.prepare("SELECT * FROM pipelines WHERE id = ?").get(String(id)));
+    },
+    addPipeline({ id, name, description = "", inputs = [], steps = [], builtin = false } = {}) {
+      const pid = id || newId("pip_");
+      const ts = nowIso();
+      db.prepare("INSERT INTO pipelines (id, name, description, builtin, inputs, steps, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+        pid,
+        String(name || "Untitled pipeline"),
+        String(description || ""),
+        builtin ? 1 : 0,
+        toJson(Array.isArray(inputs) ? inputs : []),
+        toJson(Array.isArray(steps) ? steps : []),
+        ts,
+        ts
+      );
+      return store.getPipeline(pid);
+    },
+    updatePipeline(id, patch = {}) {
+      const existing = store.getPipeline(id);
+      if (!existing) return null;
+      const next = {
+        name: patch.name !== undefined ? String(patch.name) : existing.name,
+        description: patch.description !== undefined ? String(patch.description) : existing.description,
+        builtin: patch.builtin !== undefined ? Boolean(patch.builtin) : existing.builtin,
+        inputs: patch.inputs !== undefined ? (Array.isArray(patch.inputs) ? patch.inputs : []) : existing.inputs,
+        steps: patch.steps !== undefined ? (Array.isArray(patch.steps) ? patch.steps : []) : existing.steps,
+      };
+      const ts = nowIso();
+      db.prepare("UPDATE pipelines SET name = ?, description = ?, builtin = ?, inputs = ?, steps = ?, updated_at = ? WHERE id = ?").run(
+        next.name,
+        next.description,
+        next.builtin ? 1 : 0,
+        toJson(next.inputs),
+        toJson(next.steps),
+        ts,
+        String(id)
+      );
+      return store.getPipeline(id);
+    },
+    deletePipeline(id) {
+      const res = db.prepare("DELETE FROM pipelines WHERE id = ?").run(String(id));
+      return Number(res.changes) > 0;
+    },
+    seedIfEmpty(starters = []) {
+      const row = db.prepare("SELECT COUNT(*) AS n FROM pipelines").get();
+      if (row && Number(row.n) > 0) return 0;
+      let added = 0;
+      for (const s of starters) {
+        store.addPipeline({
+          name: s.name,
+          description: s.description || "",
+          inputs: s.inputs || [],
+          steps: s.steps || [],
+          builtin: true,
+        });
+        added += 1;
+      }
+      return added;
+    },
+
+    // ---------- runs ----------
+    addRun(run = {}) {
+      const id = run.id || newId("run_");
+      const createdAt = run.createdAt || nowIso();
+      db.prepare(
+        "INSERT INTO runs (id, pipeline_id, pipeline_name, status, inputs, steps, output, error, created_at, started_at, ended_at, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      ).run(
+        id,
+        String(run.pipelineId || ""),
+        String(run.pipelineName || ""),
+        String(run.status || "queued"),
+        toJson(run.inputs && typeof run.inputs === "object" ? run.inputs : {}),
+        toJson(Array.isArray(run.steps) ? run.steps : []),
+        run.output === undefined || run.output === null ? null : toJson(run.output),
+        run.error === undefined || run.error === null ? null : String(run.error),
+        createdAt,
+        run.startedAt === undefined ? null : run.startedAt,
+        run.endedAt === undefined ? null : run.endedAt,
+        run.durationMs === undefined || run.durationMs === null ? null : Number(run.durationMs)
+      );
+      return store.getRun(id);
+    },
+    updateRun(id, patch = {}) {
+      const existing = store.getRun(id);
+      if (!existing) return null;
+      const next = { ...existing };
+      if (patch.pipelineName !== undefined) next.pipelineName = String(patch.pipelineName);
+      if (patch.status !== undefined) next.status = String(patch.status);
+      if (patch.inputs !== undefined) next.inputs = patch.inputs && typeof patch.inputs === "object" ? patch.inputs : {};
+      if (patch.steps !== undefined) next.steps = Array.isArray(patch.steps) ? patch.steps : [];
+      if (patch.output !== undefined) next.output = patch.output;
+      if (patch.error !== undefined) next.error = patch.error === null ? null : String(patch.error);
+      if (patch.startedAt !== undefined) next.startedAt = patch.startedAt;
+      if (patch.endedAt !== undefined) next.endedAt = patch.endedAt;
+      if (patch.durationMs !== undefined) next.durationMs = patch.durationMs === null ? null : Number(patch.durationMs);
+      db.prepare(
+        "UPDATE runs SET pipeline_name = ?, status = ?, inputs = ?, steps = ?, output = ?, error = ?, started_at = ?, ended_at = ?, duration_ms = ? WHERE id = ?"
+      ).run(
+        next.pipelineName,
+        next.status,
+        toJson(next.inputs),
+        toJson(next.steps),
+        next.output === null || next.output === undefined ? null : toJson(next.output),
+        next.error === null || next.error === undefined ? null : String(next.error),
+        next.startedAt === undefined ? null : next.startedAt,
+        next.endedAt === undefined ? null : next.endedAt,
+        next.durationMs === undefined || next.durationMs === null ? null : Number(next.durationMs),
+        String(id)
+      );
+      return store.getRun(id);
+    },
+    getRun(id) {
+      return mapRun(db.prepare("SELECT * FROM runs WHERE id = ?").get(String(id)));
+    },
+    listRuns({ limit = 50, pipelineId = null } = {}) {
+      const lim = Math.min(500, Math.max(1, Number(limit) || 50));
+      const rows = pipelineId
+        ? db.prepare("SELECT * FROM runs WHERE pipeline_id = ? ORDER BY created_at DESC, id DESC LIMIT ?").all(String(pipelineId), lim)
+        : db.prepare("SELECT * FROM runs ORDER BY created_at DESC, id DESC LIMIT ?").all(lim);
+      return rows.map(mapRun);
+    },
+    deleteRun(id) {
+      const res = db.prepare("DELETE FROM runs WHERE id = ?").run(String(id));
+      return Number(res.changes) > 0;
+    },
+
+    // ---------- artifacts ----------
+    addArtifact(meta = {}) {
+      const id = meta.id || newId("art_");
+      const createdAt = meta.createdAt || nowIso();
+      db.prepare(
+        "INSERT INTO artifacts (id, run_id, step_id, kind, mime, name, path, bytes, sha256, width, height, duration_sec, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      ).run(
+        id,
+        meta.runId === undefined || meta.runId === null ? null : String(meta.runId),
+        meta.stepId === undefined || meta.stepId === null ? null : String(meta.stepId),
+        String(meta.kind || "file"),
+        String(meta.mime || "application/octet-stream"),
+        String(meta.name || ""),
+        String(meta.path || ""),
+        Number.isFinite(Number(meta.bytes)) ? Number(meta.bytes) : 0,
+        String(meta.sha256 || ""),
+        meta.width === undefined || meta.width === null ? null : Number(meta.width),
+        meta.height === undefined || meta.height === null ? null : Number(meta.height),
+        meta.durationSec === undefined || meta.durationSec === null ? null : Number(meta.durationSec),
+        createdAt
+      );
+      return store.getArtifact(id);
+    },
+    getArtifact(id) {
+      return mapArtifact(db.prepare("SELECT * FROM artifacts WHERE id = ?").get(String(id)));
+    },
+    listArtifactsByRun(runId) {
+      return db.prepare("SELECT * FROM artifacts WHERE run_id = ? ORDER BY created_at ASC, id ASC").all(String(runId)).map(mapArtifact);
+    },
+    deleteArtifact(id) {
+      const res = db.prepare("DELETE FROM artifacts WHERE id = ?").run(String(id));
+      return Number(res.changes) > 0;
+    },
+
+    // ---------- settings ----------
+    getSetting(key) {
+      const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(String(key));
+      return row ? row.value : null;
+    },
+    setSetting(key, value) {
+      db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(key), String(value));
+      return true;
+    },
+
+    close() {
+      try {
+        db.close();
+      } catch {
+        // ignore double close
+      }
+    },
+    _db: db,
+  };
+
+  return store;
+}
+
+module.exports = { createStore, newId };

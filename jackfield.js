@@ -483,6 +483,2244 @@ module.exports = {
 
 };
 
+__modules["cli.js"] = function (module, exports, require) {
+// jackfield CLI. See docs/SPEC.md §4.
+// parseArgs(argv, env) -> config (throws UsageError, exit code 2).
+// main(argv, deps) -> Promise<exit code>. Auto-runs only when executed directly.
+
+"use strict";
+
+const crypto = require("node:crypto");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+
+const VERSION = "0.1.0";
+const DEFAULT_PORT = 4340;
+const DEFAULT_HOST = "127.0.0.1";
+const DEFAULT_DATA = "./jackfield-data";
+
+class UsageError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "UsageError";
+    this.exitCode = 2;
+  }
+}
+
+const HELP = `jackfield ${VERSION} — plug your local models together.
+
+Usage
+  node jackfield.js [options]
+
+Options
+  --port <n>          HTTP port, 0 picks a free port        (default ${DEFAULT_PORT}, env JACKFIELD_PORT)
+  --host <addr>       Bind address                          (default ${DEFAULT_HOST}, env JACKFIELD_HOST)
+  --token <secret>    Shared secret; enforced always when set (env JACKFIELD_TOKEN)
+                      Generated automatically when --host is not loopback
+  --data <dir>        Data directory for the SQLite file and artifacts
+                                                            (default ${DEFAULT_DATA}, env JACKFIELD_DATA)
+  --demo              Use the simulated demo engines (no real engines are contacted)
+  --open              Open the browser on start
+  --no-open           Never open the browser
+  -v, --version       Print the version and exit
+  -h, --help          Show this help and exit
+
+Examples
+  node jackfield.js --demo
+  node jackfield.js --data ./my-lab
+  JACKFIELD_TOKEN="$(openssl rand -hex 16)" node jackfield.js --host 0.0.0.0   # env, not argv
+  ssh -L ${DEFAULT_PORT}:127.0.0.1:${DEFAULT_PORT} you@server   # then open http://127.0.0.1:${DEFAULT_PORT}
+
+How it works
+  jackfield does not load models itself. It talks HTTP to the local engines you
+  register (Ollama, llama.cpp server, LM Studio, whisper.cpp, a TTS server,
+  ComfyUI, AUTOMATIC1111) and chains them into pipelines. With --demo it uses
+  built-in simulated engines instead: rule-based text, real WAV tone audio and
+  procedural SVG pictures, so every view works without a single model installed.
+
+Security
+  jackfield listens on 127.0.0.1 by default. Binding to any other address
+  requires a token. The page is plain HTTP: use an SSH tunnel or a TLS reverse
+  proxy on untrusted networks. Anyone who can open the page can configure
+  engines and run pipelines.
+`;
+
+function isLoopbackHost(host) {
+  const h = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return h === "localhost" || h === "::1" || h === "::ffff:127.0.0.1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
+
+function parsePort(raw, name) {
+  const s = String(raw === undefined || raw === null ? "" : raw).trim();
+  if (!/^\d+$/.test(s)) throw new UsageError(`${name} must be a whole number between 0 and 65535, got "${raw}".`);
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n < 0 || n > 65535) throw new UsageError(`${name} must be between 0 and 65535, got "${raw}".`);
+  return n;
+}
+
+function parseArgs(argv, env = process.env) {
+  const args = Array.isArray(argv) ? argv : [];
+  const cfg = {
+    port: DEFAULT_PORT,
+    host: DEFAULT_HOST,
+    token: null,
+    dataDir: DEFAULT_DATA,
+    demo: false,
+    open: null,
+    help: false,
+    version: false,
+    tokenGenerated: false,
+  };
+
+  if (env && env.JACKFIELD_PORT !== undefined && env.JACKFIELD_PORT !== "") cfg.port = parsePort(env.JACKFIELD_PORT, "JACKFIELD_PORT");
+  if (env && env.JACKFIELD_HOST && String(env.JACKFIELD_HOST).trim()) cfg.host = String(env.JACKFIELD_HOST).trim();
+  if (env && env.JACKFIELD_TOKEN) cfg.token = String(env.JACKFIELD_TOKEN);
+  if (env && env.JACKFIELD_DATA && String(env.JACKFIELD_DATA).trim()) cfg.dataDir = String(env.JACKFIELD_DATA).trim();
+
+  const takeValue = (flag, i) => {
+    if (i + 1 >= args.length) throw new UsageError(`${flag} needs a value.`);
+    return args[i + 1];
+  };
+
+  for (let i = 0; i < args.length; i++) {
+    let arg = args[i];
+    let inline = null;
+    if (arg.startsWith("--") && arg.includes("=")) {
+      const eq = arg.indexOf("=");
+      inline = arg.slice(eq + 1);
+      arg = arg.slice(0, eq);
+    }
+    const boolFlag = ["--demo", "--open", "--no-open", "--help", "--version", "-h", "-v", "--json"].includes(arg);
+    if (inline !== null && boolFlag) throw new UsageError(`${arg} does not take a value.`);
+    switch (arg) {
+      case "--port":
+        cfg.port = parsePort(inline !== null ? inline : takeValue(arg, i++), "--port");
+        break;
+      case "--host": {
+        const v = String(inline !== null ? inline : takeValue(arg, i++)).trim();
+        if (!v) throw new UsageError("--host needs an address.");
+        cfg.host = v;
+        break;
+      }
+      case "--token": {
+        const v = inline !== null ? inline : takeValue(arg, i++);
+        if (!String(v).length) throw new UsageError("--token needs a value.");
+        cfg.token = String(v);
+        break;
+      }
+      case "--data": {
+        const v = String(inline !== null ? inline : takeValue(arg, i++)).trim();
+        if (!v) throw new UsageError("--data needs a directory path.");
+        cfg.dataDir = v;
+        break;
+      }
+      case "--demo":
+        cfg.demo = true;
+        break;
+      case "--open":
+        cfg.open = true;
+        break;
+      case "--no-open":
+        cfg.open = false;
+        break;
+      case "--version":
+      case "-v":
+        cfg.version = true;
+        break;
+      case "--help":
+      case "-h":
+        cfg.help = true;
+        break;
+      default:
+        if (arg === "--json") throw new UsageError("--json is not a jackfield option. Try --help.");
+        if (arg.startsWith("-")) throw new UsageError(`Unknown option: ${arg}`);
+        throw new UsageError(`Unexpected argument: ${arg}`);
+    }
+  }
+
+  cfg.dataDir = path.resolve(cfg.dataDir);
+  if (!cfg.token && !isLoopbackHost(cfg.host)) {
+    cfg.token = crypto.randomBytes(18).toString("base64url");
+    cfg.tokenGenerated = true;
+  }
+  cfg.bindHost = cfg.host;
+  return cfg;
+}
+
+function browserCommand(url, platform = process.platform) {
+  if (platform === "win32") return { cmd: "cmd", args: ["/c", "start", "", url] };
+  if (platform === "darwin") return { cmd: "open", args: [url] };
+  return { cmd: "xdg-open", args: [url] };
+}
+
+function defaultOpenBrowser(url) {
+  try {
+    const { cmd, args } = browserCommand(url);
+    const child = spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: true });
+    child.on("error", () => {});
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function shouldOpenBrowser(cfg, env, stdout = process.stdout) {
+  if (cfg.open === true) return true;
+  if (cfg.open === false) return false;
+  if (env && (env.CI || env.JACKFIELD_NO_OPEN)) return false;
+  return Boolean(stdout && stdout.isTTY);
+}
+
+function publicUrl(cfg, port, withToken) {
+  const shownHost = cfg.host === "0.0.0.0" || cfg.host === "::" ? "127.0.0.1" : cfg.host;
+  const displayHost = shownHost.includes(":") && !shownHost.startsWith("[") ? `[${shownHost}]` : shownHost;
+  const base = `http://${displayHost}:${port}`;
+  const showToken = Boolean(withToken && cfg.token && cfg.tokenGenerated);
+  return base + (showToken ? `/?token=${encodeURIComponent(cfg.token)}` : "");
+}
+
+function formatBanner(cfg, info) {
+  // Only an auto-generated token is echoed (once, so the operator can open the page).
+  // A token supplied via --token or JACKFIELD_TOKEN is never printed back.
+  const showToken = Boolean(cfg.token && cfg.tokenGenerated);
+  const lines = [];
+  lines.push(`jackfield ${VERSION} — plug your local models together`);
+  lines.push(`  local     ${publicUrl(cfg, info.port, true)}`);
+  if (showToken) lines.push("            (token generated because the bind address is not loopback; it is shown here once)");
+  if (cfg.token && !showToken) lines.push("            (token required: send it as ?token=..., the jf_token cookie, X-Jackfield-Token, or Authorization: Bearer)");
+  lines.push(`  bind      ${cfg.host}:${info.port}`);
+  lines.push(`  mode      ${cfg.demo ? "demo (simulated engines — no real models are contacted)" : "live"}`);
+  lines.push(`  data      ${info.dataDir || cfg.dataDir}`);
+  lines.push(`  engines   ${info.enginesSummary || (cfg.demo ? "demo: 4 simulated capabilities" : "registered: 0")}`);
+  lines.push(`  security  ${cfg.token ? "token required" : "loopback only (no token needed)"}`);
+  lines.push("  no accounts · no telemetry · Ctrl+C to stop");
+  return lines.join("\n") + "\n";
+}
+
+async function main(argv = process.argv.slice(2), deps = {}) {
+  const stdout = deps.stdout || process.stdout;
+  const stderr = deps.stderr || process.stderr;
+  const env = deps.env || process.env;
+  const openBrowser = deps.openBrowser || defaultOpenBrowser;
+
+  let cfg;
+  try {
+    cfg = parseArgs(argv, env);
+  } catch (err) {
+    if (err instanceof UsageError) {
+      stderr.write(`jackfield: ${err.message}\nTry "jackfield --help" for usage.\n`);
+      return 2;
+    }
+    throw err;
+  }
+  if (cfg.help) {
+    stdout.write(HELP);
+    return 0;
+  }
+  if (cfg.version) {
+    stdout.write(`jackfield ${VERSION}\n`);
+    return 0;
+  }
+
+  let serverMod;
+  try {
+    serverMod = require("./server.js");
+  } catch (err) {
+    stderr.write(`jackfield: could not load the server module (${err && err.message ? err.message : err}).\n`);
+    return 1;
+  }
+
+  const rt = serverMod.createJackfield(cfg);
+  let info;
+  try {
+    info = await rt.start();
+  } catch (err) {
+    const code = err && err.code;
+    if (code === "EADDRINUSE") stderr.write(`jackfield: port ${cfg.port} on ${cfg.host} is already in use. Try --port <other>.\n`);
+    else if (code === "EACCES") stderr.write(`jackfield: not allowed to bind ${cfg.host}:${cfg.port} (permission denied). Try a port above 1024.\n`);
+    else if (code === "EADDRNOTAVAIL") stderr.write(`jackfield: address ${cfg.host} is not available on this machine.\n`);
+    else stderr.write(`jackfield: could not start: ${err && err.message ? err.message : err}\n`);
+    try {
+      await rt.stop();
+    } catch {
+      // ignore
+    }
+    return 1;
+  }
+
+  stdout.write(formatBanner(cfg, info));
+  if (shouldOpenBrowser(cfg, env, stdout)) openBrowser(publicUrl(cfg, info.port, true));
+
+  await new Promise((resolve) => {
+    let stopping = false;
+    const finish = () => {
+      if (stopping) return;
+      stopping = true;
+      Promise.resolve()
+        .then(() => rt.stop())
+        .catch(() => {})
+        .then(() => resolve());
+    };
+    if (deps.signals === false) return;
+    process.once("SIGINT", finish);
+    process.once("SIGTERM", finish);
+    if (rt.closed && typeof rt.closed.then === "function") rt.closed.then(finish);
+  });
+  return 0;
+}
+
+module.exports = {
+  VERSION,
+  HELP,
+  DEFAULT_PORT,
+  DEFAULT_HOST,
+  DEFAULT_DATA,
+  UsageError,
+  parseArgs,
+  isLoopbackHost,
+  shouldOpenBrowser,
+  publicUrl,
+  formatBanner,
+  browserCommand,
+  main,
+};
+
+if (require.main === module) {
+  main(process.argv.slice(2))
+    .then((code) => {
+      if (typeof code === "number" && code !== 0) process.exitCode = code;
+    })
+    .catch((err) => {
+      process.stderr.write(`jackfield: ${err && err.stack ? err.stack : err}\n`);
+      process.exitCode = 1;
+    });
+}
+
+};
+
+__modules["engines/http.js"] = function (module, exports, require) {
+// Tiny fetch helpers shared by the engine adapters. Node >= 22 built-in fetch only.
+// Errors are short human-readable messages; URLs are redacted (no credentials/query).
+
+"use strict";
+
+function joinUrl(base, pathPart) {
+  const b = String(base || "").replace(/\/+$/, "");
+  const p = String(pathPart || "").replace(/^\/+/, "");
+  if (!p) return b;
+  return b + "/" + p;
+}
+
+function safeUrl(url) {
+  try {
+    const u = new URL(String(url));
+    return u.protocol + "//" + u.host + u.pathname.replace(/\/+$/, "");
+  } catch {
+    return "the configured address";
+  }
+}
+
+function snippet(text, max = 200) {
+  const s = String(text === undefined || text === null ? "" : text).replace(/\s+/g, " ").trim();
+  return s.length > max ? s.slice(0, max) + "…" : s;
+}
+
+function errorFromBody(status, statusText, bodyText) {
+  let detail = "";
+  if (bodyText) {
+    try {
+      const j = JSON.parse(bodyText);
+      const raw = j && (j.error || j.message || j.detail || (j.error && j.error.message));
+      if (typeof raw === "string") detail = raw;
+      else if (raw && typeof raw === "object" && typeof raw.message === "string") detail = raw.message;
+    } catch {
+      detail = bodyText;
+    }
+  }
+  detail = snippet(detail, 160);
+  return detail ? `HTTP ${status}: ${detail}` : `HTTP ${status}${statusText ? " " + statusText : ""}`;
+}
+
+function isTimeout(err) {
+  const name = err && err.name;
+  return name === "TimeoutError" || name === "AbortError" || (err && err.code === "ABORT_ERR");
+}
+
+async function rawFetch(url, { method = "GET", headers = {}, body, timeoutMs = 60000, label = "engine" } = {}) {
+  const ms = Math.max(50, Number(timeoutMs) || 60000);
+  let res;
+  try {
+    res = await fetch(url, { method, headers, body, signal: AbortSignal.timeout(ms), redirect: "error" });
+  } catch (err) {
+    if (isTimeout(err)) {
+      const e = new Error(`The ${label} at ${safeUrl(url)} did not answer within ${ms} ms.`);
+      e.code = "ETIMEOUT";
+      throw e;
+    }
+    const e = new Error(`Could not reach the ${label} at ${safeUrl(url)}. Is it running?`);
+    e.code = "ECONNREFUSED";
+    e.cause = err;
+    throw e;
+  }
+  return res;
+}
+
+async function fetchJson(url, { method = "GET", headers = {}, body, json, timeoutMs = 60000, label = "engine", maxBytes = 16 * 1024 * 1024 } = {}) {
+  const h = { Accept: "application/json", ...headers };
+  let payload = body;
+  if (json !== undefined) {
+    h["Content-Type"] = h["Content-Type"] || "application/json";
+    payload = JSON.stringify(json);
+  }
+  const res = await rawFetch(url, { method, headers: h, body: payload, timeoutMs, label });
+  let text = "";
+  try {
+    text = await res.text();
+  } catch (err) {
+    if (isTimeout(err)) throw new Error(`The ${label} at ${safeUrl(url)} stopped answering while sending its reply.`);
+    throw new Error(`The ${label} at ${safeUrl(url)} closed the connection before replying.`);
+  }
+  if (text.length > maxBytes) throw new Error(`The ${label} replied with more data than expected (${text.length} bytes).`);
+  if (!res.ok) {
+    const e = new Error(`${label} returned ${errorFromBody(res.status, res.statusText, text)}`);
+    e.status = res.status;
+    throw e;
+  }
+  if (!text) return { status: res.status, headers: res.headers, json: null, text: "" };
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`The ${label} at ${safeUrl(url)} sent a reply that is not JSON.`);
+  }
+  return { status: res.status, headers: res.headers, json: parsed, text };
+}
+
+async function fetchBuffer(url, { method = "GET", headers = {}, body, json, timeoutMs = 60000, label = "engine", maxBytes = 64 * 1024 * 1024 } = {}) {
+  const h = { ...headers };
+  let payload = body;
+  if (json !== undefined) {
+    h["Content-Type"] = h["Content-Type"] || "application/json";
+    payload = JSON.stringify(json);
+  }
+  const res = await rawFetch(url, { method, headers: h, body: payload, timeoutMs, label });
+  if (!res.ok) {
+    let text = "";
+    try {
+      text = await res.text();
+    } catch {
+      // ignore
+    }
+    const e = new Error(`${label} returned ${errorFromBody(res.status, res.statusText, text)}`);
+    e.status = res.status;
+    throw e;
+  }
+  let ab;
+  try {
+    ab = await res.arrayBuffer();
+  } catch (err) {
+    if (isTimeout(err)) throw new Error(`The ${label} at ${safeUrl(url)} stopped answering while sending its reply.`);
+    throw new Error(`The ${label} at ${safeUrl(url)} closed the connection before replying.`);
+  }
+  if (ab.byteLength > maxBytes) throw new Error(`The ${label} replied with a file that is too large (${ab.byteLength} bytes).`);
+  return {
+    status: res.status,
+    headers: res.headers,
+    contentType: (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase(),
+    buffer: Buffer.from(ab),
+  };
+}
+
+module.exports = { joinUrl, safeUrl, snippet, errorFromBody, rawFetch, fetchJson, fetchBuffer };
+
+};
+
+__modules["engines/registry.js"] = function (module, exports, require) {
+// Engine registry: kinds, validation, capability map, model listing, status refresh and
+// localhost discovery. See docs/SPEC.md §6.1.
+
+"use strict";
+
+const KINDS = {
+  demo: {
+    label: "Demo engines",
+    capability: "demo",
+    capabilities: ["llm", "stt", "tts", "image"],
+    defaultUrl: "",
+    hint: "Simulated engines built into jackfield. They run anywhere and never pretend to be real models.",
+  },
+  ollama: {
+    label: "Ollama",
+    capability: "llm",
+    capabilities: ["llm"],
+    defaultUrl: "http://127.0.0.1:11434",
+    hint: "Ollama's own API (/api/tags, /api/chat). Install and run `ollama serve`.",
+  },
+  openai: {
+    label: "OpenAI-compatible chat (llama.cpp, LM Studio, vLLM…)",
+    capability: "llm",
+    capabilities: ["llm"],
+    defaultUrl: "http://127.0.0.1:8080",
+    hint: "Anything speaking /v1/chat/completions, e.g. `llama-server -m model.gguf --port 8080` or LM Studio on 1234.",
+  },
+  stt: {
+    label: "Speech to text (whisper.cpp, faster-whisper, speaches…)",
+    capability: "stt",
+    capabilities: ["stt"],
+    defaultUrl: "http://127.0.0.1:8178",
+    hint: "OpenAI-compatible /v1/audio/transcriptions, e.g. whisper.cpp server or speaches.",
+  },
+  tts: {
+    label: "Text to speech (Kokoro, openedai-speech, Piper…)",
+    capability: "tts",
+    capabilities: ["tts"],
+    defaultUrl: "http://127.0.0.1:8880",
+    hint: "OpenAI-compatible /v1/audio/speech that returns audio bytes.",
+  },
+  comfyui: {
+    label: "ComfyUI",
+    capability: "image",
+    capabilities: ["image"],
+    defaultUrl: "http://127.0.0.1:8188",
+    hint: "ComfyUI's /prompt + /history workflow API. Paste an API-format workflow JSON in the engine config (or the image step).",
+  },
+  a1111: {
+    label: "AUTOMATIC1111 / Forge",
+    capability: "image",
+    capabilities: ["image"],
+    defaultUrl: "http://127.0.0.1:7860",
+    hint: "AUTOMATIC1111 or Forge started with --api (/sdapi/v1/txt2img).",
+  },
+};
+
+const DEMO_MODELS = {
+  llm: [{ id: "demo-text-1", name: "Demo Text" }],
+  stt: [{ id: "demo-whisper-1", name: "Demo Ears" }],
+  tts: [{ id: "demo-speech-1", name: "Demo Voice" }],
+  image: [{ id: "demo-canvas-1", name: "Demo Canvas" }],
+};
+
+function capabilitiesOf(kind) {
+  const k = KINDS[kind];
+  if (!k) return [];
+  return k.capabilities ? k.capabilities.slice() : [k.capability];
+}
+
+function capabilityOfKind(kind) {
+  const k = KINDS[kind];
+  if (!k) return null;
+  return k.capability === "demo" ? "llm" : k.capability;
+}
+
+function demoModels(capability) {
+  if (capability && DEMO_MODELS[capability]) return DEMO_MODELS[capability].map((m) => ({ ...m }));
+  const all = [];
+  for (const cap of ["llm", "stt", "tts", "image"]) {
+    for (const m of DEMO_MODELS[cap]) all.push({ ...m, capability: cap });
+  }
+  return all;
+}
+
+function demoDefaultModel(capability) {
+  const list = DEMO_MODELS[capability];
+  return list && list.length ? list[0].id : "demo-text-1";
+}
+
+function badRequest(message) {
+  const err = new Error(message);
+  err.status = 400;
+  return err;
+}
+
+function normalizeUrl(url) {
+  let v = String(url === undefined || url === null ? "" : url).trim();
+  if (!v) return "";
+  if (!/^https?:\/\//i.test(v)) throw badRequest("The engine URL must start with http:// or https://.");
+  v = v.replace(/\/+$/, "");
+  let parsed;
+  try {
+    parsed = new URL(v);
+  } catch {
+    throw badRequest("That engine URL is not a valid address.");
+  }
+  if (!parsed.hostname) throw badRequest("That engine URL has no host.");
+  if (v.length > 300) throw badRequest("The engine URL is too long (max 300 characters).");
+  return v;
+}
+
+// Normalizes user input for POST /api/engines and PATCH /api/engines/:id.
+function validateEngineInput(input = {}, { partial = false, existing = null } = {}) {
+  const src = input && typeof input === "object" ? input : {};
+  const kind = src.kind !== undefined ? String(src.kind) : existing ? existing.kind : "";
+  if (!KINDS[kind]) throw badRequest("Unknown engine kind. Use one of: " + Object.keys(KINDS).join(", ") + ".");
+  if (partial && existing && src.kind !== undefined && src.kind !== existing.kind) {
+    throw badRequest("An engine's kind cannot be changed. Add a new engine instead.");
+  }
+  const rawName = src.name !== undefined ? String(src.name) : existing ? existing.name : KINDS[kind].label;
+  const name = rawName.trim().replace(/\s+/g, " ");
+  if (name.length < 1 || name.length > 60) throw badRequest("Engine name must be 1-60 characters.");
+
+  let url;
+  if (kind === "demo") {
+    url = "";
+  } else {
+    const rawUrl = src.url !== undefined ? src.url : existing ? existing.url : KINDS[kind].defaultUrl;
+    url = normalizeUrl(rawUrl);
+    if (!url) throw badRequest("An engine URL is required for " + KINDS[kind].label + ".");
+  }
+
+  let config;
+  if (src.config !== undefined) {
+    if (src.config === null || typeof src.config !== "object" || Array.isArray(src.config)) {
+      throw badRequest("Engine config must be a JSON object.");
+    }
+    config = src.config;
+  } else {
+    config = existing ? existing.config || {} : {};
+  }
+  // keep config small and JSON-serializable
+  let serialized;
+  try {
+    serialized = JSON.stringify(config);
+  } catch {
+    throw badRequest("Engine config must be plain JSON.");
+  }
+  if (serialized.length > 70000) throw badRequest("Engine config is too large (max 70 KB).");
+  config = JSON.parse(serialized);
+  if (config.workflowJson !== undefined && (typeof config.workflowJson !== "string" || config.workflowJson.length > 60000)) {
+    throw badRequest("config.workflowJson must be a string of at most 60000 characters.");
+  }
+  if (config.defaultModel !== undefined && (typeof config.defaultModel !== "string" || config.defaultModel.length > 80)) {
+    throw badRequest("config.defaultModel must be a string of at most 80 characters.");
+  }
+  if (config.timeoutMs !== undefined && (!Number.isFinite(Number(config.timeoutMs)) || Number(config.timeoutMs) < 250 || Number(config.timeoutMs) > 600000)) {
+    throw badRequest("config.timeoutMs must be between 250 and 600000.");
+  }
+  return { kind, name, url, config };
+}
+
+function adapterFor(kind) {
+  switch (kind) {
+    case "ollama":
+      return require("./ollama.js");
+    case "openai":
+      return require("./openai.js");
+    case "stt":
+    case "tts":
+      return require("./audio.js");
+    case "comfyui":
+      return require("./comfyui.js");
+    case "a1111":
+      return require("./a1111.js");
+    default:
+      return null;
+  }
+}
+
+function normalizeModels(list) {
+  const out = [];
+  const seen = new Set();
+  for (const m of Array.isArray(list) ? list : []) {
+    let id;
+    let name;
+    if (typeof m === "string") id = m;
+    else if (m && typeof m === "object") {
+      id = m.id !== undefined ? m.id : m.name;
+      name = m.name;
+    }
+    if (id === undefined || id === null) continue;
+    id = String(id);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(name ? { id, name: String(name) } : { id });
+  }
+  return out;
+}
+
+function shortError(err) {
+  const msg = err && err.message ? String(err.message) : String(err || "unknown error");
+  return msg.length > 200 ? msg.slice(0, 200) + "…" : msg;
+}
+
+// Live status for one engine row: {online, models:[{id,name?}], checkedAt, error}.
+async function refreshEngine(engine, { timeoutMs } = {}) {
+  const checkedAt = new Date().toISOString();
+  if (!engine || !KINDS[engine.kind]) {
+    return { online: false, models: [], checkedAt, error: "Unknown engine kind." };
+  }
+  if (engine.kind === "demo") {
+    return { online: true, models: demoModels(), checkedAt, error: null };
+  }
+  const t = timeoutMs || (engine.config && Number(engine.config.timeoutMs)) || 4000;
+  try {
+    const adapter = adapterFor(engine.kind);
+    if (!adapter || typeof adapter.listModels !== "function") throw new Error("The adapter for " + engine.kind + " is not available.");
+    const cap = capabilityOfKind(engine.kind);
+    const result = engine.kind === "stt" || engine.kind === "tts" ? await adapter.listModels(engine, cap) : await adapter.listModels(engine);
+    const models = normalizeModels(result && result.models ? result.models : result);
+    return { online: true, models, checkedAt, error: null };
+  } catch (err) {
+    return { online: false, models: [], checkedAt, error: shortError(err) };
+  }
+}
+
+const DISCOVER_CANDIDATES = [
+  { kind: "ollama", url: "http://127.0.0.1:11434" },
+  { kind: "openai", url: "http://127.0.0.1:8080" },
+  { kind: "openai", url: "http://127.0.0.1:1234" },
+  { kind: "openai", url: "http://127.0.0.1:8000" },
+  { kind: "stt", url: "http://127.0.0.1:8178" },
+  { kind: "tts", url: "http://127.0.0.1:8880" },
+  { kind: "comfyui", url: "http://127.0.0.1:8188" },
+  { kind: "a1111", url: "http://127.0.0.1:7860" },
+];
+
+// Probes the well-known localhost ports in parallel. `probe` is injectable for tests.
+async function discoverLocal({ probe, timeoutMs = 700 } = {}) {
+  const check = probe || ((candidate) => refreshEngine({ kind: candidate.kind, url: candidate.url, config: {} }, { timeoutMs }));
+  const results = await Promise.all(
+    DISCOVER_CANDIDATES.map(async (candidate) => {
+      try {
+        const status = await check(candidate);
+        if (status && status.online) {
+          return { kind: candidate.kind, url: candidate.url, name: KINDS[candidate.kind].label, models: status.models || [] };
+        }
+      } catch {
+        // unreachable candidates are simply not reported
+      }
+      return null;
+    })
+  );
+  return { found: results.filter(Boolean), probed: DISCOVER_CANDIDATES.length };
+}
+
+module.exports = {
+  KINDS,
+  DEMO_MODELS,
+  DISCOVER_CANDIDATES,
+  capabilitiesOf,
+  capabilityOfKind,
+  demoModels,
+  demoDefaultModel,
+  normalizeUrl,
+  validateEngineInput,
+  adapterFor,
+  normalizeModels,
+  refreshEngine,
+  discoverLocal,
+  shortError,
+};
+
+};
+
+__modules["server.js"] = function (module, exports, require) {
+// jackfield HTTP + SSE server. See docs/SPEC.md §4, §7, §8.
+// Zero runtime dependencies: node:http, node:sqlite (via ./store.js), global fetch (via engines).
+
+"use strict";
+
+const http = require("node:http");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const crypto = require("node:crypto");
+
+const { VERSION } = require("./cli.js");
+const { createStore } = require("./store.js");
+const { createArtifacts, MAX_UPLOAD_BYTES } = require("./artifacts.js");
+const registry = require("./engines/registry.js");
+const { starters } = require("./starters.js");
+
+const NAME = "jackfield";
+const MAX_SSE_CLIENTS = 24;
+const MAX_CONNECTIONS = 256;
+const HEARTBEAT_MS = 15000;
+const JSON_LIMIT = 512 * 1024;
+const COOKIE_NAME = "jf_token";
+const COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
+const REFRESH_MS = 30000;
+const MAX_RUNS_KEPT = 300;
+
+const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "X-Frame-Options": "DENY",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Content-Security-Policy":
+    "default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+};
+
+const ARTIFACT_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+function defaultUi() {
+  return {
+    html: '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>jackfield</title></head><body><main><h1>jackfield</h1><p>The web UI has not been built yet. Run <code>npm run build</code> in the repository.</p><p>The API is available at <a href="/api/state">/api/state</a>.</p></main></body></html>',
+    css: "",
+    js: "",
+    icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="6" fill="#E4572E"/></svg>',
+  };
+}
+
+function loadUi() {
+  try {
+    const b = require("./ui/bundle.js");
+    const base = defaultUi();
+    return {
+      html: typeof b.html === "string" && b.html ? b.html : base.html,
+      css: typeof b.css === "string" ? b.css : "",
+      js: typeof b.js === "string" ? b.js : "",
+      icon: typeof b.icon === "string" && b.icon ? b.icon : base.icon,
+    };
+  } catch {
+    return defaultUi();
+  }
+}
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function htmlEscape(s) {
+  return String(s === undefined || s === null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function tokenPage(errorMessage) {
+  const err = errorMessage ? `<p class="err">${htmlEscape(errorMessage)}</p>` : "";
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>jackfield — token required</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#EFEAE1;color:#1C1B18;font:16px/1.5 ui-sans-serif,system-ui,"Segoe UI",Roboto,Arial,sans-serif}main{max-width:420px;width:calc(100% - 32px);box-sizing:border-box;padding:30px;background:#FBFAF6;border:2px solid #1C1B18;border-radius:12px;box-shadow:4px 4px 0 #1C1B18}h1{font:800 1.8rem/1.1 ui-sans-serif,system-ui,"Segoe UI",Arial,sans-serif;letter-spacing:-0.02em;margin:0 0 8px}p{color:#6E6A60;margin:0 0 16px}label{font-size:0.72rem;font-weight:700;letter-spacing:0.1em;text-transform:uppercase}input{width:100%;box-sizing:border-box;margin-top:5px;padding:11px 12px;border-radius:8px;border:2px solid #1C1B18;background:#fff;color:#1C1B18;font:inherit;min-height:44px}button{margin-top:14px;width:100%;padding:11px 16px;border:2px solid #1C1B18;border-radius:8px;background:#E4572E;color:#fff;font-weight:800;font-size:1rem;min-height:44px;cursor:pointer;box-shadow:3px 3px 0 #1C1B18}.err{color:#C23B2A;font-weight:600}</style>
+</head><body><main><h1>jackfield</h1><p>This bench is protected by a token. Paste the token from the startup banner or the URL you were given.</p>${err}
+<form method="GET" action="/"><label for="token">Token</label><input id="token" name="token" type="password" autocomplete="off" autofocus required><button type="submit">Open the workbench</button></form>
+</main></body></html>`;
+}
+
+function constantTimeEquals(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const ha = crypto.createHash("sha256").update(a, "utf8").digest();
+  const hb = crypto.createHash("sha256").update(b, "utf8").digest();
+  const same = crypto.timingSafeEqual(ha, hb);
+  return same && a.length === b.length;
+}
+
+function parseCookies(req) {
+  const out = {};
+  const raw = req.headers.cookie;
+  if (!raw) return out;
+  for (const part of String(raw).split(";")) {
+    const i = part.indexOf("=");
+    if (i < 0) continue;
+    const k = part.slice(0, i).trim();
+    let v = part.slice(i + 1).trim();
+    try {
+      v = decodeURIComponent(v);
+    } catch {
+      // keep raw
+    }
+    if (k) out[k] = v;
+  }
+  return out;
+}
+
+function allowedLoopbackHosts(bindHost) {
+  const set = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+  set.add(String(bindHost || "").toLowerCase());
+  try {
+    set.add(os.hostname().toLowerCase());
+  } catch {
+    // ignore
+  }
+  return set;
+}
+
+function hostHeaderName(value) {
+  const v = String(value || "").trim().toLowerCase();
+  if (!v) return "";
+  if (v.startsWith("[")) {
+    const end = v.indexOf("]");
+    return end > 0 ? v.slice(0, end + 1) : v;
+  }
+  const colon = v.lastIndexOf(":");
+  if (colon > 0 && v.indexOf(":") === colon) return v.slice(0, colon);
+  return v;
+}
+
+// ---------- pipeline & run input validation ----------
+
+const STEP_TYPES = ["llm", "stt", "tts", "image", "template", "output"];
+const INPUT_TYPES = ["text", "audio", "image"];
+const STEP_CAPABILITY = { llm: "llm", stt: "stt", tts: "tts", image: "image" };
+const KEY_RE = /^[a-z][a-z0-9_]{0,24}$/;
+const STEP_ID_RE = /^[a-z][a-z0-9_]{0,24}$/;
+
+function bad(message) {
+  throw new HttpError(400, message);
+}
+
+function optString(obj, field, def, max, where) {
+  const v = obj[field];
+  if (v === undefined || v === null) return def;
+  if (typeof v !== "string") bad(`${where}: ${field} must be text.`);
+  if (v.length > max) bad(`${where}: ${field} must be at most ${max} characters.`);
+  return v;
+}
+
+function optNumber(obj, field, def, min, max, where, { integer = false } = {}) {
+  const v = obj[field];
+  if (v === undefined || v === null || v === "") return def;
+  const n = Number(v);
+  if (!Number.isFinite(n)) bad(`${where}: ${field} must be a number.`);
+  if (integer && !Number.isInteger(n)) bad(`${where}: ${field} must be a whole number.`);
+  if (n < min || n > max) bad(`${where}: ${field} must be between ${min} and ${max}.`);
+  return n;
+}
+
+function validateStep(raw, index, seenIds) {
+  const s = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
+  if (!s) bad(`Step ${index + 1} must be an object.`);
+  const id = s.id === undefined ? "" : String(s.id);
+  if (!STEP_ID_RE.test(id)) bad(`Step ${index + 1}: id must match [a-z][a-z0-9_]* (max 25 characters).`);
+  if (seenIds.has(id)) bad(`Step ${index + 1}: id "${id}" is used twice.`);
+  seenIds.add(id);
+  const where = `Step "${id}"`;
+  const type = s.type;
+  if (!STEP_TYPES.includes(type)) bad(`${where}: type must be one of ${STEP_TYPES.join(", ")}.`);
+  const title = optString(s, "title", "", 60, where).trim() || defaultTitle(type, index);
+  const engine = s.engine === undefined || s.engine === null ? "" : String(s.engine);
+  if (engine && !Object.prototype.hasOwnProperty.call(registry.KINDS, engine)) bad(`${where}: engine kind "${engine}" is not known.`);
+  if (engine && engine !== "demo" && STEP_CAPABILITY[type] && registry.capabilityOfKind(engine) !== STEP_CAPABILITY[type]) {
+    bad(`${where}: engine kind "${engine}" cannot be used for a ${type} step.`);
+  }
+  const model = optString(s, "model", "", 80, where).trim();
+  const out = { id, type, title, engine, model };
+
+  switch (type) {
+    case "llm":
+      out.system = optString(s, "system", "", 8000, where);
+      out.prompt = optString(s, "prompt", "{{prev}}", 8000, where);
+      out.temperature = optNumber(s, "temperature", 0.7, 0, 2, where);
+      out.maxTokens = optNumber(s, "maxTokens", 1024, 16, 32768, where, { integer: true });
+      break;
+    case "stt":
+      out.audio = optString(s, "audio", "{{prev}}", 400, where).trim() || "{{prev}}";
+      out.language = optString(s, "language", "", 16, where).trim();
+      break;
+    case "tts":
+      out.text = optString(s, "text", "{{prev}}", 8000, where);
+      out.voice = optString(s, "voice", "", 80, where).trim();
+      break;
+    case "image":
+      out.prompt = optString(s, "prompt", "{{prev}}", 8000, where);
+      out.negative = optString(s, "negative", "", 4000, where);
+      out.width = optNumber(s, "width", 768, 64, 4096, where, { integer: true });
+      out.height = optNumber(s, "height", 512, 64, 4096, where, { integer: true });
+      out.steps = optNumber(s, "steps", 20, 1, 150, where, { integer: true });
+      out.seed = optNumber(s, "seed", -1, -1, 2147483647, where, { integer: true });
+      out.workflowJson = optString(s, "workflowJson", "", 60000, where);
+      break;
+    case "template":
+      out.template = optString(s, "template", "", 8000, where);
+      break;
+    case "output":
+      out.value = optString(s, "value", "{{prev}}", 8000, where);
+      break;
+    default:
+      break;
+  }
+  return out;
+}
+
+function defaultTitle(type, index) {
+  const labels = { llm: "Language model", stt: "Transcribe", tts: "Read aloud", image: "Paint the picture", template: "Template", output: "Output" };
+  return labels[type] ? `${labels[type]}` : `Step ${index + 1}`;
+}
+
+// Validates + normalizes a pipeline payload from POST/PUT /api/pipelines.
+function validatePipeline(input, { existing = null } = {}) {
+  const src = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const rawName = src.name !== undefined ? src.name : existing ? existing.name : "";
+  if (typeof rawName !== "string") bad("name must be text.");
+  const name = rawName.trim().replace(/\s+/g, " ");
+  if (name.length < 1 || name.length > 80) bad("name must be 1-80 characters.");
+  const description = optString(src, "description", existing ? existing.description : "", 300, "Pipeline").trim();
+
+  const rawInputs = src.inputs !== undefined ? src.inputs : existing ? existing.inputs : [];
+  if (!Array.isArray(rawInputs)) bad("inputs must be a list.");
+  if (rawInputs.length > 8) bad("A pipeline can have at most 8 inputs.");
+  const seenKeys = new Set();
+  const inputs = rawInputs.map((raw, i) => {
+    const it = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    const key = it.key === undefined ? "" : String(it.key);
+    if (!KEY_RE.test(key)) bad(`Input ${i + 1}: key must match [a-z][a-z0-9_]* (max 25 characters).`);
+    if (seenKeys.has(key)) bad(`Input ${i + 1}: key "${key}" is used twice.`);
+    seenKeys.add(key);
+    const type = INPUT_TYPES.includes(it.type) ? it.type : "text";
+    const label = optString(it, "label", "", 40, `Input "${key}"`).trim() || key;
+    if (label.length > 40) bad(`Input "${key}": label must be at most 40 characters.`);
+    const placeholder = optString(it, "placeholder", "", 120, `Input "${key}"`);
+    const def = type === "text" ? optString(it, "default", "", 4000, `Input "${key}"`) : "";
+    return { key, label, type, required: it.required === undefined ? true : Boolean(it.required), placeholder, default: def };
+  });
+
+  const rawSteps = src.steps !== undefined ? src.steps : existing ? existing.steps : [];
+  if (!Array.isArray(rawSteps)) bad("steps must be a list.");
+  if (rawSteps.length < 1 || rawSteps.length > 16) bad("A pipeline needs between 1 and 16 steps.");
+  const seenIds = new Set();
+  const steps = rawSteps.map((s, i) => validateStep(s, i, seenIds));
+  if (!steps.some((s) => s.type !== "template")) bad("A pipeline needs at least one working step (llm, stt, tts, image or output).");
+
+  return { name, description, inputs, steps };
+}
+
+// Validates run inputs against a pipeline's declared inputs. Returns the normalized inputs map.
+function validateRunInputs(pipeline, rawInputs, store) {
+  const raw = rawInputs && typeof rawInputs === "object" && !Array.isArray(rawInputs) ? rawInputs : {};
+  const out = {};
+  for (const inp of pipeline.inputs || []) {
+    const v = raw[inp.key];
+    const empty = v === undefined || v === null || (typeof v === "string" && v.trim() === "");
+    if (inp.type === "text") {
+      if (empty) {
+        if (inp.required) bad(`"${inp.label}" is required.`);
+        out[inp.key] = "";
+        continue;
+      }
+      if (typeof v !== "string") bad(`"${inp.label}" must be text.`);
+      if (v.length > 20000) bad(`"${inp.label}" is too long (max 20000 characters).`);
+      out[inp.key] = v;
+    } else {
+      if (empty) {
+        if (inp.required) bad(`"${inp.label}" is required: upload a${inp.type === "audio" ? "n audio file" : "n image"}.`);
+        out[inp.key] = "";
+        continue;
+      }
+      if (typeof v !== "string") bad(`"${inp.label}" must be an uploaded file id.`);
+      const art = store.getArtifact(v);
+      const okKind = art && art.kind === "upload" && (inp.type === "audio" ? /^audio\//.test(art.mime) : /^image\//.test(art.mime));
+      if (!okKind) bad(`"${inp.label}" must be an uploaded ${inp.type} file (upload it first and pass its artifact id).`);
+      out[inp.key] = v;
+    }
+  }
+  return out;
+}
+
+function runSummary(run, store) {
+  let inputPreview = "";
+  for (const inp of Object.values(run.inputs || {})) {
+    if (typeof inp === "string" && inp.trim() && !/^art_[a-z0-9]+$/.test(inp)) {
+      inputPreview = inp.replace(/\s+/g, " ").trim().slice(0, 80);
+      break;
+    }
+  }
+  if (!inputPreview) {
+    for (const inp of Object.values(run.inputs || {})) {
+      if (typeof inp === "string" && /^art_[a-z0-9]+$/.test(inp)) {
+        const a = store.getArtifact(inp);
+        inputPreview = a ? (a.kind + ": " + a.name).slice(0, 80) : "";
+        break;
+      }
+    }
+  }
+  const o = run.output;
+  const outputKind = o && o.kind ? o.kind : null;
+  let outputPreview = "";
+  if (o && o.kind === "text") outputPreview = String(o.text || "").replace(/\s+/g, " ").trim().slice(0, 80);
+  else if (o && (o.kind === "audio" || o.kind === "image")) outputPreview = String(o.name || o.kind);
+  return {
+    id: run.id,
+    pipelineId: run.pipelineId,
+    pipelineName: run.pipelineName,
+    status: run.status,
+    createdAt: run.createdAt,
+    startedAt: run.startedAt,
+    endedAt: run.endedAt,
+    durationMs: run.durationMs,
+    inputPreview,
+    outputKind,
+    outputPreview,
+  };
+}
+
+// ---------- application ----------
+
+function createJackfield(config = {}) {
+  const cfg = {
+    port: config.port === undefined ? 4340 : Number(config.port),
+    host: config.host || config.bindHost || "127.0.0.1",
+    token: config.token || null,
+    demo: Boolean(config.demo),
+    dataDir: path.resolve(config.dataDir || config.data || "./jackfield-data"),
+  };
+
+  fs.mkdirSync(cfg.dataDir, { recursive: true });
+  const dbPath = path.join(cfg.dataDir, "jackfield.db");
+  const store = createStore({ dbPath });
+  const artifacts = createArtifacts({ dataDir: cfg.dataDir, store });
+  const ui = loadUi();
+
+  store.seedIfEmpty(starters());
+  if (cfg.demo && store.listEngines().length === 0) {
+    store.addEngine({ kind: "demo", name: "Demo engines", url: "", config: {} });
+  }
+
+  const state = {
+    clients: new Set(),
+    engineStatus: new Map(),
+    heartbeat: null,
+    refreshTimer: null,
+    started: false,
+    runner: null,
+    runnerError: null,
+  };
+
+  try {
+    const runnerMod = require("./runner.js");
+    state.runner = runnerMod.createRunner({
+      store,
+      artifacts,
+      registry,
+      demo: cfg.demo,
+      emit: (run) => broadcast("run", run),
+    });
+  } catch (err) {
+    state.runnerError = err && err.message ? err.message : String(err);
+  }
+
+  function enginesWithStatus() {
+    return store.listEngines().map((e) => ({
+      ...e,
+      status: state.engineStatus.get(e.id) || { online: false, models: [], checkedAt: null, error: "Not checked yet." },
+    }));
+  }
+
+  async function refreshEngineStatus(engine, timeoutMs) {
+    const status = await registry.refreshEngine(engine, { timeoutMs: timeoutMs || (cfg.demo ? 700 : 2500) });
+    state.engineStatus.set(engine.id, status);
+    return status;
+  }
+
+  async function refreshAllEngines(timeoutMs) {
+    const engines = store.listEngines();
+    await Promise.all(
+      engines.map(async (e) => {
+        try {
+          await refreshEngineStatus(e, timeoutMs);
+        } catch (err) {
+          state.engineStatus.set(e.id, { online: false, models: [], checkedAt: new Date().toISOString(), error: registry.shortError(err) });
+        }
+      })
+    );
+  }
+
+  // ---------- SSE ----------
+  function sseWrite(res, event, data) {
+    try {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    } catch {
+      // closed by client
+    }
+  }
+  function broadcast(event, data) {
+    for (const res of state.clients) {
+      if (res.writableEnded || res.destroyed) {
+        state.clients.delete(res);
+        continue;
+      }
+      if (res.writableLength > 4 * 1024 * 1024) continue;
+      sseWrite(res, event, data);
+    }
+  }
+  function handleStream(req, res) {
+    if (state.clients.size >= MAX_SSE_CLIENTS) {
+      return sendJson(res, 503, { error: "Too many live connections. Close another jackfield tab and retry." }, { "Retry-After": "5" });
+    }
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-store, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    if (typeof res.flushHeaders === "function") res.flushHeaders();
+    res.write(": connected to jackfield\n\n");
+    state.clients.add(res);
+    sseWrite(res, "hello", { version: VERSION, mode: cfg.demo ? "demo" : "live" });
+    const cleanup = () => state.clients.delete(res);
+    req.on("close", cleanup);
+    req.on("error", cleanup);
+    res.on("error", cleanup);
+  }
+
+  // ---------- HTTP helpers ----------
+  function send(res, status, body, headers = {}) {
+    const buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body), "utf8");
+    res.writeHead(status, { "Content-Length": buf.length, ...headers });
+    res.end(buf);
+  }
+  function sendJson(res, status, obj, headers = {}) {
+    send(res, status, JSON.stringify(obj), { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...headers });
+  }
+
+  function readRawBody(req, limit) {
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      let size = 0;
+      let done = false;
+      req.on("data", (chunk) => {
+        if (done) return;
+        size += chunk.length;
+        if (size > limit) {
+          done = true;
+          reject(new HttpError(413, "The request body is too large."));
+          req.resume();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        if (!done) {
+          done = true;
+          resolve(Buffer.concat(chunks));
+        }
+      });
+      req.on("error", (err) => {
+        if (!done) {
+          done = true;
+          reject(err);
+        }
+      });
+    });
+  }
+
+  async function readJsonBody(req, { optional = false } = {}) {
+    const buf = await readRawBody(req, JSON_LIMIT);
+    if (buf.length === 0) {
+      if (optional) return {};
+      throw new HttpError(400, "A JSON body is required.");
+    }
+    const type = String(req.headers["content-type"] || "").toLowerCase();
+    if (!type.includes("application/json")) throw new HttpError(415, "Send JSON with Content-Type: application/json.");
+    let value;
+    try {
+      value = JSON.parse(buf.toString("utf8"));
+    } catch {
+      throw new HttpError(400, "The request body is not valid JSON.");
+    }
+    if (value === null || typeof value !== "object" || Array.isArray(value)) throw new HttpError(400, "The request body must be a JSON object.");
+    return value;
+  }
+
+  function publicArtifact(a, withUrl = true) {
+    if (!a) return null;
+    const out = { id: a.id, kind: a.kind, mime: a.mime, name: a.name, bytes: a.bytes, sha256: a.sha256 };
+    if (a.runId) out.runId = a.runId;
+    if (a.stepId) out.stepId = a.stepId;
+    if (a.width !== null && a.width !== undefined) out.width = a.width;
+    if (a.height !== null && a.height !== undefined) out.height = a.height;
+    if (a.durationSec !== null && a.durationSec !== undefined) out.durationSec = a.durationSec;
+    if (withUrl) out.url = "/api/artifacts/" + a.id;
+    return out;
+  }
+
+  function uniquePipelineName(base) {
+    const names = new Set(store.listPipelines().map((p) => p.name));
+    let candidate = base.slice(0, 80);
+    if (!names.has(candidate)) return candidate;
+    for (let n = 2; n < 100; n++) {
+      const suffix = " " + n;
+      candidate = base.slice(0, 80 - suffix.length) + suffix;
+      if (!names.has(candidate)) return candidate;
+    }
+    return base.slice(0, 72) + " " + crypto.randomBytes(2).toString("hex");
+  }
+
+  // ---------- API ----------
+  async function handleApi(req, res, url) {
+    const method = (req.method || "GET").toUpperCase();
+    const pathname = url.pathname;
+    const parts = pathname.split("/").filter(Boolean); // ["api", ...]
+
+    if (pathname === "/api/healthz" && method === "GET") return sendJson(res, 200, { ok: true, name: NAME, version: VERSION });
+
+    if (pathname === "/api/state" && method === "GET") {
+      const runs = store.listRuns({ limit: 100 }).slice(0, 20).map((r) => runSummary(r, store));
+      return sendJson(res, 200, {
+        meta: { name: NAME, version: VERSION, mode: cfg.demo ? "demo" : "live", demo: cfg.demo },
+        engines: enginesWithStatus(),
+        pipelines: store.listPipelines(),
+        runs,
+      });
+    }
+
+    // ----- engines -----
+    if (pathname === "/api/engines" && method === "GET") return sendJson(res, 200, { engines: enginesWithStatus() });
+    if (pathname === "/api/engines" && method === "POST") {
+      const body = await readJsonBody(req);
+      let clean;
+      try {
+        clean = registry.validateEngineInput(body);
+      } catch (err) {
+        throw new HttpError(err.status || 400, err.message);
+      }
+      const engine = store.addEngine(clean);
+      const status = await refreshEngineStatus(engine);
+      return sendJson(res, 201, { engine: { ...engine, status }, status });
+    }
+    if (pathname === "/api/engines/discover" && method === "POST") {
+      const body = await readJsonBody(req, { optional: true });
+      if (cfg.demo) {
+        return sendJson(res, 200, { found: [], probed: registry.DISCOVER_CANDIDATES.length, demo: true, notice: "Simulated mode: localhost discovery is off." });
+      }
+      const result = await registry.discoverLocal({});
+      const existing = store.listEngines();
+      const isReg = (f) => existing.some((e) => e.kind === f.kind && e.url === f.url);
+      const found = result.found.map((f) => ({ ...f, registered: isReg(f) }));
+      let added = 0;
+      if (body.add === true) {
+        for (const f of found) {
+          if (f.registered) continue;
+          try {
+            const clean = registry.validateEngineInput({ kind: f.kind, name: f.name, url: f.url, config: {} });
+            const engine = store.addEngine(clean);
+            await refreshEngineStatus(engine, 1500);
+            f.registered = true;
+            added += 1;
+          } catch {
+            // skip malformed candidates
+          }
+        }
+      }
+      return sendJson(res, 200, { found, probed: result.probed, added });
+    }
+    if (parts[1] === "engines" && parts.length === 3) {
+      const id = decodeURIComponent(parts[2]);
+      const existing = store.getEngine(id);
+      if (method === "PATCH") {
+        if (!existing) throw new HttpError(404, "No engine with that id.");
+        const body = await readJsonBody(req);
+        let clean;
+        try {
+          clean = registry.validateEngineInput(body, { partial: true, existing });
+        } catch (err) {
+          throw new HttpError(err.status || 400, err.message);
+        }
+        // enabled is handled separately from validateEngineInput
+        const enabled = body.enabled === undefined ? existing.enabled : Boolean(body.enabled);
+        const engine = store.updateEngine(id, { ...clean, enabled });
+        const status = await refreshEngineStatus(engine);
+        return sendJson(res, 200, { engine: { ...engine, status }, status });
+      }
+      if (method === "DELETE") {
+        if (!existing) throw new HttpError(404, "No engine with that id.");
+        store.deleteEngine(id);
+        state.engineStatus.delete(id);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (method === "GET") {
+        if (!existing) throw new HttpError(404, "No engine with that id.");
+        await refreshEngineStatus(existing);
+        const withStatus = { ...existing, status: state.engineStatus.get(existing.id) };
+        return sendJson(res, 200, { engine: withStatus });
+      }
+    }
+    if (parts[1] === "engines" && parts.length === 4 && parts[3] === "refresh" && method === "POST") {
+      const id = decodeURIComponent(parts[2]);
+      const existing = store.getEngine(id);
+      if (!existing) throw new HttpError(404, "No engine with that id.");
+      await readRawBody(req, 1024).catch(() => null);
+      const status = await refreshEngineStatus(existing);
+      return sendJson(res, 200, { engine: { ...existing, status }, status });
+    }
+
+    // ----- pipelines -----
+    if (pathname === "/api/pipelines" && method === "GET") return sendJson(res, 200, { pipelines: store.listPipelines() });
+    if (pathname === "/api/pipelines" && method === "POST") {
+      const body = await readJsonBody(req);
+      const clean = validatePipeline(body);
+      const pipeline = store.addPipeline({ ...clean, builtin: false });
+      return sendJson(res, 201, { pipeline });
+    }
+    if (parts[1] === "pipelines" && parts.length === 3) {
+      const id = decodeURIComponent(parts[2]);
+      const existing = store.getPipeline(id);
+      if (method === "GET") {
+        if (!existing) throw new HttpError(404, "No pipeline with that id.");
+        return sendJson(res, 200, { pipeline: existing });
+      }
+      if (!existing) throw new HttpError(404, "No pipeline with that id.");
+      if (method === "PUT") {
+        const body = await readJsonBody(req);
+        const clean = validatePipeline(body, { existing });
+        const pipeline = store.updatePipeline(id, clean);
+        return sendJson(res, 200, { pipeline });
+      }
+      if (method === "DELETE") {
+        store.deletePipeline(id);
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+    if (parts[1] === "pipelines" && parts.length === 4 && parts[3] === "duplicate" && method === "POST") {
+      const id = decodeURIComponent(parts[2]);
+      const existing = store.getPipeline(id);
+      if (!existing) throw new HttpError(404, "No pipeline with that id.");
+      await readRawBody(req, 1024).catch(() => null);
+      const pipeline = store.addPipeline({
+        name: uniquePipelineName((existing.name + " copy").slice(0, 80)),
+        description: existing.description,
+        inputs: existing.inputs,
+        steps: existing.steps,
+        builtin: false,
+      });
+      return sendJson(res, 201, { pipeline });
+    }
+
+    // ----- runs -----
+    if (pathname === "/api/runs" && method === "POST") {
+      if (!state.runner) throw new HttpError(503, "The pipeline runner is not available in this build.");
+      const body = await readJsonBody(req);
+      const pipelineId = typeof body.pipelineId === "string" ? body.pipelineId : "";
+      const pipeline = store.getPipeline(pipelineId);
+      if (!pipeline) throw new HttpError(404, "No pipeline with that id.");
+      const inputs = validateRunInputs(pipeline, body.inputs, store);
+      const run = state.runner.startRun({ pipelineId: pipeline.id, inputs });
+      // keep the history bounded
+      try {
+        const all = store.listRuns({ limit: MAX_RUNS_KEPT + 50 });
+        for (const old of all.slice(MAX_RUNS_KEPT)) {
+          const finished = old.status === "succeeded" || old.status === "failed" || old.status === "cancelled";
+          if (!finished) continue;
+          artifacts.removeByRun(old.id);
+          store.deleteRun(old.id);
+        }
+      } catch {
+        // pruning is best-effort
+      }
+      return sendJson(res, 202, { run });
+    }
+    if (pathname === "/api/runs" && method === "GET") {
+      const limitRaw = url.searchParams.get("limit");
+      let limit = 30;
+      if (limitRaw !== null && limitRaw !== "") {
+        const n = Number(limitRaw);
+        if (!Number.isFinite(n)) throw new HttpError(400, "limit must be a number.");
+        limit = Math.min(100, Math.max(1, Math.trunc(n)));
+      }
+      const pipelineId = url.searchParams.get("pipelineId") || null;
+      const runs = store.listRuns({ limit, pipelineId }).map((r) => runSummary(r, store));
+      return sendJson(res, 200, { runs });
+    }
+    if (parts[1] === "runs" && parts.length === 3) {
+      const id = decodeURIComponent(parts[2]);
+      const run = store.getRun(id);
+      if (!run) throw new HttpError(404, "No run with that id.");
+      if (method === "GET") return sendJson(res, 200, { run });
+      if (method === "DELETE") {
+        artifacts.removeByRun(id);
+        store.deleteRun(id);
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+    if (parts[1] === "runs" && parts.length === 4 && parts[3] === "cancel" && method === "POST") {
+      const id = decodeURIComponent(parts[2]);
+      const run = store.getRun(id);
+      if (!run) throw new HttpError(404, "No run with that id.");
+      await readRawBody(req, 1024).catch(() => null);
+      if (run.status !== "queued" && run.status !== "running") throw new HttpError(409, "That run has already finished.");
+      if (state.runner) state.runner.cancel(id);
+      const fresh = store.getRun(id);
+      return sendJson(res, 200, { run: fresh });
+    }
+
+    // ----- uploads & artifacts -----
+    if (pathname === "/api/uploads" && method === "POST") {
+      const declared = String(req.headers["content-length"] || "");
+      if (declared && Number(declared) > MAX_UPLOAD_BYTES) throw new HttpError(413, `That file is larger than the ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB upload limit.`);
+      const buf = await readRawBody(req, MAX_UPLOAD_BYTES).catch((err) => {
+        if (err instanceof HttpError) throw new HttpError(413, `That file is larger than the ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB upload limit.`);
+        throw err;
+      });
+      if (!buf || buf.length === 0) throw new HttpError(400, "The uploaded file is empty.");
+      const name = url.searchParams.get("name") || req.headers["x-filename"] || "upload";
+      const mime = String(req.headers["content-type"] || "application/octet-stream");
+      let artifact;
+      try {
+        artifact = artifacts.saveUpload({ buffer: buf, mime, name });
+      } catch (err) {
+        throw new HttpError(err.status || 400, err.message);
+      }
+      return sendJson(res, 201, { artifact: publicArtifact(artifact) });
+    }
+    if (parts[1] === "artifacts" && parts.length === 3 && method === "GET") {
+      const id = decodeURIComponent(parts[2]);
+      const found = artifacts.read(id);
+      if (!found) throw new HttpError(404, "No artifact with that id.");
+      const a = found;
+      const ascii = String(a.name || a.id).replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_") || a.id;
+      const disp = url.searchParams.get("download") === "1" ? "attachment" : "inline";
+      return send(res, 200, found.buffer, {
+        ...SECURITY_HEADERS,
+        "Content-Security-Policy": ARTIFACT_CSP,
+        "Content-Type": a.mime,
+        "Content-Length": found.buffer.length,
+        "Cache-Control": "private, max-age=3600",
+        "Content-Disposition": `${disp}; filename="${ascii}"`,
+      });
+    }
+
+    if (pathname === "/api/stream" && method === "GET") return handleStream(req, res);
+    if (pathname === "/api/stream" && method === "HEAD") return send(res, 200, "", { "Content-Type": "text/event-stream; charset=utf-8" });
+
+    throw new HttpError(404, "No such API route.");
+  }
+
+  function serveStatic(req, res, url) {
+    const method = (req.method || "GET").toUpperCase();
+    const pathname = url.pathname;
+    if (method !== "GET" && method !== "HEAD") {
+      res.setHeader("Allow", "GET, HEAD");
+      return sendJson(res, 405, { error: "Method not allowed." });
+    }
+    const ASSETS = {
+      "/assets/app.css": { type: "text/css; charset=utf-8", body: ui.css },
+      "/assets/app.js": { type: "text/javascript; charset=utf-8", body: ui.js },
+      "/assets/icon.svg": { type: "image/svg+xml; charset=utf-8", body: ui.icon },
+    };
+    if (pathname === "/" || pathname === "/index.html") {
+      return send(res, 200, ui.html, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" });
+    }
+    if (pathname === "/favicon.ico") return send(res, 204, "");
+    if (Object.prototype.hasOwnProperty.call(ASSETS, pathname)) {
+      const a = ASSETS[pathname];
+      return send(res, 200, method === "HEAD" ? "" : a.body, { "Content-Type": a.type, "Cache-Control": "no-cache" });
+    }
+    return send(res, 404, "Not found.", { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+  }
+
+  const allowedHosts = allowedLoopbackHosts(cfg.host);
+  function hostAllowed(req) {
+    const name = hostHeaderName(req.headers.host);
+    if (!name) return false;
+    if (allowedHosts.has(name)) return true;
+    if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(name)) return true;
+    if (/^[a-z0-9.-]+\.localhost$/.test(name)) return true;
+    return false;
+  }
+
+  function authenticate(req, url) {
+    if (!cfg.token) return { ok: true };
+    const cookies = parseCookies(req);
+    const header = req.headers["x-jackfield-token"];
+    let bearer = null;
+    const auth = req.headers.authorization;
+    if (typeof auth === "string" && /^Bearer\s+/i.test(auth)) bearer = auth.replace(/^Bearer\s+/i, "").trim();
+    const queryToken = url.searchParams.get("token");
+    const candidates = [header, bearer, queryToken, cookies[COOKIE_NAME]];
+    let matched = false;
+    for (const c of candidates) {
+      if (typeof c === "string" && constantTimeEquals(c, cfg.token)) matched = true;
+    }
+    if (matched) return { ok: true, viaQuery: typeof queryToken === "string" && constantTimeEquals(queryToken, cfg.token) };
+    return { ok: false, hadQueryToken: queryToken !== null };
+  }
+
+  async function handler(req, res) {
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+    let url;
+    try {
+      url = new URL(req.url || "/", "http://localhost");
+    } catch {
+      return send(res, 400, "Bad request.", { "Content-Type": "text/plain; charset=utf-8" });
+    }
+    const method = (req.method || "GET").toUpperCase();
+    const pathname = url.pathname;
+    const isApi = pathname.startsWith("/api/");
+
+    if (!cfg.token && !hostAllowed(req)) {
+      if (isApi) return sendJson(res, 403, { error: "Host is not allowed." });
+      return send(res, 403, "Host is not allowed.", { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+    }
+
+    const auth = authenticate(req, url);
+    if (!auth.ok) {
+      if (isApi) return sendJson(res, 401, { error: "A token is required." });
+      return send(res, 401, tokenPage(auth.hadQueryToken ? "That token is not right." : null), { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+    }
+    if (auth.viaQuery) {
+      const clean = new URL(url.toString());
+      clean.searchParams.delete("token");
+      const location = clean.pathname + (clean.search ? clean.search : "");
+      return send(res, 303, "", {
+        Location: location,
+        "Set-Cookie": `${COOKIE_NAME}=${encodeURIComponent(cfg.token)}; Path=/; Max-Age=${COOKIE_MAX_AGE}; HttpOnly; SameSite=Strict`,
+        "Cache-Control": "no-store",
+      });
+    }
+
+    try {
+      if (isApi) {
+        if (pathname === "/api/healthz" && method !== "GET") {
+          return sendJson(res, 405, { error: "Method not allowed." }, { Allow: "GET" });
+        }
+        return await handleApi(req, res, url);
+      }
+      return serveStatic(req, res, url);
+    } catch (err) {
+      if (res.headersSent) {
+        try {
+          res.end();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (err instanceof HttpError) return sendJson(res, err.status, { error: err.message });
+      if (err && err.status && typeof err.message === "string") return sendJson(res, err.status, { error: err.message });
+      return sendJson(res, 500, { error: "Something went wrong on the server." });
+    }
+  }
+
+  const server = http.createServer(handler);
+  server.maxConnections = MAX_CONNECTIONS;
+  server.headersTimeout = 20000;
+  server.requestTimeout = 30000;
+  let closedResolve;
+  const closed = new Promise((resolve) => {
+    closedResolve = resolve;
+  });
+
+  let lastInfo = null;
+  async function start() {
+    if (state.started) throw new Error("jackfield runtime already started");
+    await refreshAllEngines();
+    const info = await new Promise((resolve, reject) => {
+      const onError = (err) => {
+        server.removeListener("listening", onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        server.removeListener("error", onError);
+        const addr = server.address();
+        resolve({ host: cfg.host, port: typeof addr === "object" && addr ? addr.port : cfg.port });
+      };
+      server.once("error", onError);
+      server.once("listening", onListening);
+      server.listen(cfg.port, cfg.host);
+    });
+    state.started = true;
+    state.heartbeat = setInterval(() => {
+      for (const res of state.clients) {
+        if (!res.writableEnded && !res.destroyed) {
+          try {
+            res.write(": ping\n\n");
+          } catch {
+            state.clients.delete(res);
+          }
+        }
+      }
+    }, HEARTBEAT_MS);
+    state.refreshTimer = setInterval(() => {
+      refreshAllEngines().catch(() => {});
+    }, REFRESH_MS);
+    if (state.heartbeat.unref) state.heartbeat.unref();
+    if (state.refreshTimer.unref) state.refreshTimer.unref();
+    const engines = store.listEngines();
+    const online = engines.filter((e) => (state.engineStatus.get(e.id) || {}).online).length;
+    const enginesSummary = cfg.demo
+      ? "demo: 4 simulated capabilities"
+      : `registered: ${engines.length}, online: ${online}`;
+    lastInfo = {
+      ...info,
+      url: `http://${cfg.host}:${info.port}`,
+      dataDir: cfg.dataDir,
+      enginesSummary,
+    };
+    return lastInfo;
+  }
+
+  async function stop() {
+    if (state.heartbeat) clearInterval(state.heartbeat);
+    if (state.refreshTimer) clearInterval(state.refreshTimer);
+    state.heartbeat = null;
+    state.refreshTimer = null;
+    for (const res of state.clients) {
+      try {
+        res.end();
+      } catch {
+        // ignore
+      }
+    }
+    state.clients.clear();
+    const wasListening = state.started && server.listening;
+    state.started = false;
+    if (wasListening) await new Promise((resolve) => server.close(() => resolve()));
+    try {
+      store.close();
+    } catch {
+      // ignore
+    }
+    closedResolve(0);
+  }
+
+  return {
+    server,
+    store,
+    artifacts,
+    start,
+    stop,
+    closed,
+    info: () => lastInfo,
+    _state: state,
+  };
+}
+
+module.exports = {
+  createJackfield,
+  validatePipeline,
+  validateRunInputs,
+  runSummary,
+  VERSION,
+  SECURITY_HEADERS,
+  MAX_SSE_CLIENTS,
+};
+
+};
+
+__modules["starters.js"] = function (module, exports, require) {
+// Starter pipelines seeded on first run (builtin = true). See docs/SPEC.md §7, §10.
+
+"use strict";
+
+function starters() {
+  return [
+    {
+      name: "Ask a local model",
+      description: "One question in, one plain answer out. The simplest way to check that a chat engine is wired up.",
+      inputs: [
+        { key: "question", label: "Your question", type: "text", required: true, placeholder: "e.g. Explain database write-ahead logs in two sentences." },
+      ],
+      steps: [
+        {
+          id: "answer",
+          type: "llm",
+          title: "Ask the model",
+          engine: "",
+          model: "",
+          system: "You are a careful, concise assistant. Answer in plain language.",
+          prompt: "{{inputs.question}}",
+          temperature: 0.7,
+          maxTokens: 1024,
+        },
+        { id: "out", type: "output", title: "Answer", value: "{{prev}}" },
+      ],
+    },
+    {
+      name: "Meeting notes → action items",
+      description: "Paste raw notes or a transcript and get a short numbered list of who does what.",
+      inputs: [
+        { key: "notes", label: "Meeting notes", type: "text", required: true, placeholder: "Paste raw notes, bullets or a transcript…" },
+      ],
+      steps: [
+        {
+          id: "extract",
+          type: "llm",
+          title: "Extract action items",
+          engine: "",
+          model: "",
+          system: "You read meeting notes and extract clear action items with owners and dates. If none are stated, say so.",
+          prompt: "{{inputs.notes}}",
+          temperature: 0.3,
+          maxTokens: 800,
+        },
+        { id: "out", type: "output", title: "Action items", value: "{{prev}}" },
+      ],
+    },
+    {
+      name: "Voice memo → summary",
+      description: "Upload an audio clip, transcribe it with a speech-to-text engine, then summarize the transcript.",
+      inputs: [{ key: "memo", label: "Voice memo", type: "audio", required: true }],
+      steps: [
+        { id: "hear", type: "stt", title: "Transcribe", engine: "", model: "", audio: "{{inputs.memo}}", language: "" },
+        {
+          id: "sum",
+          type: "llm",
+          title: "Summarize",
+          engine: "",
+          model: "",
+          system: "Summarize the transcript in three short bullets.",
+          prompt: "{{prev}}",
+          temperature: 0.3,
+          maxTokens: 500,
+        },
+        { id: "out", type: "output", title: "Summary", value: "{{prev}}" },
+      ],
+    },
+    {
+      name: "Draft reply → read aloud",
+      description: "Write a calm reply to a message, then turn the reply into audio with a text-to-speech engine.",
+      inputs: [
+        { key: "message", label: "Message to reply to", type: "text", required: true, placeholder: "Paste the message you want to answer…" },
+      ],
+      steps: [
+        {
+          id: "reply",
+          type: "llm",
+          title: "Draft a reply",
+          engine: "",
+          model: "",
+          system: "Write a calm, short, friendly reply to the message.",
+          prompt: "{{inputs.message}}",
+          temperature: 0.6,
+          maxTokens: 600,
+        },
+        { id: "voice", type: "tts", title: "Read it aloud", engine: "", model: "", text: "{{steps.reply.text}}", voice: "" },
+        { id: "out", type: "output", title: "Reply", value: "{{steps.reply.text}}" },
+      ],
+    },
+    {
+      name: "Prompt → image",
+      description: "Describe a picture and let an image engine paint it. On demo engines this produces a procedural SVG poster.",
+      inputs: [
+        { key: "idea", label: "Picture idea", type: "text", required: true, placeholder: "e.g. A quiet lighthouse on a cliff at dawn" },
+      ],
+      steps: [
+        {
+          id: "draw",
+          type: "image",
+          title: "Paint the picture",
+          engine: "",
+          model: "",
+          prompt: "{{inputs.idea}}",
+          negative: "",
+          width: 768,
+          height: 512,
+          steps: 20,
+          seed: -1,
+        },
+        { id: "out", type: "output", title: "Picture", value: "{{prev}}" },
+      ],
+    },
+  ];
+}
+
+module.exports = { starters };
+
+};
+
+__modules["store.js"] = function (module, exports, require) {
+// SQLite persistence for jackfield (node:sqlite, Node >= 22.5). See docs/SPEC.md §5.
+// Synchronous, zero dependencies. All JSON columns are exposed parsed.
+
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const { DatabaseSync } = require("node:sqlite");
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS engines (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  config TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pipelines (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  builtin INTEGER NOT NULL DEFAULT 0,
+  inputs TEXT NOT NULL DEFAULT '[]',
+  steps TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY,
+  pipeline_id TEXT NOT NULL,
+  pipeline_name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,
+  inputs TEXT NOT NULL DEFAULT '{}',
+  steps TEXT NOT NULL DEFAULT '[]',
+  output TEXT,
+  error TEXT,
+  created_at TEXT NOT NULL,
+  started_at TEXT,
+  ended_at TEXT,
+  duration_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_pipeline ON runs(pipeline_id);
+CREATE TABLE IF NOT EXISTS artifacts (
+  id TEXT PRIMARY KEY,
+  run_id TEXT,
+  step_id TEXT,
+  kind TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  path TEXT NOT NULL,
+  bytes INTEGER NOT NULL DEFAULT 0,
+  sha256 TEXT NOT NULL DEFAULT '',
+  width INTEGER,
+  height INTEGER,
+  duration_sec REAL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(run_id);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`;
+
+function newId(prefix) {
+  return prefix + crypto.randomBytes(5).toString("hex");
+}
+
+function parseJson(text, fallback) {
+  if (text === null || text === undefined || text === "") return fallback;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return fallback;
+  }
+}
+
+function toJson(value) {
+  return JSON.stringify(value === undefined ? null : value);
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function mapEngine(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    kind: r.kind,
+    name: r.name,
+    url: r.url,
+    enabled: Boolean(r.enabled),
+    config: parseJson(r.config, {}),
+    createdAt: r.created_at,
+  };
+}
+
+function mapPipeline(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    name: r.name,
+    description: r.description,
+    builtin: Boolean(r.builtin),
+    inputs: parseJson(r.inputs, []),
+    steps: parseJson(r.steps, []),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function mapRun(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    pipelineId: r.pipeline_id,
+    pipelineName: r.pipeline_name,
+    status: r.status,
+    inputs: parseJson(r.inputs, {}),
+    steps: parseJson(r.steps, []),
+    output: r.output === null || r.output === undefined ? null : parseJson(r.output, null),
+    error: r.error === null || r.error === undefined ? null : r.error,
+    createdAt: r.created_at,
+    startedAt: r.started_at === undefined ? null : r.started_at,
+    endedAt: r.ended_at === undefined ? null : r.ended_at,
+    durationMs: r.duration_ms === undefined || r.duration_ms === null ? null : r.duration_ms,
+  };
+}
+
+function mapArtifact(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    runId: r.run_id === undefined ? null : r.run_id,
+    stepId: r.step_id === undefined ? null : r.step_id,
+    kind: r.kind,
+    mime: r.mime,
+    name: r.name,
+    path: r.path,
+    bytes: r.bytes,
+    sha256: r.sha256,
+    width: r.width === undefined ? null : r.width,
+    height: r.height === undefined ? null : r.height,
+    durationSec: r.duration_sec === undefined ? null : r.duration_sec,
+    createdAt: r.created_at,
+  };
+}
+
+function createStore({ dbPath = ":memory:" } = {}) {
+  const isMemory = dbPath === ":memory:";
+  if (!isMemory) fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  if (!isMemory) {
+    try {
+      db.exec("PRAGMA journal_mode = WAL;");
+    } catch {
+      // some filesystems refuse WAL; the default journal still works
+    }
+  }
+  db.exec("PRAGMA foreign_keys = ON;");
+  db.exec("PRAGMA busy_timeout = 5000;");
+  db.exec(SCHEMA);
+
+  const store = {
+    // ---------- engines ----------
+    listEngines() {
+      return db.prepare("SELECT * FROM engines ORDER BY created_at ASC, id ASC").all().map(mapEngine);
+    },
+    getEngine(id) {
+      return mapEngine(db.prepare("SELECT * FROM engines WHERE id = ?").get(String(id)));
+    },
+    addEngine({ id, kind, name, url = "", config = {}, enabled = true } = {}) {
+      const eid = id || newId("eng_");
+      const createdAt = nowIso();
+      db.prepare("INSERT INTO engines (id, kind, name, url, enabled, config, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+        eid,
+        String(kind),
+        String(name || kind),
+        String(url || ""),
+        enabled ? 1 : 0,
+        toJson(config && typeof config === "object" ? config : {}),
+        createdAt
+      );
+      return store.getEngine(eid);
+    },
+    updateEngine(id, patch = {}) {
+      const existing = store.getEngine(id);
+      if (!existing) return null;
+      const next = {
+        name: patch.name !== undefined ? String(patch.name) : existing.name,
+        url: patch.url !== undefined ? String(patch.url) : existing.url,
+        enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : existing.enabled,
+        config: patch.config !== undefined ? (patch.config && typeof patch.config === "object" ? patch.config : {}) : existing.config,
+      };
+      db.prepare("UPDATE engines SET name = ?, url = ?, enabled = ?, config = ? WHERE id = ?").run(
+        next.name,
+        next.url,
+        next.enabled ? 1 : 0,
+        toJson(next.config),
+        String(id)
+      );
+      return store.getEngine(id);
+    },
+    deleteEngine(id) {
+      const res = db.prepare("DELETE FROM engines WHERE id = ?").run(String(id));
+      return Number(res.changes) > 0;
+    },
+
+    // ---------- pipelines ----------
+    listPipelines() {
+      return db.prepare("SELECT * FROM pipelines ORDER BY builtin DESC, updated_at DESC, id ASC").all().map(mapPipeline);
+    },
+    getPipeline(id) {
+      return mapPipeline(db.prepare("SELECT * FROM pipelines WHERE id = ?").get(String(id)));
+    },
+    addPipeline({ id, name, description = "", inputs = [], steps = [], builtin = false } = {}) {
+      const pid = id || newId("pip_");
+      const ts = nowIso();
+      db.prepare("INSERT INTO pipelines (id, name, description, builtin, inputs, steps, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+        pid,
+        String(name || "Untitled pipeline"),
+        String(description || ""),
+        builtin ? 1 : 0,
+        toJson(Array.isArray(inputs) ? inputs : []),
+        toJson(Array.isArray(steps) ? steps : []),
+        ts,
+        ts
+      );
+      return store.getPipeline(pid);
+    },
+    updatePipeline(id, patch = {}) {
+      const existing = store.getPipeline(id);
+      if (!existing) return null;
+      const next = {
+        name: patch.name !== undefined ? String(patch.name) : existing.name,
+        description: patch.description !== undefined ? String(patch.description) : existing.description,
+        builtin: patch.builtin !== undefined ? Boolean(patch.builtin) : existing.builtin,
+        inputs: patch.inputs !== undefined ? (Array.isArray(patch.inputs) ? patch.inputs : []) : existing.inputs,
+        steps: patch.steps !== undefined ? (Array.isArray(patch.steps) ? patch.steps : []) : existing.steps,
+      };
+      const ts = nowIso();
+      db.prepare("UPDATE pipelines SET name = ?, description = ?, builtin = ?, inputs = ?, steps = ?, updated_at = ? WHERE id = ?").run(
+        next.name,
+        next.description,
+        next.builtin ? 1 : 0,
+        toJson(next.inputs),
+        toJson(next.steps),
+        ts,
+        String(id)
+      );
+      return store.getPipeline(id);
+    },
+    deletePipeline(id) {
+      const res = db.prepare("DELETE FROM pipelines WHERE id = ?").run(String(id));
+      return Number(res.changes) > 0;
+    },
+    seedIfEmpty(starters = []) {
+      const row = db.prepare("SELECT COUNT(*) AS n FROM pipelines").get();
+      if (row && Number(row.n) > 0) return 0;
+      let added = 0;
+      for (const s of starters) {
+        store.addPipeline({
+          name: s.name,
+          description: s.description || "",
+          inputs: s.inputs || [],
+          steps: s.steps || [],
+          builtin: true,
+        });
+        added += 1;
+      }
+      return added;
+    },
+
+    // ---------- runs ----------
+    addRun(run = {}) {
+      const id = run.id || newId("run_");
+      const createdAt = run.createdAt || nowIso();
+      db.prepare(
+        "INSERT INTO runs (id, pipeline_id, pipeline_name, status, inputs, steps, output, error, created_at, started_at, ended_at, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      ).run(
+        id,
+        String(run.pipelineId || ""),
+        String(run.pipelineName || ""),
+        String(run.status || "queued"),
+        toJson(run.inputs && typeof run.inputs === "object" ? run.inputs : {}),
+        toJson(Array.isArray(run.steps) ? run.steps : []),
+        run.output === undefined || run.output === null ? null : toJson(run.output),
+        run.error === undefined || run.error === null ? null : String(run.error),
+        createdAt,
+        run.startedAt === undefined ? null : run.startedAt,
+        run.endedAt === undefined ? null : run.endedAt,
+        run.durationMs === undefined || run.durationMs === null ? null : Number(run.durationMs)
+      );
+      return store.getRun(id);
+    },
+    updateRun(id, patch = {}) {
+      const existing = store.getRun(id);
+      if (!existing) return null;
+      const next = { ...existing };
+      if (patch.pipelineName !== undefined) next.pipelineName = String(patch.pipelineName);
+      if (patch.status !== undefined) next.status = String(patch.status);
+      if (patch.inputs !== undefined) next.inputs = patch.inputs && typeof patch.inputs === "object" ? patch.inputs : {};
+      if (patch.steps !== undefined) next.steps = Array.isArray(patch.steps) ? patch.steps : [];
+      if (patch.output !== undefined) next.output = patch.output;
+      if (patch.error !== undefined) next.error = patch.error === null ? null : String(patch.error);
+      if (patch.startedAt !== undefined) next.startedAt = patch.startedAt;
+      if (patch.endedAt !== undefined) next.endedAt = patch.endedAt;
+      if (patch.durationMs !== undefined) next.durationMs = patch.durationMs === null ? null : Number(patch.durationMs);
+      db.prepare(
+        "UPDATE runs SET pipeline_name = ?, status = ?, inputs = ?, steps = ?, output = ?, error = ?, started_at = ?, ended_at = ?, duration_ms = ? WHERE id = ?"
+      ).run(
+        next.pipelineName,
+        next.status,
+        toJson(next.inputs),
+        toJson(next.steps),
+        next.output === null || next.output === undefined ? null : toJson(next.output),
+        next.error === null || next.error === undefined ? null : String(next.error),
+        next.startedAt === undefined ? null : next.startedAt,
+        next.endedAt === undefined ? null : next.endedAt,
+        next.durationMs === undefined || next.durationMs === null ? null : Number(next.durationMs),
+        String(id)
+      );
+      return store.getRun(id);
+    },
+    getRun(id) {
+      return mapRun(db.prepare("SELECT * FROM runs WHERE id = ?").get(String(id)));
+    },
+    listRuns({ limit = 50, pipelineId = null } = {}) {
+      const lim = Math.min(500, Math.max(1, Number(limit) || 50));
+      const rows = pipelineId
+        ? db.prepare("SELECT * FROM runs WHERE pipeline_id = ? ORDER BY created_at DESC, id DESC LIMIT ?").all(String(pipelineId), lim)
+        : db.prepare("SELECT * FROM runs ORDER BY created_at DESC, id DESC LIMIT ?").all(lim);
+      return rows.map(mapRun);
+    },
+    deleteRun(id) {
+      const res = db.prepare("DELETE FROM runs WHERE id = ?").run(String(id));
+      return Number(res.changes) > 0;
+    },
+
+    // ---------- artifacts ----------
+    addArtifact(meta = {}) {
+      const id = meta.id || newId("art_");
+      const createdAt = meta.createdAt || nowIso();
+      db.prepare(
+        "INSERT INTO artifacts (id, run_id, step_id, kind, mime, name, path, bytes, sha256, width, height, duration_sec, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      ).run(
+        id,
+        meta.runId === undefined || meta.runId === null ? null : String(meta.runId),
+        meta.stepId === undefined || meta.stepId === null ? null : String(meta.stepId),
+        String(meta.kind || "file"),
+        String(meta.mime || "application/octet-stream"),
+        String(meta.name || ""),
+        String(meta.path || ""),
+        Number.isFinite(Number(meta.bytes)) ? Number(meta.bytes) : 0,
+        String(meta.sha256 || ""),
+        meta.width === undefined || meta.width === null ? null : Number(meta.width),
+        meta.height === undefined || meta.height === null ? null : Number(meta.height),
+        meta.durationSec === undefined || meta.durationSec === null ? null : Number(meta.durationSec),
+        createdAt
+      );
+      return store.getArtifact(id);
+    },
+    getArtifact(id) {
+      return mapArtifact(db.prepare("SELECT * FROM artifacts WHERE id = ?").get(String(id)));
+    },
+    listArtifactsByRun(runId) {
+      return db.prepare("SELECT * FROM artifacts WHERE run_id = ? ORDER BY created_at ASC, id ASC").all(String(runId)).map(mapArtifact);
+    },
+    deleteArtifact(id) {
+      const res = db.prepare("DELETE FROM artifacts WHERE id = ?").run(String(id));
+      return Number(res.changes) > 0;
+    },
+
+    // ---------- settings ----------
+    getSetting(key) {
+      const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(String(key));
+      return row ? row.value : null;
+    },
+    setSetting(key, value) {
+      db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(key), String(value));
+      return true;
+    },
+
+    close() {
+      try {
+        db.close();
+      } catch {
+        // ignore double close
+      }
+    },
+    _db: db,
+  };
+
+  return store;
+}
+
+module.exports = { createStore, newId };
+
+};
+
 __modules["ui/bundle.js"] = function (module, exports, require) {
 // Generated by scripts/build.mjs from src/ui/{index.html,app.css,app.js,icon.svg}.
 // Do not edit by hand: edit those files and run `npm run build`.
