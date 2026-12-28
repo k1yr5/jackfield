@@ -3844,7 +3844,9 @@ function timeoutFor(value, fallback, engine) {
 // copied out of a browser tab) is dropped: endpoints are joined onto the path, so keeping it
 // would corrupt every request. Endpoint URLs pasted from Ollama's docs or a client
 // (http://host:11434/api/tags, .../api/chat) are accepted as well: the endpoint suffix is
-// dropped before /api/tags or /api/chat is joined, so it is never sent twice. The same goes
+// dropped before /api/tags or /api/chat is joined, so it is never sent twice. The API root
+// (.../api) is dropped the same way, so http://host:11434/api still reaches /api/tags instead
+// of /api/api/tags; only a whole trailing segment counts, so /llama/my-api stays intact. The same goes
 // for the OpenAI-compatible address Ollama documents for other clients: a trailing /v1 (or
 // /v1/chat/completions, /v1/models) on an Ollama engine URL is dropped too, so a URL like
 // http://host:11434/v1 still reaches the native /api endpoints instead of /v1/api/tags.
@@ -3862,7 +3864,7 @@ function apiBase(engine) {
   let path = m ? m[2] || "" : base;
   for (;;) {
     const before = path;
-    path = path.replace(/\/(?:api\/(?:tags|chat)|v1(?:\/(?:chat\/completions|models))?)$/i, "").replace(/\/+$/, "");
+    path = path.replace(/\/(?:api(?:\/(?:tags|chat))?|v1(?:\/(?:chat\/completions|models))?)$/i, "").replace(/\/+$/, "");
     if (path === before) break;
   }
   base = authority + path;

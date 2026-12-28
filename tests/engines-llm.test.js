@@ -1022,11 +1022,13 @@ test("both adapters trim the model name echoed by the engine", async () => {
   );
 });
 
-test("ollama tolerates pasted /api/tags and /api/chat endpoint URLs", async () => {
+test("ollama tolerates pasted /api roots and /api/tags, /api/chat endpoint URLs", async () => {
+  const okTags = new Set(["/api/tags", "/llama/api/tags", "/llama/apiary/api/tags", "/llama/my-api/api/tags"]);
+  const okChat = new Set(["/api/chat", "/llama/api/chat", "/llama/apiary/api/chat", "/llama/my-api/api/chat"]);
   await withServer(
     (req, res, record) => {
-      if (record.url === "/api/tags" || record.url === "/llama/api/tags") return sendJson(res, 200, { models: [{ name: "m1" }] });
-      if (record.url === "/api/chat" || record.url === "/llama/api/chat") return sendJson(res, 200, { message: { content: "ok" } });
+      if (okTags.has(record.url)) return sendJson(res, 200, { models: [{ name: "m1" }] });
+      if (okChat.has(record.url)) return sendJson(res, 200, { message: { content: "ok" } });
       return sendJson(res, 404, { error: "wrong path" });
     },
     async (origin, requests) => {
@@ -1035,8 +1037,17 @@ test("ollama tolerates pasted /api/tags and /api/chat endpoint URLs", async () =
         [`${origin}/api/tags/`, "/api/tags", "/api/chat"],
         [`${origin}/api/chat`, "/api/tags", "/api/chat"],
         [`${origin}/API/Chat/?copied=1#x`, "/api/tags", "/api/chat"],
+        // The API root itself is dropped too, never doubled into /api/api/tags.
+        [`${origin}/api`, "/api/tags", "/api/chat"],
+        [`${origin}/api/`, "/api/tags", "/api/chat"],
+        [`${origin}/API?copied=1#x`, "/api/tags", "/api/chat"],
         [`${origin}/llama/api/tags`, "/llama/api/tags", "/llama/api/chat"],
         [`${origin}/llama/api/chat/`, "/llama/api/tags", "/llama/api/chat"],
+        [`${origin}/llama/api`, "/llama/api/tags", "/llama/api/chat"],
+        [`${origin}/llama/api/`, "/llama/api/tags", "/llama/api/chat"],
+        // Lookalike prefixes keep their path: only a whole trailing /api segment is dropped.
+        [`${origin}/llama/apiary`, "/llama/apiary/api/tags", "/llama/apiary/api/chat"],
+        [`${origin}/llama/my-api`, "/llama/my-api/api/tags", "/llama/my-api/api/chat"],
       ];
       for (const [url, tagsPath, chatPath] of cases) {
         const engine = { url, config: {} };
@@ -1046,7 +1057,10 @@ test("ollama tolerates pasted /api/tags and /api/chat endpoint URLs", async () =
         assert.equal(requests[requests.length - 1].url, chatPath, `chat path for ${url}`);
       }
       assert.equal(requests.length, cases.length * 2);
+      assert.equal(ollama.apiBase({ url: `${origin}/api` }), origin);
+      assert.equal(ollama.apiBase({ url: `${origin}/llama/api/` }), `${origin}/llama`);
       await assert.rejects(ollama.listModels({ url: "/api/tags", config: {} }), /no URL configured/);
+      await assert.rejects(ollama.listModels({ url: "/api", config: {} }), /no URL configured/);
     }
   );
 });
