@@ -188,6 +188,9 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.equal(typeof unknown.json.error, "string");
     const unknownPut = await put(srv.base, "/api/pipelines/pip_0000000000", samplePipeline());
     assert.equal(unknownPut.status, 404);
+    const unknownDup = await post(srv.base, "/api/pipelines/pip_0000000000/duplicate", {});
+    assert.equal(unknownDup.status, 404);
+    assert.equal(typeof unknownDup.json.error, "string");
   });
 
   test("pipelines: validation rejects bad input with 400", async () => {
@@ -226,12 +229,48 @@ describe("jackfield server (demo mode)", { skip }, () => {
         "template step over 8000 chars",
         samplePipeline({ steps: [{ id: "a", type: "template", template: "y".repeat(8001) }] }),
       ],
+      [
+        "engine kind that cannot serve the step type",
+        samplePipeline({ steps: [{ id: "a", type: "llm", prompt: "hi", engine: "tts" }] }),
+        /engine/i,
+      ],
+      [
+        "maxTokens not a whole number",
+        samplePipeline({ steps: [{ id: "a", type: "llm", prompt: "hi", maxTokens: 100.5 }] }),
+        /maxTokens/i,
+      ],
+      [
+        "temperature not a number",
+        samplePipeline({ steps: [{ id: "a", type: "llm", prompt: "hi", temperature: "warm" }] }),
+        /temperature/i,
+      ],
+      [
+        "image steps over 150",
+        samplePipeline({ steps: [{ id: "a", type: "image", prompt: "hi", steps: 151 }] }),
+        /steps/i,
+      ],
+      [
+        "seed over 2147483647",
+        samplePipeline({ steps: [{ id: "a", type: "image", prompt: "hi", seed: 2147483648 }] }),
+        /seed/i,
+      ],
+      [
+        "voice over 80 chars",
+        samplePipeline({ steps: [{ id: "a", type: "tts", text: "hi", voice: "v".repeat(81) }] }),
+        /voice/i,
+      ],
+      [
+        "model over 80 chars",
+        samplePipeline({ steps: [{ id: "a", type: "llm", prompt: "hi", model: "m".repeat(81) }] }),
+        /model/i,
+      ],
     ];
-    for (const [label, body] of cases) {
+    for (const [label, body, pattern] of cases) {
       const res = await post(srv.base, "/api/pipelines", body);
       assert.equal(res.status, 400, `${label}: expected 400, got ${res.status} ${res.text.slice(0, 200)}`);
       assert.equal(typeof res.json.error, "string", `${label}: error must be a JSON {error}`);
       assert.ok(res.json.error.length > 0);
+      if (pattern) assert.match(res.json.error, pattern, `${label}: unexpected message "${res.json.error}"`);
     }
 
     // Boundaries that must be accepted.
@@ -257,6 +296,46 @@ describe("jackfield server (demo mode)", { skip }, () => {
     const huge = JSON.stringify(samplePipeline({ description: "z".repeat(600 * 1024) }));
     const big = await postRaw(srv.port, "/api/pipelines", huge, { "content-type": "application/json" });
     assert.equal(big.status, 413, `expected 413 for a 600 KB JSON body, got ${big.status}`);
+  });
+
+  test("mutating endpoints reject invalid request bodies with JSON errors", async () => {
+    const before = await get(srv.base, "/api/pipelines");
+    const countBefore = before.json.pipelines.length;
+
+    const invalidJson = await request(srv.base, "POST", "/api/pipelines", {
+      body: "{not json",
+      headers: { "content-type": "application/json" },
+    });
+    assert.equal(invalidJson.status, 400, invalidJson.text.slice(0, 160));
+    assert.match(invalidJson.headers.get("content-type") || "", /application\/json/);
+    assert.equal(typeof invalidJson.json.error, "string");
+
+    const wrongType = await request(srv.base, "POST", "/api/pipelines", {
+      body: JSON.stringify(samplePipeline()),
+      headers: { "content-type": "text/plain" },
+    });
+    assert.equal(wrongType.status, 415, wrongType.text.slice(0, 160));
+    assert.equal(typeof wrongType.json.error, "string");
+
+    const empty = await request(srv.base, "POST", "/api/pipelines", {});
+    assert.equal(empty.status, 400, "an empty body is not a pipeline");
+    assert.equal(typeof empty.json.error, "string");
+
+    const arrayBody = await request(srv.base, "POST", "/api/pipelines", {
+      body: JSON.stringify([samplePipeline()]),
+      headers: { "content-type": "application/json" },
+    });
+    assert.equal(arrayBody.status, 400, "a JSON array is not a pipeline object");
+    assert.equal(typeof arrayBody.json.error, "string");
+
+    const nullBody = await request(srv.base, "POST", "/api/pipelines", {
+      body: "null",
+      headers: { "content-type": "application/json" },
+    });
+    assert.equal(nullBody.status, 400);
+
+    const after = await get(srv.base, "/api/pipelines");
+    assert.equal(after.json.pipelines.length, countBefore, "rejected bodies must not create pipelines");
   });
 
   test("pipelines: unknown input type is rejected with 400", async () => {
@@ -476,6 +555,54 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.equal(removedAgain.status, 404);
 
     await del(srv.base, `/api/engines/${demo.id}`);
+  });
+
+  test("engines: PATCH validates changes and keeps the stored engine intact on 400", async () => {
+    const added = await post(srv.base, "/api/engines", { kind: "ollama", name: "Patch target", url: "http://127.0.0.1:1" });
+    assert.equal(added.status, 201, added.text);
+    const engine = added.json.engine;
+    try {
+      const badPatches = [
+        ["bad url scheme", { url: "ftp://127.0.0.1:1" }, /url/i],
+        ["kind change", { kind: "openai" }, /kind/i],
+        ["empty name", { name: "" }, /name/i],
+        ["name over 60 chars", { name: "n".repeat(61) }, /name/i],
+        ["config not an object", { config: ["nope"] }, /config/i],
+        ["timeoutMs out of range", { config: { timeoutMs: 5 } }, /timeoutMs/i],
+        ["defaultModel not text", { config: { defaultModel: 42 } }, /defaultModel/i],
+      ];
+      for (const [label, body, pattern] of badPatches) {
+        const res = await patch(srv.base, `/api/engines/${engine.id}`, body);
+        assert.equal(res.status, 400, `${label}: expected 400, got ${res.status} ${res.text.slice(0, 160)}`);
+        assert.equal(typeof res.json.error, "string");
+        assert.match(res.json.error, pattern, `${label}: unexpected message "${res.json.error}"`);
+      }
+
+      const unchanged = await get(srv.base, "/api/engines");
+      const stored = unchanged.json.engines.find((e) => e.id === engine.id);
+      assert.ok(stored, "engine should still exist after rejected patches");
+      assert.equal(stored.name, "Patch target");
+      assert.equal(stored.url, "http://127.0.0.1:1");
+      assert.equal(stored.kind, "ollama");
+      assert.deepEqual(stored.config, {});
+
+      const emptyPatch = await patch(srv.base, `/api/engines/${engine.id}`, {});
+      assert.equal(emptyPatch.status, 200, emptyPatch.text);
+      assert.equal(emptyPatch.json.engine.name, "Patch target");
+      assert.equal(emptyPatch.json.engine.url, "http://127.0.0.1:1");
+
+      const repointed = await patch(srv.base, `/api/engines/${engine.id}`, {
+        url: "http://127.0.0.1:2/",
+        config: { defaultModel: "qwen2.5" },
+      });
+      assert.equal(repointed.status, 200, repointed.text);
+      assert.equal(repointed.json.engine.url, "http://127.0.0.1:2", "trailing slash should be stripped on PATCH too");
+      assert.deepEqual(repointed.json.engine.config, { defaultModel: "qwen2.5" });
+      assert.equal(repointed.json.status.online, false);
+      assert.equal(typeof repointed.json.status.error, "string");
+    } finally {
+      await del(srv.base, `/api/engines/${engine.id}`);
+    }
   });
 
   test("POST /api/engines/discover returns {found, probed}", async () => {
@@ -777,6 +904,16 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.equal(limited.status, 200);
     assert.equal(limited.json.runs.length, 1);
 
+    const badLimit = await get(srv.base, "/api/runs?limit=abc");
+    assert.equal(badLimit.status, 400, badLimit.text.slice(0, 160));
+    assert.equal(typeof badLimit.json.error, "string");
+    const clampedHigh = await get(srv.base, "/api/runs?limit=1000");
+    assert.equal(clampedHigh.status, 200);
+    assert.ok(clampedHigh.json.runs.length >= 1 && clampedHigh.json.runs.length <= 100, "limit is capped at 100");
+    const clampedLow = await get(srv.base, "/api/runs?limit=0");
+    assert.equal(clampedLow.status, 200);
+    assert.equal(clampedLow.json.runs.length, 1, "limit below 1 is clamped to 1");
+
     const filtered = await get(srv.base, `/api/runs?pipelineId=${ctx.llmPipeline.id}`);
     assert.equal(filtered.status, 200);
     assert.ok(filtered.json.runs.length >= 1);
@@ -940,6 +1077,17 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.equal(loopback.status, 200);
     const sub = await rawRequest(srv.port, { method: "GET", path: "/api/healthz", headers: { Host: `bench.localhost:${srv.port}` } });
     assert.equal(sub.status, 200, "*.localhost should be accepted");
+    const otherLoopback = await rawRequest(srv.port, { method: "GET", path: "/api/healthz", headers: { Host: `127.0.0.2:${srv.port}` } });
+    assert.equal(otherLoopback.status, 200, "127.x.x.x should be accepted");
+    const ipv6 = await rawRequest(srv.port, { method: "GET", path: "/api/healthz", headers: { Host: `[::1]:${srv.port}` } });
+    assert.equal(ipv6.status, 200, "[::1] should be accepted");
+    const evilPost = await rawRequest(srv.port, {
+      method: "POST",
+      path: "/api/pipelines",
+      headers: { Host: "evil.example", "content-type": "application/json", "content-length": 2 },
+      body: "{}",
+    });
+    assert.equal(evilPost.status, 403, "foreign Host must be refused before any route runs");
   });
 });
 
@@ -1032,5 +1180,49 @@ describe("jackfield server (token mode)", { skip }, () => {
 
     const tampered = await get(srv.base, "/api/state", { headers: { cookie: `${cookiePair}x` } });
     assert.equal(tampered.status, 401);
+  });
+
+  test("query-string token is only accepted on GET/HEAD and refusals never echo it", async () => {
+    const authHeaders = { "x-jackfield-token": TOKEN };
+    const postWithQuery = await post(
+      srv.base,
+      `/api/pipelines?token=${TOKEN}`,
+      samplePipeline({ name: "Should not exist" }),
+    );
+    assert.equal(postWithQuery.status, 401, `POST must not authenticate via ?token=, got ${postWithQuery.status}`);
+    assert.equal(typeof postWithQuery.json.error, "string");
+    assert.ok(!postWithQuery.text.includes(TOKEN), "401 body must not echo the token");
+    const refusedCookies = typeof postWithQuery.headers.getSetCookie === "function" ? postWithQuery.headers.getSetCookie() : [];
+    assert.ok(!refusedCookies.some((c) => /^jf_token=/.test(c)), "a refused POST must not set the cookie");
+
+    const putWithQuery = await put(srv.base, `/api/pipelines/pip_0000000000?token=${TOKEN}`, samplePipeline());
+    assert.equal(putWithQuery.status, 401, "PUT must not authenticate via ?token=");
+    const deleteWithQuery = await del(srv.base, `/api/pipelines/pip_0000000000?token=${TOKEN}`);
+    assert.equal(deleteWithQuery.status, 401, "DELETE must not authenticate via ?token=");
+    const deleteRunWithQuery = await del(srv.base, `/api/runs/run_0000000000?token=${TOKEN}`);
+    assert.equal(deleteRunWithQuery.status, 401, "DELETE /api/runs/:id must not authenticate via ?token=");
+
+    const deniedPage = await get(srv.base, "/?token=wrong-token");
+    assert.equal(deniedPage.status, 401);
+    assert.match(deniedPage.headers.get("content-type") || "", /^text\/html/);
+    assert.ok(!deniedPage.text.includes(TOKEN), "401 page must not echo the configured token");
+    assert.ok(!deniedPage.text.includes("wrong-token"), "401 page must not echo the submitted token");
+    const pageCsp = deniedPage.headers.get("content-security-policy") || "";
+    assert.match(pageCsp, /default-src\s+'none'/, "token page CSP should lock the page down");
+    assert.equal(deniedPage.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(deniedPage.headers.get("cache-control"), "no-store");
+    assert.ok(!deniedPage.headers.get("set-cookie"), "a wrong token must not set any cookie");
+
+    // A header-authenticated POST to the same URL works, and the earlier refusals created nothing.
+    const allowedPost = await post(srv.base, `/api/pipelines?token=${TOKEN}`, samplePipeline({ name: "Header wins" }), {
+      headers: authHeaders,
+    });
+    assert.equal(allowedPost.status, 201, allowedPost.text);
+    const list = await get(srv.base, "/api/pipelines", { headers: authHeaders });
+    assert.equal(list.status, 200);
+    const names = list.json.pipelines.map((p) => p.name);
+    assert.ok(names.includes("Header wins"));
+    assert.ok(!names.includes("Should not exist"), "the refused POST must not have created a pipeline");
+    assert.equal((await del(srv.base, `/api/pipelines/${allowedPost.json.pipeline.id}`, { headers: authHeaders })).status, 200);
   });
 });
