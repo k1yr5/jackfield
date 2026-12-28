@@ -2049,3 +2049,56 @@ test("chat reply drafts name the recipient when a participle clause follows the 
   assert.ok(quote.text.includes("Hi Priya, thank you for your note — "));
   assert.ok(!/asking/i.test(quote.text));
 });
+
+test("chat reply drafts drop relative clauses from the recipient and greet a named person", async () => {
+  const client = await demo.chat({ prompt: "Draft a polite reply to a client who is asking for a refund after 40 days" });
+  assert.match(client.text, /^Draft reply\n/);
+  assert.ok(client.text.includes("To a client, thank you for your note — "));
+  assert.ok(!/who is|asking/i.test(client.text));
+  assert.ok(!client.text.includes("a client who"));
+
+  const dana = await demo.chat({ prompt: "Draft a reply to Dana who is asking for an update on the invoice" });
+  assert.ok(dana.text.includes("Hi Dana, thank you for your note — "));
+  assert.ok(!/asking/i.test(dana.text));
+
+  const sam = await demo.chat({ prompt: "Write a reply to Sam, who asked about the invoice" });
+  assert.ok(sam.text.includes("Hi Sam, thank you for the note about the invoice — "));
+
+  // A message that names a relative clause after the greeting still quotes its first sentence.
+  const quoted = await demo.chat({ prompt: "Reply to a client who is asking for a refund after 40 days: The item never arrived." });
+  assert.ok(quoted.text.includes('"The item never arrived."'));
+
+  // Deterministic and honest like every other reply draft.
+  assert.equal(
+    (await demo.chat({ prompt: "Draft a polite reply to a client who is asking for a refund after 40 days" })).text,
+    client.text
+  );
+  assert.equal(client.text.split("built-in demo engine").length - 1, 1);
+});
+
+test("chat treats a closing reply-manner line as the request even with closing punctuation", async () => {
+  const parcel =
+    "Email from a customer: The parcel arrived two days late and the box was crushed. Please advise.\nReply politely.";
+  const res = await demo.chat({ prompt: parcel });
+  assert.match(res.text, /^Draft reply\n/);
+  assert.ok(res.text.includes('"Email from a customer: The parcel arrived two days late and the box was crushed."'));
+  assert.ok(!res.text.includes("Reply politely"));
+  const body = res.text.split("\n\n")[1];
+  assert.equal((body.match(/[.!?]["'”’]?(?=\s|$)/g) || []).length, 3);
+  assert.equal((await demo.chat({ prompt: parcel })).text, res.text);
+
+  for (const prompt of [
+    "The lamp arrived broken yesterday.\nReply briefly.",
+    "The heater is still not working.\nRespond calmly!",
+    "Thanks for the update.\nPlease reply directly.",
+  ]) {
+    const out = await demo.chat({ prompt });
+    assert.match(out.text, /^Draft reply\n/, prompt);
+    assert.ok(!out.text.includes("Gist:"), prompt);
+  }
+
+  // Tone-only lines without a closing punctuation mark keep their previous routing.
+  const plain = await demo.chat({ prompt: "Reply in plain language" });
+  assert.ok(!plain.text.startsWith("Draft reply"));
+  assert.equal(plain.text.split("built-in demo engine").length - 1, 1);
+});

@@ -1141,6 +1141,11 @@ const REPLY_INSTRUCTION = new RegExp(
     ")",
   "i"
 );
+// Closing-line request with only a manner ("…\nReply politely.", "Respond calmly!").
+const TRAILING_REPLY_INSTRUCTION = new RegExp(
+  "^" + REPLY_LEAD + "(?:reply|respond)(?:\\s+all)?" + REPLY_MANNER + "\\s*(?:to|with)?\\s*[.!]?$",
+  "i"
+);
 const WANTS_SUMMARY_SYSTEM =
   /\b(summari[sz]e|summari[sz]ing|summary|summaries|key points|takeaways?|tl;?dr|condense|condensing|digest)\b/i;
 const SUMMARY_TERMS =
@@ -1418,6 +1423,9 @@ function replyAddress(instruction) {
     // "Draft an email to Sam thanking him for the quick turnaround" names Sam; the trailing
     // participle clause describes the message, not the recipient.
     const who = addr[1]
+      // A relative clause describes the recipient, it is not part of the address:
+      // "a client who is asking for a refund" is still "a client".
+      .replace(/\s+(?:who|that|which)\b.*$/i, "")
       .replace(
         /\s+(?:thanking|asking|telling|inviting|apologi[sz]ing|confirming|declining|accepting|updating|reminding|letting|wishing|checking|following\s+up|to\s+thank|to\s+ask|to\s+confirm|to\s+apologi[sz]e)\b.*$/i,
         ""
@@ -2054,7 +2062,11 @@ function buildChatReply(system, prompt) {
   if (systemWantsActions(sys) || promptWantsActions(core)) return actionItemsReply(core);
 
   if (systemWantsReply(sys) || REPLY_INSTRUCTION.test(core)) return replyDraft(p);
-  const replyBody = stripTrailingRequest(p, (line) => REPLY_INSTRUCTION.test(line));
+  // The closing line may be only a manner with a full stop ("Reply politely.", "Respond calmly!").
+  const replyBody = stripTrailingRequest(
+    p,
+    (line) => REPLY_INSTRUCTION.test(line) || TRAILING_REPLY_INSTRUCTION.test(line)
+  );
   if (replyBody) return replyDraft(replyBody);
 
   if (systemWantsSummary(sys) || PROMPT_SUMMARY_REQUEST.test(core)) return summaryReply(p);

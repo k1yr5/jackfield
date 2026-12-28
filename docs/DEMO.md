@@ -95,7 +95,10 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    reads the recipient and topic from it: "Write a reply to Dana about the launch delay" opens
    "Hi Dana, thank you for the note about the launch delay — …", "Reply to J. Smith about the
    invoice." opens "Hi J. Smith, …", a trailing participle clause is dropped so "Draft an email to
-   Sam thanking him for the quick turnaround." opens "Hi Sam, …", and a role recipient keeps its
+   Sam thanking him for the quick turnaround." opens "Hi Sam, …", a relative clause after the
+   recipient is dropped the same way ("Draft a polite reply to a client who is asking for a
+   refund after 40 days" opens "To a client, …", "Draft a reply to Dana who is asking for an
+   update" opens "Hi Dana, …"), and a role recipient keeps its
    wording ("To my landlord,
    thank you for the note about the broken heater — …", "To the team, thank you for your note
    — …"). A trailing request ("… and ask for a follow-up", ", please") is not part of the
@@ -103,7 +106,9 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    keywords. Abbreviations such as "Dr.", "Ms.", "e.g." and single-letter initials do not end a
    sentence, so "Dr. Patel confirmed …" stays one gist sentence. A request can also arrive as the closing line after the
    message ("The lamp arrived broken.\nDraft a reply to the customer."): the last line is treated
-   as the instruction and the content above it is what gets quoted. A greeting or sign-off that
+   as the instruction and the content above it is what gets quoted, including a closing line
+   that only gives a manner, with or without a full stop ("…\nReply politely.", "…\nReply
+   briefly.", "…\nRespond calmly!"). A greeting or sign-off that
    stands on its own line ("Hi Sam,", "Hello,", "Dear Priya,", "Good morning,", "Thanks,") is
    skipped, as is a greeting-only first sentence ("Hello Sam. Our team loved…" quotes "Our team
    loved…"), so the quoted gist is the first real sentence; a greeting inside a full sentence
