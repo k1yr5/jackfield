@@ -3372,6 +3372,28 @@ function headerSafe(value) {
     .trim();
 }
 
+const MAX_FILENAME_LENGTH = 180;
+
+// Keep a client-supplied filename from stretching the Content-Disposition part header without
+// bound. The extension (if short) is preserved so servers that pick a decoder by suffix still
+// recognise the upload; the cut never splits a surrogate pair and never leaves trailing dots
+// or spaces on the stem.
+function capFilename(name) {
+  if (name.length <= MAX_FILENAME_LENGTH) return name;
+  const dot = name.lastIndexOf(".");
+  let ext = "";
+  if (dot > 0 && name.length - dot <= 16) ext = name.slice(dot);
+  const stem = ext ? name.slice(0, dot) : name;
+  let room = MAX_FILENAME_LENGTH - ext.length;
+  if (room > 0) {
+    const last = stem.charCodeAt(room - 1);
+    if (last >= 0xd800 && last <= 0xdbff) room -= 1;
+  }
+  let cut = stem.slice(0, Math.max(1, room)).replace(/[. ]+$/, "");
+  if (!cut) cut = "audio";
+  return cut + ext;
+}
+
 // engine.url may be the server root (http://host:8880), a path prefix (http://host:8880/tts)
 // or already end in /v1. Path prefixes are preserved; /v1 is appended only when missing.
 // People also paste the endpoint a server prints in its UI ("http://localhost:8880/v1/audio/speech",
@@ -3802,7 +3824,7 @@ function buildMultipart(fieldsIn, file) {
   const rawName = String(file.filename == null ? "" : file.filename).trim();
   const baseName = rawName.replace(/^.*[\\/]/, "");
   const leafName = baseName === "." || baseName === ".." ? "" : baseName;
-  const filename = headerSafe(leafName || defaultFilename(mime)) || "audio.wav";
+  const filename = capFilename(headerSafe(leafName || defaultFilename(mime)) || "audio.wav");
 
   // Pick a random boundary that does not occur inside any field value or the file bytes, so a
   // payload can never be mistaken for a part delimiter and truncate or split the upload.

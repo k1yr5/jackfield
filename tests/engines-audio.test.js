@@ -2751,3 +2751,53 @@ test("error previews never cut an astral character in half (no lone surrogates)"
     }
   );
 });
+
+test("buildMultipart: overlong client filenames are capped without losing the extension or splitting a surrogate pair", () => {
+  const bytes = Buffer.from("RIFFdata");
+  const filenameOf = (fields, file) => {
+    const mp = buildMultipart(fields, file);
+    const parts = parseMultipart(mp.body, boundaryOf(mp.contentType));
+    const part = parts.find((p) => p.name === "file");
+    assert.ok(part, "file part present");
+    assert.deepEqual(part.content, bytes, "file bytes are untouched");
+    return part.filename;
+  };
+
+  // 5000-character name with a common audio extension: stem is cut, .mp3 stays.
+  const long = "a".repeat(5000) + ".mp3";
+  const capped = filenameOf({ model: "whisper-1" }, { buffer: bytes, filename: long, mime: "audio/mpeg" });
+  assert.equal(capped.length, 180);
+  assert.equal(capped, "a".repeat(176) + ".mp3");
+
+  // No extension: plain cap at 180.
+  assert.equal(
+    filenameOf({}, { buffer: bytes, filename: "b".repeat(4000), mime: "audio/wav" }),
+    "b".repeat(180)
+  );
+
+  // Exactly at the cap: untouched, including the extension.
+  const exact = "c".repeat(176) + ".wav";
+  assert.equal(filenameOf({}, { buffer: bytes, filename: exact, mime: "audio/wav" }), exact);
+
+  // A dot suffix longer than any real extension counts as part of the stem.
+  const longTail = "d".repeat(10) + "." + "e".repeat(300);
+  assert.equal(filenameOf({}, { buffer: bytes, filename: longTail, mime: "audio/wav" }), longTail.slice(0, 180));
+
+  // An emoji straddling the 176-unit cut is dropped whole instead of leaving half a character.
+  const emojiName = "f".repeat(175) + "\u{1F600}".repeat(10) + ".wav";
+  const emojiOut = filenameOf({}, { buffer: bytes, filename: emojiName, mime: "audio/wav" });
+  assert.equal(emojiOut, "f".repeat(175) + ".wav");
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/.test(emojiOut), false);
+
+  // Trailing dots/spaces left by the cut are trimmed off the stem.
+  const dotted = "g".repeat(190) + "  ..." + ".ogg";
+  const dottedOut = filenameOf({}, { buffer: bytes, filename: dotted, mime: "audio/ogg" });
+  assert.equal(dottedOut, "g".repeat(176) + ".ogg");
+
+  // Client paths are still reduced to the leaf name before the cap; transcribe() reuses this builder.
+  const mp = buildMultipart({ model: "whisper-1" }, { buffer: bytes, filename: "C:\\fakepath\\" + "z".repeat(600) + ".webm", mime: "audio/webm" });
+  const part = parseMultipart(mp.body, boundaryOf(mp.contentType)).find((p) => p.name === "file");
+  assert.equal(part.filename.length, 180);
+  assert.ok(part.filename.endsWith(".webm"));
+  assert.ok(part.filename.startsWith("z"));
+});
