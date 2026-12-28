@@ -459,6 +459,36 @@ curl -s -X POST http://127.0.0.1:4340/api/runs \
 curl -s http://127.0.0.1:4340/api/runs/run_…</code></pre>
             <p class="hint">The reply from <code>POST /api/runs</code> includes the run id. Replace <code>pip_…</code> and <code>run_…</code> with real ids from your own instance. The commands are written for bash or zsh; in PowerShell use <code>curl.exe</code> and put the JSON on one line.</p>
           </section>
+
+          <section class="panel card" aria-labelledby="api-cli-heading">
+            <header class="panel-head">
+              <div>
+                <h2 id="api-cli-heading">CLI flags</h2>
+                <p class="hint">Also available: <code>--open</code>, <code>--no-open</code>, <code>--help</code> and <code>--version</code>. Setting <code>CI</code> or <code>JACKFIELD_NO_OPEN</code> also keeps the browser from opening. A token is generated automatically when <code>--host</code> is not loopback.</p>
+              </div>
+            </header>
+            <div class="table-wrap" role="region" aria-label="CLI flags" tabindex="0">
+              <table class="api-table">
+                <thead>
+                  <tr><th scope="col">Flag</th><th scope="col">Env</th><th scope="col">Meaning</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>--demo</code></td><td>—</td><td>Use the simulated engines; no real engine is contacted.</td></tr>
+                  <tr><td><code>--port &lt;n&gt;</code></td><td><code>JACKFIELD_PORT</code></td><td>HTTP port (default 4340; 0 picks a free port).</td></tr>
+                  <tr><td><code>--host &lt;addr&gt;</code></td><td><code>JACKFIELD_HOST</code></td><td>Bind address (default 127.0.0.1; a non-loopback address needs a token).</td></tr>
+                  <tr><td><code>--token &lt;secret&gt;</code></td><td><code>JACKFIELD_TOKEN</code></td><td>Shared secret enforced on every request.</td></tr>
+                  <tr><td><code>--data &lt;dir&gt;</code></td><td><code>JACKFIELD_DATA</code></td><td>Data directory for the SQLite file and artifacts.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel card" aria-labelledby="api-spec-heading">
+            <header class="panel-head">
+              <h2 id="api-spec-heading">Specifications</h2>
+            </header>
+            <p>The full contract — data shapes, validation limits, runner behaviour, engine adapters and this API — lives in <code>docs/SPEC.md</code> in the repository. Engine notes are in <code>docs/ENGINES.md</code> and the simulated engines are described in <code>docs/DEMO.md</code>.</p>
+          </section>
         </div>
       </section>
     </main>
