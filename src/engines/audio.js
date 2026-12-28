@@ -297,7 +297,9 @@ function decodePreviewText(buf) {
     // fall through to the single-byte view
   }
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
+    // Tolerate a multi-byte character cut in half by the preview window instead of falling
+    // back to Latin-1 and turning the whole readable preview into mojibake.
+    return new TextDecoder("utf-8", { fatal: true }).decode(buf, { stream: true });
   } catch {
     return buf.toString("latin1");
   }

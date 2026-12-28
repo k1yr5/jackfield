@@ -2175,6 +2175,20 @@ test("speak: non-Latin UTF-8 error text under a missing, generic or declared aud
         return true;
       });
 
+      // A long multi-byte page whose 2048-byte preview window cuts through a character keeps a
+      // readable preview instead of falling back to Latin-1 mojibake for the whole page.
+      contentType = null;
+      body = Buffer.from("错".repeat(800), "utf8");
+      assert.ok(body.length > 2048 && body[2047] >= 0x80, "preview window cuts through a UTF-8 sequence");
+      await assert.rejects(speak({ engine, model: "tts-1", text: "hi" }), (err) => {
+        assert.match(err.message, /replied with text instead of audio: 错错错/);
+        const preview = err.message.split("instead of audio: ")[1] || "";
+        assert.ok(preview.startsWith("错".repeat(20)), "preview stays readable UTF-8, got " + JSON.stringify(preview.slice(0, 20)));
+        assert.equal(preview.includes("\u00e9"), false, "no Latin-1 mojibake in the preview");
+        assert.ok(preview.length <= 200, "preview stays bounded");
+        return true;
+      });
+
       // Bytes that are not valid UTF-8 remain binary audio under a generic type.
       contentType = "application/octet-stream";
       body = Buffer.from([0xc3, 0x28, 0xff, 0xfe, 0x00, 0x41, 0x42, 0x43]);
