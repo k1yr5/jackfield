@@ -4354,11 +4354,30 @@ function apiBase(engine) {
   return base;
 }
 
-function errorDetail(raw) {
+// Error payloads seen in the wild: Ollama's {error:"..."}, OpenAI/vLLM's {error:{message:"..."}}
+// and FastAPI-style {detail:"..."} or a validation-error list {detail:[{msg:"..."}]}. A list is
+// joined in order, skipping unusable entries, and bounded before snippet() trims it.
+function detailText(raw) {
   if (typeof raw === "string") return raw.trim();
-  if (raw && typeof raw === "object" && typeof raw.message === "string") return raw.message.trim();
-  if (raw && typeof raw === "object" && typeof raw.detail === "string") return raw.detail.trim();
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    if (typeof raw.message === "string") return raw.message.trim();
+    if (typeof raw.msg === "string") return raw.msg.trim();
+    if (typeof raw.detail === "string") return raw.detail.trim();
+  }
   return "";
+}
+
+function errorDetail(raw) {
+  if (!Array.isArray(raw)) return detailText(raw);
+  let out = "";
+  for (const item of raw) {
+    const piece = detailText(item);
+    if (!piece) continue;
+    const next = out ? `${out}; ${piece}` : piece;
+    if (next.length >= 400) return next.slice(0, 400);
+    out = next;
+  }
+  return out;
 }
 
 // Accepts finite numbers and numeric strings. Booleans, arrays, objects and other non-numeric
@@ -4580,12 +4599,29 @@ function apiBase(engine) {
 }
 
 // Error payloads seen in the wild: Ollama's {error:"..."}, OpenAI/vLLM's {error:{message:"..."}}
-// and FastAPI-style {detail:"..."} (used by several Python servers and local proxies).
-function errorDetail(raw) {
+// and FastAPI-style {detail:"..."} or a validation-error list {detail:[{msg:"..."}]}. A list is
+// joined in order, skipping unusable entries, and bounded before snippet() trims it.
+function detailText(raw) {
   if (typeof raw === "string") return raw.trim();
-  if (raw && typeof raw === "object" && typeof raw.message === "string") return raw.message.trim();
-  if (raw && typeof raw === "object" && typeof raw.detail === "string") return raw.detail.trim();
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    if (typeof raw.message === "string") return raw.message.trim();
+    if (typeof raw.msg === "string") return raw.msg.trim();
+    if (typeof raw.detail === "string") return raw.detail.trim();
+  }
   return "";
+}
+
+function errorDetail(raw) {
+  if (!Array.isArray(raw)) return detailText(raw);
+  let out = "";
+  for (const item of raw) {
+    const piece = detailText(item);
+    if (!piece) continue;
+    const next = out ? `${out}; ${piece}` : piece;
+    if (next.length >= 400) return next.slice(0, 400);
+    out = next;
+  }
+  return out;
 }
 
 // Accepts finite numbers and numeric strings. Booleans, arrays, objects and other non-numeric

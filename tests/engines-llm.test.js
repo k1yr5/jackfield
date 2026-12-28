@@ -1852,6 +1852,68 @@ test("both adapters surface FastAPI-style {detail} error payloads in HTTP 200 re
   );
 });
 
+test("both adapters join FastAPI-style validation detail lists from HTTP 200 replies", async () => {
+  const longDetail = "x".repeat(450);
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/api/tags") {
+        return sendJson(res, 200, {
+          detail: [
+            { loc: ["body", "name"], msg: "  field required  ", type: "missing" },
+            "second detail",
+            { msg: "   " },
+            { message: 7 },
+            null,
+          ],
+        });
+      }
+      if (record.url === "/v1/models") return sendJson(res, 200, { detail: [{ msg: "bad query" }, { msg: "try again" }] });
+      const prompt = record.json.messages[record.json.messages.length - 1].content;
+      if (record.url === "/api/chat") {
+        if (prompt === "long") return sendJson(res, 200, { error: [longDetail, "ignored"] });
+        if (prompt === "junk") return sendJson(res, 200, { detail: [{ foo: "bar" }, null, 7] });
+        return sendJson(res, 200, { error: [{ message: "model is not loaded" }, "pull it first"] });
+      }
+      if (prompt === "long") return sendJson(res, 200, { detail: [longDetail] });
+      if (prompt === "junk") return sendJson(res, 200, { detail: [{ foo: "bar" }, null, 7] });
+      return sendJson(res, 200, { detail: [{ msg: "missing model" }, { message: "and prompt" }] });
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      await assert.rejects(ollama.listModels(engine), (err) => {
+        assert.equal(err.message, "Ollama reported an error: field required; second detail");
+        return true;
+      });
+      await assert.rejects(openai.listModels(engine), (err) => {
+        assert.equal(err.message, "OpenAI-compatible engine reported an error: bad query; try again");
+        return true;
+      });
+      await assert.rejects(ollama.chat({ engine, model: "m", prompt: "short" }), (err) => {
+        assert.equal(err.message, "Ollama reported an error: model is not loaded; pull it first");
+        return true;
+      });
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "short" }), (err) => {
+        assert.equal(err.message, "OpenAI-compatible engine reported an error: missing model; and prompt");
+        return true;
+      });
+      // Long list entries stay bounded like other error details: 200 characters plus an ellipsis.
+      await assert.rejects(ollama.chat({ engine, model: "m", prompt: "long" }), (err) => {
+        assert.equal(err.message, `Ollama reported an error: ${"x".repeat(200)}…`);
+        return true;
+      });
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "long" }), (err) => {
+        assert.equal(err.message, `OpenAI-compatible engine reported an error: ${"x".repeat(200)}…`);
+        return true;
+      });
+      // Lists with no usable text still fall through to the existing shape messages.
+      await assert.rejects(ollama.chat({ engine, model: "m", prompt: "junk" }), /replied without a message \(missing "message" field\)/);
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "junk" }), /replied without choices \(missing "choices" array\)/);
+      assert.equal(requests.length, 8);
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
+
 test("ollama suffix stripping handles chained endpoint suffixes, never eats the whole authority and stays linear on very long URLs (SR-018)", async () => {
   const okTags = new Set(["/llama/api/tags", "/api/tags", "/llama/apiary/api/tags", "/llama/generate/api/tags"]);
   const okChat = new Set(["/llama/api/chat", "/api/chat", "/llama/apiary/api/chat", "/llama/generate/api/chat"]);
