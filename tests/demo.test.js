@@ -1420,3 +1420,54 @@ test("chat action items drop a leading greeting from the extracted task", async 
   assert.ok(bullet.text.includes("3. We must review the budget tomorrow"));
   assert.equal((await demo.chat({ prompt: "Action items:\n- Hi Sam, please send the deck by Friday" })).text.split("\n")[1], "1. Please send the deck by Friday");
 });
+
+test("chat question answers adapt their thoughts to comparison and factual questions", async () => {
+  const compare = await demo.chat({ prompt: "What is the difference between a router and a modem?" });
+  assert.match(compare.text, /^Your question touches on router and modem, /);
+  const firstLine = compare.text.split("\n")[0];
+  assert.ok(firstLine.includes("Since this is a comparison, judge router and modem against the same few criteria"), firstLine);
+  assert.ok(!/\b(?:difference|between|versus)\b/i.test(firstLine), "comparison filler stays out of the opening");
+  assert.ok(compare.text.includes("- Router: note what it is best at"));
+  assert.ok(compare.text.includes("weigh router and modem against each point"));
+  assert.ok(!compare.text.includes("A useful way to approach it"));
+  assert.equal(compare.text.split(DEMO_NOTE).length - 1, 1);
+  assert.equal((await demo.chat({ prompt: "What is the difference between a router and a modem?" })).text, compare.text);
+
+  const why = await demo.chat({ prompt: "Why is the sky blue?" });
+  assert.match(why.text, /^Your question touches on sky and blue, /);
+  assert.ok(why.text.includes("This reads as a factual prompt"));
+  assert.ok(why.text.includes("explain sky step by step"));
+  assert.ok(why.text.includes("- Blue: the detail or everyday example"));
+  assert.ok(!why.text.includes("A useful way to approach it"));
+  assert.equal(why.text.split(DEMO_NOTE).length - 1, 1);
+
+  const mechanism = await demo.chat({ prompt: "How does a heat pump work?" });
+  assert.ok(mechanism.text.includes("This reads as a factual prompt"));
+  assert.ok(mechanism.text.includes("connect it to pump"));
+
+  // Advice questions keep the goal-first structure even when they start with a question word.
+  for (const prompt of [
+    "How do I brew better pour-over coffee at home?",
+    "How can I answer customer emails faster?",
+    "What is a good way to keep patch cables tidy on a small bench?",
+    "Is a heat pump worth it in winter?",
+  ]) {
+    const advice = await demo.chat({ prompt });
+    assert.ok(advice.text.includes("A useful way to approach it is to name the goal first"), prompt);
+    assert.ok(!advice.text.includes("This reads as a factual prompt"), prompt);
+    assert.ok(!advice.text.includes("Since this is a comparison"), prompt);
+    assert.equal(advice.text.split(DEMO_NOTE).length - 1, 1, prompt);
+  }
+});
+
+test("transcribe does not repeat a lone topic keyword when the filename gives just one", async () => {
+  const res = await demo.transcribe({ file: { buffer: Buffer.alloc(96000), filename: "standup.ogg" } });
+  assert.ok(res.text.includes('"Standup"'));
+  assert.ok(!/"Standup"[^"]*\bstandup\b[^"]*\bstandup\b/i.test(res.text));
+  assert.ok(res.text.includes('"Standup"'));
+  assert.match(res.text, /(?:about|on) standup/);
+  assert.match(res.text, /the next steps/);
+  assert.ok((res.text.match(/\bstandup\b/gi) || []).length <= 2, "the topic is not echoed in every sentence");
+  const again = await demo.transcribe({ file: { buffer: Buffer.alloc(96000), filename: "standup.ogg" } });
+  assert.equal(again.text, res.text);
+});

@@ -133,6 +133,13 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    "What's the difference between HTTP and HTTPS?" answers about `http` and `https`, and "What
    is a good way to keep patch cables tidy on a small bench?" answers about `patch`, `cables`,
    `tidy` and `small`.
+   The three structured thoughts follow the shape of the opening line: a comparison ("difference
+   between X and Y", "compare X vs Y", "which is better") judges both sides against the same
+   criteria ("judge router and modem against the same few criteria"), and a factual prompt ("Why
+   is the sky blue?", "How does a heat pump work?", "When does the workshop open?") says so and
+   sketches an explanation instead of a goal-setting exercise. Advice questions ("How do I …",
+   "Should I …", "What is a good way to …", "Is X worth it …") keep the goal-first structure, and
+   comparison filler (`between`, `difference`, `versus`) never appears in the opening line.
 5. **Anything else** — a short structured take with the first substantive sentence (list
    markers and heading or label lines such as "Meeting notes" or "Attendees: Ana, Bo" are
    skipped while later sentences remain), theme keywords and a suggested next step. List
@@ -159,8 +166,9 @@ with three bullet points.").
 - The filename becomes a readable title (`voice-memo-2.wav` → `Voice memo 2`,
   `Quarterly_Budget_Review.m4a` → `Quarterly budget review`, camelCase is split too).
 - The transcript starts with `Transcript (demo):`, opens by naming the title and length, then
-  adds two sentences about the memo topic using keywords from the filename. Generic names like
-  `voice-memo-2` get a neutral recap instead.
+  adds two sentences about the memo topic using keywords from the filename (with only one topic
+  keyword, the middle sentence refers to "the next steps" instead of echoing it). Generic names
+  like `voice-memo-2` get a neutral recap instead.
 - `language` is accepted for signature parity and does not change the output.
 - `model` defaults to `demo-whisper-1`; a supplied model name is echoed back.
 

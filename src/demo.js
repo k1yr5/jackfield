@@ -626,6 +626,32 @@ function summaryReply(prompt) {
   );
 }
 
+// Shape of a question, so the structured thoughts fit what is being asked instead of repeating
+// one generic take on every prompt. Only the opening line decides.
+// - comparison: "difference between X and Y", "compare X vs Y", "which is better"
+// - factual: "why …", "what is …", "how does …", "when …" that does not ask for advice or a plan
+// - advice: everything else ("how do I …", "should I …", "what is a good way to …")
+function questionShape(prompt) {
+  const first = cleanText(prompt).split(/\n/).map((l) => l.trim()).find(Boolean) || "";
+  const q = collapse(first).toLowerCase();
+  if (
+    /\b(?:difference between|differences?|differ|compare|comparison|versus|vs\.?|better than|worse than|which is (?:better|faster|cheaper|safer|easier|more))\b/.test(
+      q
+    )
+  ) {
+    return "comparison";
+  }
+  const goalOrAdvice =
+    /\b(?:should|could|would|ideas?|suggest\w*|recommend\w*|tips?|advice|help\s+me|how\s+to|how\s+(?:do|can|could|should|would)\s+(?:i|we|you)|start|begin|improve|improving|fix|choose|pick|plan|planning|make|making|get|getting|keep|keeping|avoid|deal|good way|best way|worth it)\b/.test(
+      q
+    );
+  const factualLead =
+    /^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\s+)*(?:why|when|where|who|whom|whose|what\s+(?:is|are|was|were|does|causes|happens|makes)|how\s+(?:does|do|did|is|are)\b|is|are|does|do|did)\b/.test(
+      q
+    );
+  return factualLead && !goalOrAdvice ? "factual" : "advice";
+}
+
 function questionReply(prompt) {
   const kws = keywords(prompt, 4);
   const k1 = kws[0] || "the main goal";
@@ -634,14 +660,40 @@ function questionReply(prompt) {
   const s1 = kws.length
     ? `Your question touches on ${listWords(kws)}, and the short answer is that it depends on what you want the outcome to be.`
     : "Your question is broad, and the short answer is that it depends on what you want the outcome to be.";
-  const s2 =
-    "A useful way to approach it is to name the goal first, then test the simplest option that could get you there.";
-  const bullets = [
-    `- ${capitalize(k1)}: decide what a good result looks like for this part before comparing options.`,
-    `- ${capitalize(k2)}: start with the simplest approach, change one thing at a time, and note what shifts.`,
-    `- ${capitalize(k3)}: keep the real constraints (time, cost, information) visible while you decide.`,
-  ];
-  const s3 = `Putting it together: begin with ${k1}, use what you learn to refine ${k2}, and revisit ${k3} once you have a concrete result.`;
+  const shape = questionShape(prompt);
+  let s2;
+  let bullets;
+  let s3;
+  if (shape === "comparison") {
+    // Keep "between", "difference" and "versus" out of this sentence: they are filler, not topics.
+    s2 =
+      kws.length >= 2
+        ? `Since this is a comparison, judge ${k1} and ${k2} against the same few criteria instead of each one on its own.`
+        : "Since this is a comparison, judge the choices against the same few criteria instead of each one on its own.";
+    bullets = [
+      `- ${capitalize(k1)}: note what it is best at, and where it falls short.`,
+      `- ${capitalize(k2)}: ask the same two questions of the other side so the comparison stays fair.`,
+      `- ${capitalize(k3)}: decide which of those differences actually matters for your situation.`,
+    ];
+    s3 = `Putting it together: list what matters most to you, weigh ${k1} and ${k2} against each point, and let the strongest fit decide.`;
+  } else if (shape === "factual") {
+    s2 = `This reads as a factual prompt, so the short answer depends on the detail itself: a real model would explain ${k1} step by step and then give one concrete example.`;
+    bullets = [
+      `- ${capitalize(k1)}: the key idea to explain first, in one plain sentence.`,
+      `- ${capitalize(k2)}: the detail or everyday example that makes it click.`,
+      `- ${capitalize(k3)}: a common misconception worth ruling out.`,
+    ];
+    s3 = `Putting it together: start from ${k1}, connect it to ${k2}, and check the explanation against ${k3}.`;
+  } else {
+    s2 =
+      "A useful way to approach it is to name the goal first, then test the simplest option that could get you there.";
+    bullets = [
+      `- ${capitalize(k1)}: decide what a good result looks like for this part before comparing options.`,
+      `- ${capitalize(k2)}: start with the simplest approach, change one thing at a time, and note what shifts.`,
+      `- ${capitalize(k3)}: keep the real constraints (time, cost, information) visible while you decide.`,
+    ];
+    s3 = `Putting it together: begin with ${k1}, use what you learn to refine ${k2}, and revisit ${k3} once you have a concrete result.`;
+  }
   return `${s1} ${s2}\n\n${bullets.join("\n")}\n\n${s3}\n\n${DEMO_NOTE_QUESTION}`;
 }
 
@@ -916,8 +968,8 @@ function buildTranscript(filename, durationSec) {
   let closing;
   if (kws.length) {
     const k1 = kws[0];
-    const k2 = kws[1] || k1;
-    const kLast = kws[kws.length - 1];
+    const k2 = kws[1] || "the next steps";
+    const kLast = kws.length > 1 ? kws[kws.length - 1] : "the topic";
     const topics = listWords(kws.slice(0, 3));
     const middles = [
       `The main point is that progress on ${k1} is steady, though a few details around ${k2} still need a decision before the next check-in.`,
