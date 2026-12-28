@@ -2102,3 +2102,66 @@ test("chat treats a closing reply-manner line as the request even with closing p
   assert.ok(!plain.text.startsWith("Draft reply"));
   assert.equal(plain.text.split("built-in demo engine").length - 1, 1);
 });
+
+test("chat extracts action items after a heading or request with inline content", async () => {
+  for (const prompt of [
+    "Please make a list of the action items from this: - Ana will send the deck\n- Bo should book the room",
+    "Action items: - Ana will send the deck\n- Bo should book the room",
+    "Here are the action items: - Ana will send the deck\n- Bo should book the room",
+  ]) {
+    const res = await demo.chat({ prompt });
+    const numbered = res.text.split("\n").filter((l) => /^\d+\. /.test(l));
+    assert.deepEqual(numbered, ["1. Ana will send the deck", "2. Bo should book the room"], prompt);
+    assert.ok(!/Please make|Here are|Action items: -|Tasks: -/.test(res.text), prompt);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+
+  // A bare "Tasks:" heading with inline bullets, and inline numbered runs after a heading.
+  const tasks = await demo.chat({ prompt: "Tasks: - send invoice\n- book venue" });
+  const taskItems = tasks.text.split("\n").filter((l) => /^\d+\. /.test(l));
+  assert.deepEqual(taskItems, ["1. send invoice", "2. book venue"]);
+  assert.ok(!tasks.text.includes("Tasks:"));
+
+  const inlineNumbers = await demo.chat({ prompt: "Action items: 1. Ana will send the deck 2. Bo should book the room" });
+  const numbered = inlineNumbers.text.split("\n").filter((l) => /^\d+\. /.test(l));
+  assert.deepEqual(numbered, ["1. Ana will send the deck", "2. Bo should book the room"]);
+  assert.ok(!inlineNumbers.text.includes("deck 2."));
+
+  // A request followed by colon and plain task sentences splits them cleanly too.
+  const sentences = await demo.chat({
+    prompt: "Please extract tasks from this: Ana will send the deck. Bo should book the room.",
+  });
+  const sentenceItems = sentences.text.split("\n").filter((l) => /^\d+\. /.test(l));
+  assert.deepEqual(sentenceItems, ["1. Ana will send the deck.", "2. Bo should book the room."]);
+  assert.ok(!sentences.text.includes("Please extract"));
+});
+
+test("chat recognises reply-to-a-person system rules without hijacking generic reply rules", async () => {
+  for (const system of ["Reply to Sam", "Reply to Dana and Bo.", "You are a helpful assistant. Reply to Sam."]) {
+    const res = await demo.chat({ system, prompt: "Thanks for the update." });
+    assert.match(res.text, /^Draft reply\n/, system);
+    assert.ok(res.text.includes('"Thanks for the update."'), system);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, system);
+    assert.equal((await demo.chat({ system, prompt: "Thanks for the update." })).text, res.text, `deterministic for: ${system}`);
+  }
+  const styleOnly = await demo.chat({
+    system: "Reply to the user's questions in a friendly tone.",
+    prompt: "What is a patch panel?",
+  });
+  assert.match(styleOnly.text, /^Your question touches on /);
+  assert.ok(!styleOnly.text.startsWith("Draft reply"));
+  assert.equal(styleOnly.text.split("built-in demo engine").length - 1, 1);
+});
+
+test("chat treats 'is it worth doing' questions as advice rather than facts", async () => {
+  for (const prompt of ["Is it worth buying a standing desk?", "Is it worth getting a second monitor?"]) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Your question touches on /, prompt);
+    assert.ok(!res.text.includes("reads as a factual prompt"), prompt);
+    assert.ok(res.text.includes("A useful way to approach it"), prompt);
+    assert.ok(res.text.includes(DEMO_NOTE), prompt);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+});

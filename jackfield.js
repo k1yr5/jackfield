@@ -1082,10 +1082,11 @@ const ACTION_STATE = new RegExp(
 );
 const ACTION_WHAT_DO =
   /^(?:what|which)\s+(?:action items?|action points?|tasks?|to-?dos?|next steps?)\s+(?:do|did|should|remain|need|have|still)\b[^?\n]*\??$/i;
-// A bare heading such as "Action items?" or "Tasks from Friday?" is a direct ask too.
+// A bare heading such as "Action items?" or "Tasks from Friday?" (or "Tasks:" alone on a line,
+// followed by notes) is a direct ask too.
 const ACTION_BARE_ASK = new RegExp(
   "^(?:(?:the|any|our|my|your|all|key|main)\\s+)?(?:action items?|action points?|tasks?|to-?dos?|next steps?)" +
-    "(?:\\s+(?:from|for|of|in|on|after|regarding)\\b[^?\\n]{0,40})?\\s*\\??$",
+    "(?:\\s+(?:from|for|of|in|on|after|regarding)\\b[^?\\n]{0,40})?\\s*(?:\\??|:)\\s*$",
   "i"
 );
 const ACTION_ANY = new RegExp(
@@ -1329,8 +1330,46 @@ function extractActionItems(prompt) {
   return items;
 }
 
+// A heading or request split by a colon with inline content ("Please make a list of the action
+// items from this: - Ana will send the deck", "Action items: - Ana …", "Tasks: - send invoice")
+// names the task on the first line; the content after the colon is what should be extracted.
+const ACTION_HEADING_ONLY = new RegExp(
+  "^(?:(?:the|these|our|my|your|all|key|main|here\\s+(?:are|is)|below\\s+(?:are|is))\\s+)*" +
+    "(?:action items?|action points?|tasks?|to-?dos?|to-?do lists?|task lists?|next steps?)" +
+    "(?:\\s+(?:from|for|of|in|on|after|regarding)\\b[^:\\n]{0,50})?$",
+  "i"
+);
+
+function actionLeadMatch(line) {
+  const first = cleanText(line).trim();
+  if (!first || isBulletLine(first)) return null;
+  const m = first.match(/^([^:]{1,160}):\s*(.*)$/);
+  if (!m) return null;
+  const prefix = m[1].trim();
+  const rest = m[2].trim();
+  if (!rest) return null;
+  if (!WANTS_ACTIONS.test(prefix) && !ACTION_HEADING_ONLY.test(prefix)) return null;
+  return { prefix, rest };
+}
+
+function stripActionLeadInstruction(prompt) {
+  const lines = cleanText(prompt).replace(/\r/g, "").split("\n");
+  let idx = 0;
+  while (idx < lines.length && !lines[idx].trim()) idx++;
+  if (idx >= lines.length) return prompt;
+  const lead = actionLeadMatch(lines[idx]);
+  if (!lead) return prompt;
+  let replacement = lead.rest;
+  // An inline numbered run after the heading ("Action items: 1. … 2. …") becomes separate lines.
+  if (/^\d{1,2}[.)]\s+\S/.test(replacement)) {
+    replacement = replacement.replace(/\s+(?=\d{1,2}[.)]\s+\S)/g, "\n");
+  }
+  lines[idx] = replacement;
+  return lines.join("\n");
+}
+
 function actionItemsReply(prompt) {
-  const items = extractActionItems(prompt);
+  const items = extractActionItems(stripActionLeadInstruction(prompt));
   const body = items.length
     ? items.map((item, i) => `${i + 1}. ${item}`).join("\n")
     : "No clear action items were found in the notes.";
@@ -1664,7 +1703,7 @@ function questionShape(prompt) {
         "how\\s+(?:do|can|could|should|would)\\s+(?:i|we|you)|" +
         "where\\s+(?:can|could|should|would)\\s+(?:i|we|you)\\b|" +
         `(?:good|best|simple|easy|quick|great|nice|cheap|safe|healthy|effective)\\s+${qualifier}|` +
-        "worth it|(?:is|would)\\s+(?:it|this|that)\\s+better\\s+(?:to|for))\\b"
+        "worth (?:it|buying|getting|doing|the|a|an)|(?:is|would)\\s+(?:it|this|that)\\s+better\\s+(?:to|for))\\b"
     ).test(q);
   const factualLead =
     /^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\s+)*(?:why|when|where|who|whom|whose|what(?:'s|\s+(?:is|are|was|were|does|causes|happens|makes))|how(?:'s|\s+(?:does|do|did|is|are)\b)|is|are|does|do|did|explain|describe|tell\s+me\s+about|walk\s+me\s+through)\b/.test(
@@ -1870,7 +1909,8 @@ function promptWantsActions(prompt) {
     ACTION_STATE.test(firstLine) ||
     ACTION_WHAT_DO.test(firstLine) ||
     ACTION_BARE_ASK.test(firstLine) ||
-    ACTION_ANY.test(firstLine);
+    ACTION_ANY.test(firstLine) ||
+    Boolean(actionLeadMatch(firstLine));
   if (!directAsk && !WANTS_ACTIONS.test(prompt)) return false;
   if (!looksLikeQuestion(prompt)) return true;
   if (directAsk) return true;
@@ -1931,8 +1971,12 @@ function systemWantsActions(system) {
   }
   return false;
 }
+// "Reply to Sam" / "Reply to Dana and Bo" name a real recipient, so a reply draft is the task;
+// generic style rules such as "Reply to the user's questions" stay excluded above.
+const WANTS_REPLY_TO_NAME = /\b[Rr]eply\s+to\s+(?:[A-Z][\w'-]+(?:\s+[A-Z][\w'-]+){0,2})\b/;
 function systemWantsReply(system) {
   for (const clause of systemClauses(system)) {
+    if (WANTS_REPLY_TO_NAME.test(clause)) return true;
     const decline = DECLINES_REPLY_CLAUSE.exec(clause);
     if (decline) {
       if (!WANTS_REPLY_SYSTEM.test(clause.slice(0, decline.index))) continue;

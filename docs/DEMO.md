@@ -75,7 +75,12 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    question. Direct asks ("What are the action items?", "Can you list action items from these
    notes?", "Could you extract key tasks?", "Which tasks are still open?", "Do we have any
    action items?", a bare heading like "Action items?" or "Tasks from Friday?" followed by notes)
-   and notes opening with a non-question heading plus task lines still extract. Markdown
+   and notes opening with a non-question heading plus task lines still extract. A heading or
+   request whose content starts on the same line after a colon works the same way:
+   `Please make a list of the action items from this: - Ana will send the deck` (with more bullets
+   below), `Action items: - Ana will send the deck`, a bare `Tasks:` heading followed by bullets,
+   and an inline numbered run such as `Action items: 1. Ana will send the deck 2. Bo should book
+   the room` all extract only the items after the colon. Markdown
    emphasis and inline code markers are dropped from each item (`- **Send the invoice** by
    Friday` → `Send the invoice by Friday`, `- [ ] Book the venue` → `Book the venue`) and
    markdown headings such as `## Standup` are skipped. A greeting addressed to a reader at the
@@ -84,7 +89,8 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    (`Hello kitty stickers should be ordered`) is left alone.
 2. **Draft reply** — if the system prompt describes reply drafting ("You draft email replies",
    "You reply to customer emails", "Write a calm reply to the message", "Turn this message into a
-   polite reply", "Rewrite the customer's note as a short reply"), or the prompt itself
+   polite reply", "Rewrite the customer's note as a short reply", or names a person to reply to such
+   as "Reply to Sam" or "Reply to Dana and Bo"), or the prompt itself
    asks for a reply, email or message ("Reply to Sam: …", "Write a short, calm reply to …",
    "Please draft an email to …", "Help me write a reply to …", "Reply in a friendly tone to this
    customer email: …", "Reply briefly to this: …"), it drafts a calm three-sentence
@@ -167,7 +173,7 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    "Describe how …", "Walk me through …") says so and sketches
    an explanation instead of a goal-setting exercise. Advice questions ("How do I …", "Should
    I …", "What is a good way to …", "What is a good subject line …", "Where is a good place to
-   …", "Is X worth it …", "Explain how to …") keep the goal-first structure, and so do
+   …", "Is X worth it …", "Is it worth buying …", "Explain how to …") keep the goal-first structure, and so do
    questions framed around the asker with a generic action verb ("How do I start …",
    "Where can I get …", "What is a simple way to plan my week?", "What's a good way to …"). A plain third-person factual
    question stays factual even when it names one of those verbs ("When did the internet start?",
