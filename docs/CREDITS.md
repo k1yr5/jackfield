@@ -1,0 +1,17 @@
+# Artwork & credits
+
+jackfield is released under the MIT License (see `LICENSE`). The illustrations in `docs/assets/`
+were created for this project and are distributed under the same license.
+
+| Asset | Size | Use |
+| --- | --- | --- |
+| `docs/assets/hero.png` | 1280 × 720 | README top banner: putty-cream workbench with patch panel, lamp, mugs and notebook |
+| `docs/assets/social-preview.png` | 1200 × 630 | Social preview card: clean putty-cream title zone on the left, patch-panel close-up on the right |
+| `docs/assets/illustrations/loop.png` | 1200 × 800 | Single braided orange patch cable looping across putty-cream paper |
+
+Art direction palette: putty `#EFEAE1`, ink `#1C1B18`, signal orange `#E4572E`, teal `#1E7F78`,
+mustard `#D9A21B`, blue `#4C7FB8`.
+
+Product screenshots under `docs/screenshots/` are captures of jackfield running in demo mode.
+Demo-mode image and audio artifacts are produced locally by the built-in demo engines described in
+`docs/DEMO.md`; they are not part of `docs/assets/`.
