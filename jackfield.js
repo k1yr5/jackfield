@@ -4685,6 +4685,19 @@ const SECURITY_HEADERS = {
 };
 
 const ARTIFACT_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+// The token form page has no scripts and uses one inline <style> block, so it needs its own
+// policy instead of the app's `style-src 'self'` (which would leave it unstyled).
+const TOKEN_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+// Path segments are never percent-encoded for the ids this server issues, so malformed
+// encoding (e.g. "%E0%A4%A") is simply an unknown id instead of a 500 from URIError.
+function decodeSegment(segment) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
 
 function defaultUi() {
   return {
@@ -5254,7 +5267,7 @@ function createJackfield(config = {}) {
       return sendJson(res, 200, { found, probed: result.probed, added });
     }
     if (parts[1] === "engines" && parts.length === 3) {
-      const id = decodeURIComponent(parts[2]);
+      const id = decodeSegment(parts[2]);
       const existing = store.getEngine(id);
       if (method === "PATCH") {
         if (!existing) throw new HttpError(404, "No engine with that id.");
@@ -5285,7 +5298,7 @@ function createJackfield(config = {}) {
       }
     }
     if (parts[1] === "engines" && parts.length === 4 && parts[3] === "refresh" && method === "POST") {
-      const id = decodeURIComponent(parts[2]);
+      const id = decodeSegment(parts[2]);
       const existing = store.getEngine(id);
       if (!existing) throw new HttpError(404, "No engine with that id.");
       await readRawBody(req, 1024).catch(() => null);
@@ -5302,7 +5315,7 @@ function createJackfield(config = {}) {
       return sendJson(res, 201, { pipeline });
     }
     if (parts[1] === "pipelines" && parts.length === 3) {
-      const id = decodeURIComponent(parts[2]);
+      const id = decodeSegment(parts[2]);
       const existing = store.getPipeline(id);
       if (method === "GET") {
         if (!existing) throw new HttpError(404, "No pipeline with that id.");
@@ -5321,7 +5334,7 @@ function createJackfield(config = {}) {
       }
     }
     if (parts[1] === "pipelines" && parts.length === 4 && parts[3] === "duplicate" && method === "POST") {
-      const id = decodeURIComponent(parts[2]);
+      const id = decodeSegment(parts[2]);
       const existing = store.getPipeline(id);
       if (!existing) throw new HttpError(404, "No pipeline with that id.");
       await readRawBody(req, 1024).catch(() => null);
@@ -5371,7 +5384,7 @@ function createJackfield(config = {}) {
       return sendJson(res, 200, { runs });
     }
     if (parts[1] === "runs" && parts.length === 3) {
-      const id = decodeURIComponent(parts[2]);
+      const id = decodeSegment(parts[2]);
       const run = store.getRun(id);
       if (!run) throw new HttpError(404, "No run with that id.");
       if (method === "GET") return sendJson(res, 200, { run });
@@ -5382,7 +5395,7 @@ function createJackfield(config = {}) {
       }
     }
     if (parts[1] === "runs" && parts.length === 4 && parts[3] === "cancel" && method === "POST") {
-      const id = decodeURIComponent(parts[2]);
+      const id = decodeSegment(parts[2]);
       const run = store.getRun(id);
       if (!run) throw new HttpError(404, "No run with that id.");
       await readRawBody(req, 1024).catch(() => null);
@@ -5412,7 +5425,7 @@ function createJackfield(config = {}) {
       return sendJson(res, 201, { artifact: publicArtifact(artifact) });
     }
     if (parts[1] === "artifacts" && parts.length === 3 && method === "GET") {
-      const id = decodeURIComponent(parts[2]);
+      const id = decodeSegment(parts[2]);
       const found = artifacts.read(id);
       if (!found) throw new HttpError(404, "No artifact with that id.");
       const a = found;
@@ -5514,7 +5527,7 @@ function createJackfield(config = {}) {
     const auth = authenticate(req, url, method);
     if (!auth.ok) {
       if (isApi) return sendJson(res, 401, { error: "A token is required." });
-      return send(res, 401, tokenPage(auth.hadQueryToken ? "That token is not right." : null), { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      return send(res, 401, tokenPage(auth.hadQueryToken ? "That token is not right." : null), { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": TOKEN_PAGE_CSP });
     }
     if (auth.viaQuery) {
       const clean = new URL(url.toString());
