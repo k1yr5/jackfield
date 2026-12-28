@@ -109,7 +109,7 @@ case "${1:-}" in
 esac
 
 case "$VERSION" in
-	'' | . | .. | *[!A-Za-z0-9._-]*)
+	'' | . | .. | *..* | *[!A-Za-z0-9._-]*)
 		fail "VERSION must be a tag or branch name made of letters, digits, '.', '_' or '-' (got '$VERSION')."
 		;;
 esac

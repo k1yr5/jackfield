@@ -348,6 +348,18 @@ jobs:
             exit 1
           fi
           test ! -e "$tmp/evil"
+          # ".." is refused anywhere in VERSION, not only as the whole value, and nothing is
+          # downloaded or created when it is rejected.
+          for bad_version in 'v1..v2' 'release..candidate' '..' 'a/b' 'bad tag'; do
+            if PATH="$stub_path" FAKE_CURL_LOG="$tmp/badversion-curl.log" VERSION="$bad_version" \
+              DEST="$tmp/badversion" sh scripts/install.sh >"$tmp/badversion.log" 2>&1; then
+              echo "::error::installer accepted VERSION='$bad_version'"
+              exit 1
+            fi
+            grep -q 'VERSION must be' "$tmp/badversion.log"
+            test ! -e "$tmp/badversion"
+            test ! -e "$tmp/badversion-curl.log"
+          done
           echo "installer: install, directory DEST, SHA256 verify/reject, failed download, Node gate OK"
 
       - name: Exercise the installer wget fallback (no curl on PATH)
@@ -614,7 +626,7 @@ jobs:
           persist-credentials: false
 
       - name: Build image
-        run: docker build --tag jackfield:ci .
+        run: docker build --pull --tag jackfield:ci .
 
       - name: Check image contents and runtime settings
         shell: bash
