@@ -396,7 +396,7 @@ function createJackfield(config = {}) {
 
   store.seedIfEmpty(starters());
   if (cfg.demo && store.listEngines().length === 0) {
-    store.addEngine({ kind: "demo", name: "Demo engines", url: "", config: {} });
+    store.addEngine({ kind: "demo", name: "Demo engines", url: "", config: { defaultModel: "" } });
   }
 
   const state = {

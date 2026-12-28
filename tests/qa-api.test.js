@@ -3,8 +3,7 @@
 // qa-api regression suite: drives the real single-file bundle (`jackfield.js`) over HTTP.
 // Every test here maps to a check in research/jackfield/qa-api.md. Tests marked `skip` with a
 // TODO describe real divergences that are still open in src/ (fixing the product turns them on).
-// F-13 (engine objects carry an extra createdAt from src/store.js) stays open and skipped: F-14
-// added below for the seeded demo engine's config ({} instead of the SPEC's {defaultModel:""}).
+// F-13 (engine views leaked createdAt) and F-14 (demo seed config {}) are both fixed and enabled.
 // Shift 2026-12-28 (late pass, main @ 489a1d1): whole checklist re-probed live on the bundle,
 // nothing new broke; F-09/F-11/F-12 fixed, open items are F-13 and F-14 (both low).
 // Shift 2026-12-28 (final pass, main @ d6ce243): stt language 17..80 now works, everything else
@@ -916,12 +915,10 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
     }
   });
 
-// Regression (F-14, open): SPEC §8 / §10 seed the demo engine as {kind:"demo", name:"Demo engines",
-// url:"", config:{defaultModel:""}}; src/server.js currently seeds config: {} (functionally the
-// same, defaults resolve at run time, but /api/state and /api/engines report the empty object).
+// Regression (F-14, fixed): SPEC §8 / §10 seed the demo engine as {kind:"demo", name:"Demo engines",
+// url:"", config:{defaultModel:""}}.
 await t.test(
   "engines: seeded demo engine carries the SPEC config {defaultModel: \"\"}",
-  { skip: "TODO qa-api: src/server.js demo seed uses config: {} instead of {defaultModel:\"\"} (low); see research/jackfield/qa-api.md F-14" },
   async () => {
     for (const route of ["/api/state", "/api/engines"]) {
       const res = await request(srv.port, "GET", route);
