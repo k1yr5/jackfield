@@ -158,7 +158,12 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    workshop open?", "Explain why …", "Describe how …", "Walk me through …") says so and sketches
    an explanation instead of a goal-setting exercise. Advice questions ("How do I …", "Should
    I …", "What is a good way to …", "What is a good subject line …", "Where is a good place to
-   …", "Is X worth it …", "Explain how to …") keep the goal-first structure. Comparison filler
+   …", "Is X worth it …", "Explain how to …") keep the goal-first structure, and so do
+   questions framed around the asker with a generic action verb ("How do I start …",
+   "Where can I get …", "What is a simple way to plan my week?"). A plain third-person factual
+   question stays factual even when it names one of those verbs ("When did the internet start?",
+   "How do plants get water?", "How do magnets make electricity?", "Why does my phone get
+   hot?"). Comparison filler
    (`between`, `difference`, `differences`, `differ`, `versus`), framing words (`main`, `key`,
    `top`) and weak lead-ins (`walk`, `through`, `near`) never appear in the opening line.
    Questions that need live facts ("What time is it in Tokyo right now?", "What's the weather in

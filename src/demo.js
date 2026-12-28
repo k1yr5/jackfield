@@ -760,15 +760,34 @@ function questionShape(prompt) {
   if (COMPARISON_QUESTION.test(q)) {
     return "comparison";
   }
+  const qualifier =
+    "(?:way|place|time|option|choice|idea|subject|name|title|approach|tool|strategy|routine|method|routine)";
   const goalOrAdvice =
-    /\b(?:should|could|would|ideas?|suggest\w*|recommend\w*|tips?|advice|help\s+me|how\s+to|how\s+(?:do|can|could|should|would)\s+(?:i|we|you)|start|begin|improve|improving|fix|choose|pick|plan|planning|make|making|get|getting|keep|keeping|avoid|deal|good\s+(?:way|place|time|option|choice|idea|subject|name|title|approach|tool|strategy|routine)|best\s+(?:way|place|time|option|choice|idea|subject|name|title|approach|tool|strategy|routine)|worth it|(?:is|would)\s+(?:it|this|that)\s+better\s+(?:to|for))\b/.test(
-      q
-    );
+    new RegExp(
+      "\\b(?:should|could|would|ideas?|suggest\\w*|recommend\\w*|tips?|advice|help\\s+me|how\\s+to|" +
+        "how\\s+(?:do|can|could|should|would)\\s+(?:i|we|you)|" +
+        "where\\s+(?:can|could|should|would)\\s+(?:i|we|you)\\b|" +
+        `(?:good|best|simple|easy|quick|great|nice|cheap|safe|healthy|effective)\\s+${qualifier}|` +
+        "worth it|(?:is|would)\\s+(?:it|this|that)\\s+better\\s+(?:to|for))\\b"
+    ).test(q);
   const factualLead =
     /^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\s+)*(?:why|when|where|who|whom|whose|what\s+(?:is|are|was|were|does|causes|happens|makes)|how\s+(?:does|do|did|is|are)\b|is|are|does|do|did|explain|describe|tell\s+me\s+about|walk\s+me\s+through)\b/.test(
       q
     );
-  return factualLead && !goalOrAdvice ? "factual" : "advice";
+  // Generic action verbs ("start", "get", "make", "plan") only point to advice when the question
+  // is framed around the asker ("How do I start …", "Where can we get …"). In a plain
+  // third-person factual question they name the topic itself ("When did the internet start?",
+  // "How do plants get water?"), so those stay factual.
+  const plainFactual =
+    /^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\s+)*(?:why|when|where|who|whom|whose|what\s+(?:is|are|was|were|does|causes|happens|makes)|how\s+(?:does|do|did|is|are)\s+(?!i\b|we\b|you\b)|explain|describe|tell\s+me\s+about|walk\s+me\s+through)\b/.test(
+      q
+    );
+  const goalVerb =
+    /\b(?:start|begin|improve|improving|fix|choose|pick|plan|planning|make|making|get|getting|keep|keeping|avoid|deal)\b/.test(
+      q
+    );
+  const askerFramed = /\b(?:i|i'm|we|we're|my|our|your|me|us)\b/.test(q);
+  return factualLead && !goalOrAdvice && !(goalVerb && askerFramed && !plainFactual) ? "factual" : "advice";
 }
 
 // Generic action verbs that often open advice questions ("How do I choose…", "What should I

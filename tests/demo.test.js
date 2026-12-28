@@ -1826,3 +1826,34 @@ test("chat question answers skip generic action verbs that open how-to advice", 
   assert.match(rentBuy.text, /^Your question touches on rent, buy, and car, /);
   assert.ok(rentBuy.text.includes("judge rent and buy against the same few criteria"));
 });
+
+test("chat keeps third-person factual questions factual when they contain action verbs", async () => {
+  for (const [prompt, opening] of [
+    ["When did the internet start?", /^Your question touches on internet and start, /],
+    ["How do plants get water?", /^Your question touches on plants and water, /],
+    ["How did the internet begin?", /^Your question touches on internet and begin, /],
+    ["How do magnets make electricity?", /^Your question touches on magnets and electricity, /],
+    ["Why does my phone get hot?", /^Your question touches on phone and hot, /],
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, opening, prompt);
+    assert.ok(res.text.includes("This reads as a factual prompt"), prompt);
+    assert.ok(!res.text.includes("A useful way to approach it"), prompt);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+
+  // Questions framed around the asker keep the advice shape.
+  for (const prompt of [
+    "How do I get started with woodworking?",
+    "How do I start a small garden?",
+    "What is a simple way to plan my week?",
+    "Where can I get good coffee beans in Leeds?",
+    "What should I make with leftover rice?",
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.ok(res.text.includes("A useful way to approach it is to name the goal first"), prompt);
+    assert.ok(!res.text.includes("This reads as a factual prompt"), prompt);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+  }
+});
