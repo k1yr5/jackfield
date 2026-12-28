@@ -66,6 +66,10 @@
 // + 1 checks; all probe failures were probe bugs: boundary body length math, fetch following the 303, a
 // template-only pipeline, retained response objects for the SSE cap); zero product divergences. Added the exact
 // 512 KB body-boundary assertions (524288 -> 400, 524289 -> 413) to the hardening subtest.
+// Shift 2026-12-28 19:38Z (fresh clone @ 5d77f8e, build --check OK, npm test 604 / 601 pass / 0 fail / 3 skipped
+// outside this file): real bundle on 18160 probed with four scratch scripts (215 checks: 137 main + 26 SSE/Host
+// with 2 probe misses in p2 (12 probe misses total) + 37 CLI/token/port-0 + 13 restart); zero divergences,
+// F-01..F-16 remain fixed, suite unchanged and green.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
