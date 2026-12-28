@@ -17,6 +17,8 @@ const {
   ARTIFACT_ID_RE,
   MAX_UPLOAD_MB,
   MAX_UPLOAD_BYTES,
+  MAX_ARTIFACT_MB,
+  MAX_ARTIFACT_BYTES,
   MIME_EXT,
   IMAGE_UPLOAD_MIMES,
   normalizeMime,
@@ -256,6 +258,20 @@ describe("sanitizeName", () => {
     assert.equal(sanitizeName("console.txt"), "console.txt");
   });
 
+  test("reserved device names cannot hide behind a space and multiple dots", () => {
+    // Windows drops trailing spaces/dots of a name component, so "con .tar.gz" is device CON
+    // with extensions, exactly like "con.tar.gz" or "con .txt".
+    assert.equal(sanitizeName("con .tar.gz"), "_con .tar.gz");
+    assert.equal(sanitizeName("NUL .a.b"), "_NUL .a.b");
+    assert.equal(sanitizeName("com1 ...x.y.zip"), "_com1 .x.y.zip");
+    assert.equal(sanitizeName("lpt9 . .wav"), "_lpt9.wav");
+    assert.equal(sanitizeName("dir/prn .a.b"), "_prn .a.b");
+    // Non-reserved words that merely start with one are untouched.
+    assert.equal(sanitizeName("console .a.b"), "console .a.b");
+    assert.equal(sanitizeName("com10 .a.b"), "com10 .a.b");
+    assert.equal(sanitizeName("auxiliary .notes.md"), "auxiliary .notes.md");
+  });
+
   test("limits names to 80 characters and keeps the extension", () => {
     const long = sanitizeName("a".repeat(200) + ".png");
     assert.equal(long.length, 80);
@@ -345,6 +361,7 @@ describe("sanitizeName", () => {
         assert.ok(!/^[.\s]|[.\s]$/.test(out), JSON.stringify(out));
         assert.ok(!/[\u0000-\u001f\u007f]/.test(out), JSON.stringify(out));
         assert.ok(!/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(out.split(".")[0]), JSON.stringify(out));
+        assert.ok(!/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(out.split(".")[0].replace(/[.\s]+$/g, "")), JSON.stringify(out));
       }
     }
   });
@@ -730,6 +747,37 @@ describe("saveBuffer", () => {
     assert.equal(odd.height, null);
     assert.equal(odd.durationSec, null);
     assert.equal(store.calls.add[1].width, null);
+  });
+
+  test("generated artifacts are capped at 64 MB with status 413", (t) => {
+    const { artifacts, store, dir } = setup(t);
+    assert.equal(MAX_ARTIFACT_MB, 64);
+    assert.equal(MAX_ARTIFACT_BYTES, 64 * 1024 * 1024);
+    assert.ok(MAX_ARTIFACT_BYTES > MAX_UPLOAD_BYTES);
+
+    assert.throws(
+      () => artifacts.saveBuffer({ buffer: Buffer.alloc(MAX_ARTIFACT_BYTES + 1), mime: "audio/wav", kind: "audio", name: "huge.wav" }),
+      (err) => err instanceof Error && err.status === 413 && /too large/i.test(err.message)
+    );
+    // Nothing is written and no row is created for a rejected artifact.
+    assert.equal(store.calls.add.length, 0);
+    assert.equal(store.rows.size, 0);
+    assert.deepEqual(listFiles(dir), []);
+  });
+
+  test("an artifact exactly at the 64 MB cap is accepted", (t) => {
+    const { artifacts, dir } = setup(t);
+    const out = artifacts.saveBuffer({
+      buffer: Buffer.alloc(MAX_ARTIFACT_BYTES, 3),
+      mime: "image/png",
+      kind: "image",
+      name: "big.png",
+      width: 4096,
+      height: 4096,
+    });
+    assert.equal(out.bytes, MAX_ARTIFACT_BYTES);
+    assert.equal(out.sha256, sha256Hex(Buffer.alloc(MAX_ARTIFACT_BYTES, 3)));
+    assert.equal(fs.statSync(path.join(dir, out.id + ".png")).size, MAX_ARTIFACT_BYTES);
   });
 
   test("two saves never collide and the sha256 matches node:crypto", (t) => {

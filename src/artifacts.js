@@ -8,7 +8,7 @@
 // Public surface:
 //   createArtifacts({ dataDir, store }) -> instance (alias: createArtifactStore)
 //     saveBuffer({ buffer, mime, kind?, name?, runId?, stepId?, width?, height?, durationSec? })
-//         -> stored artifact row (id, path, bytes, sha256, ...); any mime, no size cap
+//         -> stored artifact row (id, path, bytes, sha256, ...); any mime, 64 MB cap (413)
 //     saveUpload({ buffer, mime, name }) -> row with kind "upload" (validated: 413 / 415 / 400)
 //     read(id) -> { ...row, buffer, mime, name, path } (path = absolute file path) or null
 //     filePath(idOrRow) -> absolute path or null
@@ -17,7 +17,8 @@
 //     dir, dataDir
 //   Pure helpers: extForMime, normalizeMime, kindForMime, isArtifactId, isAllowedUploadMime,
 //   sanitizeName, validateUpload, sha256Hex, contentDisposition, MIME_EXT, ARTIFACT_ID_RE,
-//   MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MAX_NAME_CHARS, IMAGE_UPLOAD_MIMES, ARTIFACTS_DIRNAME.
+//   MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, MAX_ARTIFACT_BYTES, MAX_ARTIFACT_MB, MAX_NAME_CHARS,
+//   IMAGE_UPLOAD_MIMES, ARTIFACTS_DIRNAME.
 //
 // Safety rules:
 //   - ids must match /^art_[a-z0-9]{6,32}$/; read/remove/filePath reject anything else before
@@ -35,6 +36,9 @@ const crypto = require("node:crypto");
 const ARTIFACTS_DIRNAME = "artifacts";
 const MAX_UPLOAD_MB = 20;
 const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
+// Generated artifacts (engine outputs saved through saveBuffer) get a larger hard cap than uploads.
+const MAX_ARTIFACT_MB = 64;
+const MAX_ARTIFACT_BYTES = MAX_ARTIFACT_MB * 1024 * 1024;
 const MAX_NAME_CHARS = 80;
 const DEFAULT_NAME = "file";
 const ARTIFACT_ID_RE = /^art_[a-z0-9]{6,32}$/;
@@ -189,8 +193,11 @@ function cleanName(name) {
   if (!base) base = DEFAULT_NAME;
 
   // Test the first dot-separated segment too ("CON.tar.gz" is reserved on Windows) and do it
-  // before truncation, so the "_" prefix is counted against the 80-character limit.
-  if (RESERVED_WINDOWS_NAME_RE.test(base.split(".")[0])) base = "_" + base;
+  // before truncation, so the "_" prefix is counted against the 80-character limit. Windows
+  // ignores trailing dots/spaces in a name component, so "con .tar.gz" is as reserved as
+  // "con.tar.gz": trim the segment before comparing.
+  const firstSegment = (text) => text.split(".")[0].replace(/[.\s]+$/g, "");
+  if (RESERVED_WINDOWS_NAME_RE.test(firstSegment(base))) base = "_" + base;
 
   const total = Array.from(base).length + Array.from(ext).length;
   if (total > MAX_NAME_CHARS) {
@@ -201,6 +208,7 @@ function cleanName(name) {
 
   const out = (base + ext).replace(/^[.\s]+|[.\s]+$/g, "");
   if (!out || out === "." || out === "..") return "";
+  if (RESERVED_WINDOWS_NAME_RE.test(firstSegment(out))) return "_" + out;
   return out;
 }
 
@@ -311,6 +319,9 @@ function createArtifacts(options) {
   function saveBuffer(input) {
     const o = input && typeof input === "object" ? input : {};
     const buffer = toBuffer(o.buffer, "saveBuffer: buffer");
+    if (buffer.length > MAX_ARTIFACT_BYTES) {
+      throw httpError(413, "Artifact is too large (max " + MAX_ARTIFACT_MB + " MB).");
+    }
     const mime = normalizeMime(o.mime) || "application/octet-stream";
     const ext = extForMime(mime);
     const kind = typeof o.kind === "string" && o.kind.trim() !== "" ? o.kind.trim() : kindForMime(mime);
@@ -462,6 +473,8 @@ module.exports = {
   ARTIFACT_ID_RE,
   MAX_UPLOAD_MB,
   MAX_UPLOAD_BYTES,
+  MAX_ARTIFACT_MB,
+  MAX_ARTIFACT_BYTES,
   MAX_NAME_CHARS,
   IMAGE_UPLOAD_MIMES,
   MIME_EXT,
