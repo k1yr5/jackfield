@@ -62,8 +62,9 @@ The first release: one file that connects the local engines you already run.
   when started by hand from the Actions tab. The repository also carries a Dockerfile with a health
   check that works with or without a supplied token, a Compose file, a hardened systemd unit
   that creates its data directory on first start, and an install script with optional SHA-256
-  verification of the download, `--help` usage text and rejection of unknown options before
-  anything is downloaded. Installer next-step hints include `--experimental-sqlite` on Node
+  verification of the download, `--help` usage text, download retries with a stall cutoff, and
+  rejection of unknown options before anything is downloaded. Installer next-step hints include
+  `--experimental-sqlite` on Node
   22.5–22.12 and 23.0–23.3, and `VERSION` rejects `..` anywhere. Continuous integration covers
   the build check, the tests, the installer, a single-file smoke run and a container build.
 - **Documentation.** README, `docs/WHY.md`, `docs/USAGE.md`, `docs/ENGINES.md`, `docs/FAQ.md`,

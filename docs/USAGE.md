@@ -52,8 +52,10 @@ node jackfield.js [options]
 | `--token <secret>` | `JACKFIELD_TOKEN` | none | Shared secret. Enforced on every request whenever it is set, including on loopback. A token you supply is never printed in the banner. |
 | `--data <dir>` | `JACKFIELD_DATA` | `./jackfield-data` | Data directory for the SQLite database and artifacts. Created if missing; resolved to an absolute path at startup. |
 | `--demo` | — | off | Use the simulated demo engines only. Real engines are never contacted. |
-| `--open` | — | auto | Open the browser on start. |
+| `--open` | — | auto | Open the browser on start. Overrides `CI` and `JACKFIELD_NO_OPEN`. |
 | `--no-open` | — | auto | Never open the browser. |
+| — | `JACKFIELD_NO_OPEN` | unset | Any non-empty value keeps the browser from opening on start in auto mode. |
+| — | `CI` | unset | Any non-empty value keeps the browser from opening on start in auto mode. |
 | `-v`, `--version` | — | — | Print the version and exit `0`. |
 | `-h`, `--help` | — | — | Print the help text and exit `0`. |
 
@@ -161,7 +163,7 @@ Running `jackfield.js` directly is the whole install. The repository also carrie
 
 The registry image and npm package below are produced by the release workflow (`.github/workflows/publish.yml`) when a GitHub Release is published, or when that workflow is run by hand from the Actions tab. If no release has been published yet, either run that workflow, or use the installer script, Dockerfile, Compose file or systemd unit straight from the checkout — those need nothing from a registry.
 
-- **Installer script (`scripts/install.sh`).** Downloads `jackfield.js` for `main` (or `VERSION=<tag or branch>`; letters, digits, `.`, `_` and `-` only, with no `..`) and puts it at `/usr/local/bin/jackfield` when that directory is writable, otherwise at `./jackfield.js`. Set `DEST=<path>` to choose a destination file, or a directory ending in `/`. It needs Node.js 22.5 or newer and `curl` or `wget`, and does not run npm. Add `SHA256=<64 hex characters>` to check the download against a digest you trust before installing; a mismatch stops the install and leaves any existing file untouched (needs `sha256sum`, `shasum` or `openssl`). Run `sh scripts/install.sh --help` to print the usage, environment variables and examples; any other option is rejected before anything is downloaded. The header of the script shows the download and verification commands if you prefer to read it before running it. Afterwards, `jackfield --demo` tries the simulated engines and `jackfield --help` lists the server options.
+- **Installer script (`scripts/install.sh`).** Downloads `jackfield.js` for `main` (or `VERSION=<tag or branch>`; letters, digits, `.`, `_` and `-` only, with no `..`) and puts it at `/usr/local/bin/jackfield` when that directory is writable, otherwise at `./jackfield.js`. Set `DEST=<path>` to choose a destination file, or a directory ending in `/`. It needs Node.js 22.5 or newer and `curl` or `wget`, and does not run npm. Add `SHA256=<64 hex characters>` to check the download against a digest you trust before installing; a mismatch stops the install and leaves any existing file untouched (needs `sha256sum`, `shasum` or `openssl`). Run `sh scripts/install.sh --help` to print the usage, environment variables and examples; any other option is rejected before anything is downloaded. Downloads use `curl` when it is available (retrying transient failures up to three times, and aborting a transfer that drops below 1 KB/s for 30 seconds), otherwise `wget` (GNU wget retries three times with a 30-second timeout; BusyBox wget runs without those two options). The file lands in a temporary path and is checked before it replaces anything, so a failed or stalled download ends with a clear error and leaves an existing install untouched. The header of the script shows the download and verification commands if you prefer to read it before running it. Afterwards, `jackfield --demo` tries the simulated engines and `jackfield --help` lists the server options.
 - **GitHub Container Registry (`ghcr.io/k1yr5/jackfield`).** Once published by the release workflow, the image is built for `linux/amd64` and `linux/arm64`, with tags `0.1.0`, `0.1`, `latest` and `sha-<short commit>`. It carries the same bundle, `/data` volume, token handling and health check as the Dockerfile above:
 
   ```bash
@@ -290,6 +292,20 @@ The reply is `{engine, status}` with freshly checked status, as for `POST /api/e
 ## Building pipelines
 
 A pipeline is a name, a short description, up to 8 typed inputs and 1–16 steps. Steps run in the order they are listed, one at a time.
+
+### Starter pipelines at a glance
+
+Every fresh data directory starts with these five pipelines. They are handy first examples and a quick way to check which capability is wired up; duplicate one to change it, or post to it as it is.
+
+| Starter | Input key (type) | Steps in order | Run output |
+| --- | --- | --- | --- |
+| Ask a local model | `question` (text) | `answer` llm → `out` output | text |
+| Meeting notes → action items | `notes` (text) | `extract` llm → `out` output | text |
+| Voice memo → summary | `memo` (audio) | `hear` stt → `sum` llm → `out` output | text |
+| Draft reply → read aloud | `message` (text) | `reply` llm → `voice` tts → `out` output | text; the spoken audio is the `voice` step's artifact |
+| Prompt → image | `idea` (text) | `draw` image → `out` output | image artifact (an SVG poster in demo mode) |
+
+All five leave `engine` and `model` empty, so each step uses the first enabled engine with the capability it needs. The text inputs are required; the audio input takes the id of an uploaded artifact (see [Uploading inputs](#uploading-inputs)). A built-in starter is seeded once and is an ordinary pipeline afterwards: it can be edited, duplicated or deleted, and it is not re-created on the next start unless the pipelines table is empty again.
 
 ### Limits and fields
 
@@ -646,6 +662,8 @@ When a token is configured, send it as `X-Jackfield-Token: <secret>` or `Authori
 `GET /api/stream` keeps a connection open and pushes run changes to the page and to any script that asks for it:
 
 ```
+: connected to jackfield
+
 event: hello
 data: {"version":"0.1.0","mode":"demo"}
 
@@ -655,7 +673,7 @@ data: {"id":"run_…","status":"running", …}
 : ping
 ```
 
-- `hello` is sent once on connect with `{version, mode}`.
+- On connect the stream starts with a `: connected to jackfield` comment line, then `hello` with `{version, mode}`. Comment lines begin with `:` and are ignored by SSE clients.
 - `run` is sent after every run state change, with the full run object as data.
 - `: ping` is a comment heartbeat every 15 seconds.
 - At most 24 stream clients can be connected. Beyond that the server answers `503` with `Retry-After: 5`.
