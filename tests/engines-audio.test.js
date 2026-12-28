@@ -1489,7 +1489,13 @@ test("listModels: a timeout or dropped connection while the body is streaming re
       const started = Date.now();
       await assert.rejects(listModels({ url: origin }, "tts", { timeoutMs: 80 }), (err) => {
         assert.ok(err instanceof Error);
-        assert.match(err.message, /stopped answering while sending its reply/);
+        // One timeout budget covers the whole request: under load the 80 ms abort can fire
+        // before the headers finish resolving (rawFetch wording) or while the partial body is
+        // being read (fetchJson wording). Both are the same ETIMEOUT, and neither falls back.
+        assert.match(
+          err.message,
+          / (?:did not answer within 80 ms|stopped answering while sending its reply)\.$/
+        );
         assert.equal(err.code, "ETIMEOUT");
         return true;
       });
