@@ -35,8 +35,8 @@ All requests go through one small `fetch` layer with these shared rules:
     So `http://127.0.0.1:8880`, `…/v1` and `…/v1/audio/speech` all reach the same speech
     endpoint, and path prefixes such as `http://host:8880/tts` are kept.
   - `ollama` is tolerant in its own way: it drops a pasted trailing whole segment `/api`,
-    `/api/tags`, `/api/chat`, `/api/generate`, `/v1`, `/v1/chat/completions` or `/v1/models`
-    (repeatedly, in any letter case),
+    `/api/tags`, `/api/chat`, `/api/generate`, `/v1`, `/v1/chat/completions`, `/v1/completions`,
+    `/v1/models`, `/v1/embeddings` or `/v1/responses` (repeatedly, in any letter case),
     then joins `/api/...`, keeping path prefixes such as `http://host:11434/ollama`. So an
     address copied from Ollama's docs, `http://127.0.0.1:11434/api` or `…/v1`, still reaches the
     native `/api/tags` and `/api/chat`; lookalike prefixes such as `/llama/apiary` or
@@ -137,10 +137,10 @@ unreachable port marks the engine offline with the reason.
 
 - Default port **11434** (`ollama serve`). Ollama accepts `127.0.0.1` and `localhost`; on some
   setups it binds IPv4 only, so prefer `http://127.0.0.1:11434`.
-- Pasted addresses are fine. `http://127.0.0.1:11434/v1`, `…/v1/chat/completions`, `…/v1/models`,
-  `…/api`, `…/api/tags`, `…/api/chat` and `…/api/generate` all resolve to the same native
-  `/api/tags` and `/api/chat` calls (see Base URLs above). jackfield always uses Ollama's native
-  API, never its `/v1` layer.
+- Pasted addresses are fine. `http://127.0.0.1:11434/v1`, `…/v1/chat/completions`, `…/v1/completions`,
+  `…/v1/models`, `…/v1/embeddings`, `…/v1/responses`, `…/api`, `…/api/tags`, `…/api/chat` and
+  `…/api/generate` all resolve to the same native `/api/tags` and `/api/chat` calls (see Base
+  URLs above). jackfield always uses Ollama's native API, never its `/v1` layer.
 - Model names include the tag (`llama3.2:3b`, `qwen2.5:7b-instruct`). A name without a tag works
   only if that exact tag exists.
 - The first request after a model has been idle includes the load time, so set a generous
