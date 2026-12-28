@@ -1528,30 +1528,21 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.equal(stream.status, 403, "a cross-origin EventSource must not be able to open the SSE stream");
   });
 
-  // Tracked in research/jackfield/bugs.md: hostHeaderName() accepts a bracketed IPv6 literal
-  // followed by arbitrary junk ("[::1].evil.example", "[::1]evil") because it only looks up
-  // to the closing bracket. A strict Host parser should only allow "[::1]" or "[::1]:port".
-  test("Host guard refuses a bracketed IPv6 literal with trailing junk", { todo: "server.js hostHeaderName truncates at the closing bracket (bugs.md)" }, async () => {
+  test("Host guard refuses a bracketed IPv6 literal with trailing junk", async () => {
     for (const bad of [`[::1].evil.example`, `[::1]evil`, `[::1]:${srv.port}junk`, `[::1]evil.example:${srv.port}`]) {
       const res = await rawRequest(srv.port, { method: "GET", path: "/api/healthz", headers: { Host: bad } });
       assert.equal(res.status, 403, `Host: ${bad} must be refused with 403, got ${res.status}`);
     }
   });
 
-  // Tracked in research/jackfield/bugs.md: the *.localhost rule is a flat character class, so
-  // empty or hyphen-only labels ("a..localhost", "-.localhost", "sub.-.localhost") pass.
-  test("Host guard requires well-formed DNS labels under .localhost", { todo: "server.js *.localhost rule accepts empty and hyphen-only labels (bugs.md)" }, async () => {
+  test("Host guard requires well-formed DNS labels under .localhost", async () => {
     for (const bad of ["sub.-.localhost", "a..localhost", "-.localhost", ".localhost", "sub-.localhost"]) {
       const res = await rawRequest(srv.port, { method: "GET", path: "/api/healthz", headers: { Host: `${bad}:${srv.port}` } });
       assert.equal(res.status, 403, `Host: ${bad} must be refused with 403, got ${res.status}`);
     }
   });
 
-  // Tracked in research/jackfield/bugs.md: hostHeaderName() strips everything from the first
-  // colon, so a Host with userinfo or a non-numeric port ("localhost:<port>@evil.example",
-  // "localhost:abc") is reduced to "localhost" and accepted. Only "host" or "host:<digits>"
-  // is a valid Host header.
-  test("Host guard refuses userinfo or non-numeric ports in Host", { todo: "server.js hostHeaderName ignores anything after the first colon (bugs.md)" }, async () => {
+  test("Host guard refuses userinfo or non-numeric ports in Host", async () => {
     for (const bad of [`localhost:${srv.port}@evil.example`, "localhost:abc", `127.0.0.1:${srv.port}@evil.example`, `localhost:${srv.port}:80`]) {
       const res = await rawRequest(srv.port, { method: "GET", path: "/api/healthz", headers: { Host: bad } });
       assert.equal(res.status, 403, `Host: ${bad} must be refused with 403, got ${res.status}`);

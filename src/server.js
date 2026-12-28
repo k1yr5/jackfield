@@ -168,11 +168,16 @@ function hostHeaderName(value) {
   const v = String(value || "").trim().toLowerCase();
   if (!v) return "";
   if (v.startsWith("[")) {
-    const end = v.indexOf("]");
-    return end > 0 ? v.slice(0, end + 1) : v;
+    const m = /^\[([0-9a-f:.]+)\](?::([0-9]{1,5}))?$/.exec(v);
+    return m ? `[${m[1]}]` : "";
   }
-  const colon = v.lastIndexOf(":");
-  if (colon > 0 && v.indexOf(":") === colon) return v.slice(0, colon);
+  const colons = (v.match(/:/g) || []).length;
+  if (colons === 1) {
+    const m = /^([^:]+):([0-9]{1,5})$/.exec(v);
+    return m ? m[1] : "";
+  }
+  // Unbracketed IPv6 literals (e.g. "::1") have several colons and are matched as a whole
+  // against the loopback allow-list; any other multi-colon value will simply not match it.
   return v;
 }
 
@@ -881,7 +886,11 @@ function createJackfield(config = {}) {
     if (!name) return false;
     if (allowedHosts.has(name)) return true;
     if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(name)) return true;
-    if (/^[a-z0-9.-]+\.localhost$/.test(name)) return true;
+    const local = /^(.+)\.localhost$/.exec(name);
+    if (local && local[1].length <= 253 - ".localhost".length) {
+      const labels = local[1].split(".");
+      if (labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return true;
+    }
     return false;
   }
 
