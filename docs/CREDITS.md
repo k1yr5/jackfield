@@ -49,3 +49,5 @@ Demo-mode image and audio artifacts are produced locally by the built-in demo en
 | `docs/assets/illustrations/birdhouse.png` | 1200 × 900 | Mustard gabled birdhouse with a teal roof, one round ink entry hole, a mustard perch peg and a cream post, beside one closed signal-orange rolled cable coil |
 | `docs/assets/illustrations/fishbowl.png` | 1200 × 900 | Round cream glass fishbowl holding flat teal water and one signal-orange fish, on a mustard ring stand, beside one closed mustard rolled cable coil |
 | `docs/assets/illustrations/cassette.png` | 1200 × 900 | Teal compact cassette with a blank cream label panel, one signal-orange accent stripe and two cream reel hubs in an ink window, beside one closed muted-blue rolled cable coil |
+| `docs/assets/illustrations/teapot.png` | 1200 × 900 | Mustard enamel stovetop teapot with a cream lid, mustard knob, teal arched handle and short spout, beside one closed signal-orange rolled cable coil |
+| `docs/assets/illustrations/umbrella.png` | 1200 × 900 | Open teal umbrella dome with four scallops and three ink ribs on a hooked ink handle, beside one closed mustard rolled cable coil |
