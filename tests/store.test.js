@@ -1,0 +1,1040 @@
+"use strict";
+
+// Unit tests for src/store.js (docs/SPEC.md §5). Every test uses a throwaway SQLite file in os.tmpdir().
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const { createStore, newId } = require("../src/store.js");
+
+// Opens stores against a temp DB; every handle is closed and the directory removed afterwards.
+function tempStore(t, { nested = false } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jackfield-store-"));
+  const dbPath = path.join(nested ? path.join(dir, "data", "nested") : dir, "jackfield.db");
+  const handles = [];
+  const open = () => {
+    const store = createStore({ dbPath });
+    handles.push(store);
+    return store;
+  };
+  t.after(() => {
+    for (const store of handles) store.close(); // close() tolerates repeated calls
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return { dir, dbPath, open, store: open() };
+}
+
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+function assertIso(value) {
+  assert.equal(typeof value, "string");
+  assert.match(value, ISO);
+  assert.equal(new Date(value).toISOString(), value);
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+// ---------------------------------------------------------------------------
+// ids
+
+test("newId: prefix + 10 random lowercase hex chars, unique", () => {
+  const seen = new Set();
+  for (let i = 0; i < 200; i++) {
+    const id = newId("eng_");
+    assert.match(id, /^eng_[0-9a-f]{10}$/);
+    assert.equal(seen.has(id), false);
+    seen.add(id);
+  }
+  assert.match(newId("run_"), /^run_[0-9a-f]{10}$/);
+});
+
+// ---------------------------------------------------------------------------
+// engines
+
+test("engines: add, get, list, generated ids and defaults", (t) => {
+  const { store } = tempStore(t);
+  const added = store.addEngine({ kind: "ollama", name: "Local Ollama", url: "http://127.0.0.1:11434" });
+  assert.match(added.id, /^eng_[0-9a-f]{10}$/);
+  assert.equal(added.kind, "ollama");
+  assert.equal(added.name, "Local Ollama");
+  assert.equal(added.url, "http://127.0.0.1:11434");
+  assert.equal(added.enabled, true);
+  assert.equal(typeof added.enabled, "boolean");
+  assert.deepEqual(added.config, {});
+  assertIso(added.createdAt);
+  assert.deepEqual(store.getEngine(added.id), added);
+
+  // name falls back to kind, url to "", config to {}, enabled defaults on
+  const minimal = store.addEngine({ kind: "demo" });
+  assert.match(minimal.id, /^eng_[0-9a-f]{10}$/);
+  assert.notEqual(minimal.id, added.id);
+  assert.equal(minimal.kind, "demo");
+  assert.equal(minimal.name, "demo");
+  assert.equal(minimal.url, "");
+  assert.equal(minimal.enabled, true);
+  assert.deepEqual(minimal.config, {});
+
+  // explicit id is honoured; listing keeps insertion order even within one millisecond
+  const explicit = store.addEngine({ id: "eng_fixed0001", kind: "openai", name: "OpenAI-compatible" });
+  assert.equal(explicit.id, "eng_fixed0001");
+  assert.deepEqual(store.listEngines().map((e) => e.id), [added.id, minimal.id, "eng_fixed0001"]);
+  assert.deepEqual(store.getEngine("eng_fixed0001"), explicit);
+});
+
+test("engines: enabled boolean and config JSON round-trip", (t) => {
+  const { store } = tempStore(t);
+  const config = {
+    defaultModel: "llama3.2:3b",
+    temperature: 0.25,
+    maxTokens: 2048,
+    streaming: false,
+    apiKey: "",
+    headers: { "X-Custom": 'a"b\\c\nd' },
+    stop: ["\n\n", "END"],
+    nested: { list: [1, 2.5, -3, null, true, { deep: "value" }] },
+  };
+  const disabled = store.addEngine({ kind: "openai", name: "Disabled", url: "http://127.0.0.1:8080", enabled: false, config });
+  assert.equal(disabled.enabled, false);
+  assert.deepEqual(disabled.config, config);
+  // stored as JSON text and an integer flag, returned parsed / as a boolean
+  const raw = store._db.prepare("SELECT enabled, config FROM engines WHERE id = ?").get(disabled.id);
+  assert.equal(raw.enabled, 0);
+  assert.equal(typeof raw.config, "string");
+  assert.deepEqual(JSON.parse(raw.config), config);
+
+  const enabled = store.addEngine({ kind: "tts", enabled: true, config: {} });
+  assert.equal(enabled.enabled, true);
+  assert.deepEqual(enabled.config, {});
+
+  // partial update preserves untouched fields and flips enabled
+  const on = store.updateEngine(disabled.id, { enabled: true });
+  assert.equal(on.enabled, true);
+  assert.equal(typeof on.enabled, "boolean");
+  assert.equal(on.name, "Disabled");
+  assert.equal(on.url, "http://127.0.0.1:8080");
+  assert.deepEqual(on.config, config);
+  assert.equal(store._db.prepare("SELECT enabled FROM engines WHERE id = ?").get(disabled.id).enabled, 1);
+
+  const off = store.updateEngine(disabled.id, { enabled: false });
+  assert.equal(off.enabled, false);
+  assert.equal(store._db.prepare("SELECT enabled FROM engines WHERE id = ?").get(disabled.id).enabled, 0);
+  assert.equal(off.config.apiKey, "");
+
+  // config replacement + name/url patch
+  const replaced = store.updateEngine(disabled.id, { name: "Renamed", url: "http://localhost:9000", config: { defaultModel: "qwen2.5" } });
+  assert.equal(replaced.name, "Renamed");
+  assert.equal(replaced.url, "http://localhost:9000");
+  assert.equal(replaced.enabled, false, "enabled survives a patch that does not mention it");
+  assert.deepEqual(replaced.config, { defaultModel: "qwen2.5" });
+
+  // empty patch leaves everything intact; kind is not a patchable field
+  assert.deepEqual(store.updateEngine(disabled.id, {}), replaced);
+  assert.equal(store.updateEngine(disabled.id, { kind: "demo" }).kind, "openai");
+});
+
+test("engines: delete, missing ids and duplicate id throws", (t) => {
+  const { store } = tempStore(t);
+  assert.equal(store.getEngine("eng_doesnotexist"), null);
+  assert.equal(store.updateEngine("eng_doesnotexist", { name: "x" }), null);
+  assert.equal(store.deleteEngine("eng_doesnotexist"), false);
+
+  const e = store.addEngine({ kind: "stt", name: "Whisper", url: "http://127.0.0.1:8178" });
+  assert.equal(store.deleteEngine(e.id), true);
+  assert.equal(store.deleteEngine(e.id), false, "deleting an already removed engine returns false");
+  assert.equal(store.getEngine(e.id), null);
+  assert.deepEqual(store.listEngines(), []);
+
+  const dup = store.addEngine({ id: "eng_dup", kind: "demo", name: "One" });
+  assert.throws(() => store.addEngine({ id: dup.id, kind: "demo", name: "Two" }), /UNIQUE|constraint/i);
+  assert.equal(store.getEngine(dup.id).name, "One", "failed insert leaves the original row untouched");
+  assert.equal(store.listEngines().length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// pipelines
+
+test("pipelines: add, get, defaults and inputs/steps JSON round-trip", (t) => {
+  const { store, open } = tempStore(t);
+  const inputs = [
+    { key: "question", label: "Your question", type: "text", required: true, placeholder: "Ask…", default: "Why is the sky blue?" },
+    { key: "memo", label: "Memo", type: "audio", required: false },
+  ];
+  const steps = [
+    { id: "answer", type: "llm", title: "Ask", engine: "", model: "", system: "Be brief.", prompt: "{{inputs.question}}", temperature: 0.7, maxTokens: 1024 },
+    { id: "voice", type: "tts", title: "Say it", engine: "", model: "", text: "{{prev}}", voice: "" },
+    { id: "out", type: "output", title: "Output", value: "{{prev}}" },
+  ];
+  const p = store.addPipeline({ name: "Ask", description: "One question in", inputs, steps });
+  assert.match(p.id, /^pip_[0-9a-f]{10}$/);
+  assert.equal(p.name, "Ask");
+  assert.equal(p.description, "One question in");
+  assert.equal(p.builtin, false);
+  assert.equal(typeof p.builtin, "boolean");
+  assert.deepEqual(p.inputs, inputs);
+  assert.deepEqual(p.steps, steps);
+  assertIso(p.createdAt);
+  assertIso(p.updatedAt);
+  assert.equal(p.updatedAt, p.createdAt);
+  assert.deepEqual(store.getPipeline(p.id), p);
+  // JSON columns are stored as JSON text
+  const raw = store._db.prepare("SELECT inputs, steps, builtin FROM pipelines WHERE id = ?").get(p.id);
+  assert.equal(raw.inputs, JSON.stringify(inputs));
+  assert.equal(raw.steps, JSON.stringify(steps));
+  assert.equal(raw.builtin, 0);
+
+  // defaults
+  const bare = store.addPipeline({ name: "Bare" });
+  assert.equal(bare.description, "");
+  assert.deepEqual(bare.inputs, []);
+  assert.deepEqual(bare.steps, []);
+  assert.equal(bare.builtin, false);
+  const unnamed = store.addPipeline({});
+  assert.equal(unnamed.name, "Untitled pipeline");
+
+  // builtin flag is boolean and explicit ids are honoured
+  const builtin = store.addPipeline({ id: "pip_builtin01", name: "Starter", inputs: [], steps: [{ id: "out", type: "output", value: "hi" }], builtin: true });
+  assert.equal(builtin.builtin, true);
+  assert.equal(typeof builtin.builtin, "boolean");
+  assert.equal(store._db.prepare("SELECT builtin FROM pipelines WHERE id = ?").get("pip_builtin01").builtin, 1);
+
+  // non-array inputs/steps are normalized to empty arrays
+  const odd = store.addPipeline({ name: "Odd", inputs: { not: "an array" }, steps: "nope" });
+  assert.deepEqual(odd.inputs, []);
+  assert.deepEqual(odd.steps, []);
+
+  // duplicate explicit id throws
+  assert.throws(() => store.addPipeline({ id: p.id, name: "Clone", steps: [] }), /UNIQUE|constraint/i);
+
+  // steps and inputs still parse after a close + reopen
+  store.close();
+  const again = open();
+  assert.deepEqual(again.getPipeline(p.id), p);
+  assert.deepEqual(again.getPipeline(p.id).steps, steps);
+});
+
+test("pipelines: update patches fields and always advances updatedAt", (t) => {
+  const { store } = tempStore(t);
+  const inputs = [{ key: "topic", label: "Topic", type: "text", required: true }];
+  const steps = [{ id: "out", type: "output", title: "Out", value: "{{inputs.topic}}" }];
+  const p = store.addPipeline({ name: "Original", description: "first", inputs, steps });
+
+  // immediately after create (usually the same millisecond) updatedAt must still move forward
+  const renamed = store.updatePipeline(p.id, { name: "Renamed" });
+  assert.equal(renamed.name, "Renamed");
+  assert.equal(renamed.description, "first", "description preserved by a partial patch");
+  assert.deepEqual(renamed.inputs, inputs);
+  assert.deepEqual(renamed.steps, steps);
+  assert.equal(renamed.builtin, false);
+  assert.equal(renamed.createdAt, p.createdAt);
+  assertIso(renamed.updatedAt);
+  assert.ok(Date.parse(renamed.updatedAt) > Date.parse(p.updatedAt), "updatedAt must be strictly newer than createdAt");
+
+  // repeated back-to-back updates keep advancing
+  let prev = renamed;
+  for (let i = 0; i < 25; i++) {
+    const next = store.updatePipeline(p.id, { description: "edit " + i });
+    assert.ok(Date.parse(next.updatedAt) > Date.parse(prev.updatedAt), "update " + i + " did not advance updatedAt");
+    assert.equal(next.name, "Renamed");
+    prev = next;
+  }
+
+  // full replacement of arrays and builtin flag
+  const newInputs = [{ key: "idea", label: "Idea", type: "text", required: false }];
+  const newSteps = [
+    { id: "draw", type: "image", title: "Draw", engine: "", model: "", prompt: "{{inputs.idea}}", width: 640, height: 480, steps: 12, seed: 7 },
+    { id: "out", type: "output", title: "Out", value: "{{prev}}" },
+  ];
+  const full = store.updatePipeline(p.id, { name: "Picture", description: "second", builtin: true, inputs: newInputs, steps: newSteps });
+  assert.equal(full.name, "Picture");
+  assert.equal(full.description, "second");
+  assert.equal(full.builtin, true);
+  assert.deepEqual(full.inputs, newInputs);
+  assert.deepEqual(full.steps, newSteps);
+  assert.equal(full.createdAt, p.createdAt);
+  assert.ok(Date.parse(full.updatedAt) > Date.parse(prev.updatedAt));
+
+  // missing rows: null, never a throw
+  assert.equal(store.updatePipeline("pip_missing", { name: "x" }), null);
+  assert.equal(store.getPipeline("pip_missing"), null);
+});
+
+test("pipelines: delete returns true once then false; runs are not cascaded", (t) => {
+  const { store } = tempStore(t);
+  const a = store.addPipeline({ name: "A", steps: [] });
+  const b = store.addPipeline({ name: "B", steps: [] });
+  assert.equal(store.deletePipeline("pip_nope"), false);
+  assert.equal(store.deletePipeline(a.id), true);
+  assert.equal(store.deletePipeline(a.id), false);
+  assert.equal(store.getPipeline(a.id), null);
+  assert.deepEqual(store.listPipelines().map((x) => x.id), [b.id]);
+
+  // history rows stay independent of the pipeline definition
+  const r = store.addRun({ pipelineId: b.id, pipelineName: "B" });
+  assert.equal(store.deletePipeline(b.id), true);
+  assert.deepEqual(store.getRun(r.id), r);
+});
+
+test("pipelines: list orders builtins first, then most recently updated", (t) => {
+  const { store } = tempStore(t);
+  const starters = [
+    { name: "Starter A", steps: [{ id: "out", type: "output", value: "a" }] },
+    { name: "Starter B", steps: [{ id: "out", type: "output", value: "b" }] },
+    { name: "Starter C", steps: [{ id: "out", type: "output", value: "c" }] },
+  ];
+  store.seedIfEmpty(starters);
+  const [a, b, c] = store.listPipelines();
+  assert.deepEqual([a.name, b.name, c.name], ["Starter A", "Starter B", "Starter C"]);
+
+  // user pipelines created back-to-back (possibly inside one millisecond) list newest first
+  const u1 = store.addPipeline({ name: "User 1", steps: [] });
+  store.addPipeline({ name: "User 2", steps: [] });
+  assert.deepEqual(store.listPipelines().map((p) => p.name), ["Starter A", "Starter B", "Starter C", "User 2", "User 1"]);
+
+  // updating a builtin moves it to the front of the builtin block, never below user pipelines
+  const bumpedB = store.updatePipeline(b.id, { description: "touched" });
+  assert.equal(bumpedB.updatedAt, store.getPipeline(b.id).updatedAt);
+  assert.deepEqual(store.listPipelines().map((p) => p.name), ["Starter B", "Starter A", "Starter C", "User 2", "User 1"]);
+
+  // updating the older user pipeline moves it above the newer one, even in the same millisecond
+  store.updatePipeline(u1.id, { description: "edited" });
+  assert.deepEqual(store.listPipelines().map((p) => p.name), ["Starter B", "Starter A", "Starter C", "User 1", "User 2"]);
+
+  // a new builtin joins the builtin block at the front once the clock has moved on
+  sleepSync(10);
+  store.addPipeline({ name: "Starter D", builtin: true, steps: [] });
+  const list = store.listPipelines();
+  assert.deepEqual(list.map((p) => p.name), ["Starter D", "Starter B", "Starter A", "Starter C", "User 1", "User 2"]);
+  const firstNonBuiltin = list.findIndex((p) => !p.builtin);
+  assert.equal(firstNonBuiltin, 4);
+  for (let i = 0; i < firstNonBuiltin; i++) assert.equal(list[i].builtin, true);
+  for (let i = firstNonBuiltin; i < list.length; i++) assert.equal(list[i].builtin, false);
+});
+
+test("pipelines: seedIfEmpty only seeds when the table is empty", (t) => {
+  const { store } = tempStore(t);
+  const starters = [
+    {
+      name: "First starter",
+      description: "one",
+      inputs: [{ key: "question", label: "Question", type: "text", required: true }],
+      steps: [
+        { id: "answer", type: "llm", prompt: "{{inputs.question}}" },
+        { id: "out", type: "output", value: "{{prev}}" },
+      ],
+    },
+    { name: "Second starter", description: "two", inputs: [], steps: [{ id: "out", type: "output", value: "hello" }] },
+    { name: "Third starter", steps: [{ id: "out", type: "output", value: "bye" }] },
+  ];
+  assert.equal(store.seedIfEmpty([]), 0);
+  assert.deepEqual(store.listPipelines(), []);
+
+  assert.equal(store.seedIfEmpty(starters), 3);
+  const seeded = store.listPipelines();
+  assert.equal(seeded.length, 3);
+  // authored order is kept even though the starters are written together
+  assert.deepEqual(seeded.map((p) => p.name), ["First starter", "Second starter", "Third starter"]);
+  for (const p of seeded) {
+    assert.equal(p.builtin, true);
+    assert.equal(typeof p.builtin, "boolean");
+    assert.match(p.id, /^pip_[0-9a-f]{10}$/);
+    assertIso(p.createdAt);
+    assertIso(p.updatedAt);
+  }
+  assert.deepEqual(seeded[0].inputs, starters[0].inputs);
+  assert.deepEqual(seeded[0].steps, starters[0].steps);
+  assert.equal(seeded[1].description, "two");
+  assert.equal(seeded[2].description, "", "missing starter description defaults to empty");
+
+  // second call is a no-op even with different starters
+  assert.equal(store.seedIfEmpty([{ name: "Intruder", steps: [] }]), 0);
+  assert.deepEqual(store.listPipelines().map((p) => p.id), seeded.map((p) => p.id));
+
+  // a single remaining pipeline still counts as non-empty (even a user-created one)
+  store.deletePipeline(seeded[1].id);
+  assert.equal(store.seedIfEmpty(starters), 0);
+  assert.equal(store.listPipelines().length, 2);
+  for (const p of seeded) store.deletePipeline(p.id);
+  store.addPipeline({ name: "User pipeline", steps: [] });
+  assert.equal(store.seedIfEmpty(starters), 0);
+  assert.deepEqual(store.listPipelines().map((p) => p.name), ["User pipeline"]);
+
+  // once every pipeline is gone, seeding works again
+  store.deletePipeline(store.listPipelines()[0].id);
+  assert.equal(store.listPipelines().length, 0);
+  assert.equal(store.seedIfEmpty(starters), 3);
+  assert.deepEqual(store.listPipelines().map((p) => p.name), ["First starter", "Second starter", "Third starter"]);
+});
+
+test("pipelines: seedIfEmpty is all-or-nothing when a starter cannot be stored", (t) => {
+  const { store } = tempStore(t);
+  const circular = { id: "x" };
+  circular.self = circular;
+  const bad = [
+    { name: "Good starter", steps: [{ id: "out", type: "output", value: "ok" }] },
+    { name: "Broken starter", steps: [circular] },
+  ];
+  assert.throws(() => store.seedIfEmpty(bad), TypeError);
+  assert.deepEqual(store.listPipelines(), [], "a failed seed must roll back earlier starters");
+
+  // the table is still empty, so a later seed attempt succeeds
+  assert.equal(store.seedIfEmpty([{ name: "Retry starter", steps: [] }]), 1);
+  assert.deepEqual(store.listPipelines().map((p) => p.name), ["Retry starter"]);
+});
+
+// ---------------------------------------------------------------------------
+// runs
+
+test("runs: addRun stores defaults, generated ids, JSON columns and optional fields", (t) => {
+  const { store } = tempStore(t);
+  const steps = [
+    {
+      id: "answer",
+      type: "llm",
+      title: "Ask",
+      status: "done",
+      engine: "demo",
+      model: "demo-text-1",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      endedAt: "2026-01-01T00:00:01.000Z",
+      durationMs: 1000,
+      error: null,
+      output: { text: "hi" },
+    },
+  ];
+  const run = store.addRun({ pipelineId: "pip_1", pipelineName: "Ask", inputs: { question: "hi" }, steps });
+  assert.match(run.id, /^run_[0-9a-f]{10}$/);
+  assert.equal(run.pipelineId, "pip_1");
+  assert.equal(run.pipelineName, "Ask");
+  assert.equal(run.status, "queued");
+  assert.deepEqual(run.inputs, { question: "hi" });
+  assert.deepEqual(run.steps, steps);
+  assert.equal(run.output, null);
+  assert.equal(run.error, null);
+  assertIso(run.createdAt);
+  assert.equal(run.startedAt, null);
+  assert.equal(run.endedAt, null);
+  assert.equal(run.durationMs, null);
+  assert.deepEqual(store.getRun(run.id), run);
+
+  const raw = store._db.prepare("SELECT inputs, steps, output, error FROM runs WHERE id = ?").get(run.id);
+  assert.equal(raw.inputs, JSON.stringify({ question: "hi" }));
+  assert.equal(raw.steps, JSON.stringify(steps));
+  assert.equal(raw.output, null);
+  assert.equal(raw.error, null);
+
+  // minimal run: everything optional falls back to empty values
+  const bare = store.addRun({});
+  assert.match(bare.id, /^run_[0-9a-f]{10}$/);
+  assert.notEqual(bare.id, run.id);
+  assert.equal(bare.pipelineId, "");
+  assert.equal(bare.pipelineName, "");
+  assert.equal(bare.status, "queued");
+  assert.deepEqual(bare.inputs, {});
+  assert.deepEqual(bare.steps, []);
+  assert.equal(bare.output, null);
+  assert.equal(bare.error, null);
+  assertIso(bare.createdAt);
+
+  // explicit fields, including durationMs 0
+  const explicit = store.addRun({
+    id: "run_fixed0001",
+    pipelineId: "pip_2",
+    pipelineName: "Other",
+    status: "succeeded",
+    inputs: { n: 0 },
+    steps: [],
+    output: { kind: "text", text: "" },
+    error: null,
+    createdAt: "2026-01-02T03:04:05.678Z",
+    startedAt: "2026-01-02T03:04:05.700Z",
+    endedAt: "2026-01-02T03:04:06.900Z",
+    durationMs: 0,
+  });
+  assert.equal(explicit.id, "run_fixed0001");
+  assert.equal(explicit.status, "succeeded");
+  assert.deepEqual(explicit.output, { kind: "text", text: "" });
+  assert.equal(explicit.createdAt, "2026-01-02T03:04:05.678Z");
+  assert.equal(explicit.startedAt, "2026-01-02T03:04:05.700Z");
+  assert.equal(explicit.endedAt, "2026-01-02T03:04:06.900Z");
+  assert.equal(explicit.durationMs, 0, "durationMs 0 must not collapse to null");
+  assert.equal(store.getRun("run_fixed0001").durationMs, 0);
+
+  // non-object inputs / non-array steps are normalized
+  const odd = store.addRun({ pipelineId: "pip_3", inputs: "nope", steps: { not: "an array" } });
+  assert.deepEqual(odd.inputs, {});
+  assert.deepEqual(odd.steps, []);
+
+  assert.throws(() => store.addRun({ id: run.id }), /UNIQUE|constraint/i);
+});
+
+test("runs: updateRun merges fields partially and round-trips JSON columns", (t) => {
+  const { store, open } = tempStore(t);
+  const initialSteps = [{ id: "answer", type: "llm", title: "Ask", status: "pending", output: null }];
+  const run = store.addRun({ pipelineId: "pip_1", pipelineName: "Ask", inputs: { question: "hi" }, steps: initialSteps });
+
+  // status + startedAt only: everything else survives
+  const running = store.updateRun(run.id, { status: "running", startedAt: "2026-01-01T00:00:01.000Z" });
+  assert.deepEqual(running, { ...run, status: "running", startedAt: "2026-01-01T00:00:01.000Z" });
+
+  // steps replace wholesale; inputs/output/error/timestamps untouched
+  const doneSteps = [
+    {
+      id: "answer",
+      type: "llm",
+      title: "Ask",
+      status: "done",
+      startedAt: "2026-01-01T00:00:01.000Z",
+      endedAt: "2026-01-01T00:00:01.250Z",
+      durationMs: 250,
+      error: null,
+      output: { text: "hello" },
+    },
+    { id: "out", type: "output", title: "Out", status: "done", output: { kind: "text", text: "hello" } },
+  ];
+  const withSteps = store.updateRun(run.id, { steps: doneSteps, durationMs: 0 });
+  assert.deepEqual(withSteps.steps, doneSteps);
+  assert.equal(withSteps.durationMs, 0, "durationMs 0 is preserved");
+  assert.equal(withSteps.status, "running");
+  assert.deepEqual(withSteps.inputs, { question: "hi" });
+  assert.equal(withSteps.startedAt, "2026-01-01T00:00:01.000Z");
+  assert.equal(withSteps.endedAt, null);
+  assert.equal(withSteps.output, null);
+  assert.equal(withSteps.pipelineId, "pip_1");
+  assert.equal(withSteps.createdAt, run.createdAt);
+
+  // output + ending fields
+  const output = { kind: "text", text: "hello" };
+  const finished = store.updateRun(run.id, { status: "succeeded", output, endedAt: "2026-01-01T00:00:02.000Z", durationMs: 1000 });
+  assert.equal(finished.status, "succeeded");
+  assert.deepEqual(finished.output, output);
+  assert.equal(finished.endedAt, "2026-01-01T00:00:02.000Z");
+  assert.equal(finished.durationMs, 1000);
+  assert.deepEqual(finished.steps, doneSteps, "steps survive a patch that does not mention them");
+  assert.equal(finished.error, null);
+
+  // JSON columns are stored as JSON text, not as [object Object]
+  const raw = store._db.prepare("SELECT inputs, steps, output, duration_ms FROM runs WHERE id = ?").get(run.id);
+  assert.equal(typeof raw.inputs, "string");
+  assert.equal(typeof raw.steps, "string");
+  assert.equal(typeof raw.output, "string");
+  assert.equal(raw.inputs, JSON.stringify(finished.inputs));
+  assert.equal(raw.output, JSON.stringify(output));
+  assert.deepEqual(JSON.parse(raw.steps), doneSteps);
+  assert.equal(raw.duration_ms, 1000);
+
+  // error set + error explicitly cleared to null; output untouched by an error-only patch
+  const failed = store.updateRun(run.id, { status: "failed", error: "Engine is offline." });
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.error, "Engine is offline.");
+  assert.deepEqual(failed.output, output);
+  const cleared = store.updateRun(run.id, { error: null });
+  assert.equal(cleared.error, null);
+  assert.deepEqual(cleared.output, output);
+
+  // inputs replace wholesale; other fields survive
+  const newInputs = { question: "again", count: 2 };
+  const reinput = store.updateRun(run.id, { inputs: newInputs });
+  assert.deepEqual(reinput.inputs, newInputs);
+  assert.equal(reinput.status, "failed");
+  assert.equal(reinput.endedAt, "2026-01-01T00:00:02.000Z");
+
+  // falsy non-null outputs (false, 0, "") round-trip instead of collapsing to null
+  for (const value of [false, 0, "", "plain text"]) {
+    const u = store.updateRun(run.id, { output: value });
+    assert.equal(u.output, value);
+    assert.equal(store.getRun(run.id).output, value);
+    assert.equal(store._db.prepare("SELECT output FROM runs WHERE id = ?").get(run.id).output, JSON.stringify(value));
+  }
+  assert.equal(store.updateRun(run.id, { output: null }).output, null);
+  assert.equal(store.getRun(run.id).output, null);
+
+  // pipelineName patch works; identity columns are immutable through updateRun
+  const renamed = store.updateRun(run.id, { pipelineName: "Renamed", pipelineId: "pip_other", createdAt: "1999-01-01T00:00:00.000Z", id: "run_hijack" });
+  assert.equal(renamed.pipelineName, "Renamed");
+  assert.equal(renamed.pipelineId, "pip_1");
+  assert.equal(renamed.createdAt, run.createdAt);
+  assert.equal(renamed.id, run.id);
+  assert.equal(store.getRun("run_hijack"), null);
+
+  // empty patch changes nothing; raw JSON text survives a close + reopen
+  assert.deepEqual(store.updateRun(run.id, {}), renamed);
+  const rawBefore = store._db.prepare("SELECT steps, inputs FROM runs WHERE id = ?").get(run.id);
+  store.close();
+  const again = open();
+  assert.deepEqual(again.getRun(run.id), renamed);
+  const rawAfter = again._db.prepare("SELECT steps, inputs FROM runs WHERE id = ?").get(run.id);
+  assert.equal(rawAfter.steps, rawBefore.steps);
+  assert.equal(rawAfter.inputs, rawBefore.inputs);
+
+  // missing run id → null
+  assert.equal(again.updateRun("run_missing", { status: "running" }), null);
+});
+
+test("runs: listRuns is newest first with limit and pipelineId filtering", (t) => {
+  const { store } = tempStore(t);
+  const mk = (id, pipelineId, createdAt) => store.addRun({ id, pipelineId, pipelineName: "P " + pipelineId, createdAt });
+  const r1 = mk("run_0001", "pip_a", "2026-01-01T00:00:01.000Z");
+  const r2 = mk("run_0002", "pip_b", "2026-01-01T00:00:02.000Z");
+  const r3 = mk("run_0003", "pip_a", "2026-01-01T00:00:03.000Z");
+  const r4 = mk("run_0004", "pip_b", "2026-01-01T00:00:04.000Z");
+  const r5 = mk("run_0005", "pip_a", "2026-01-01T00:00:05.000Z");
+
+  assert.deepEqual(store.listRuns().map((r) => r.id), [r5.id, r4.id, r3.id, r2.id, r1.id]);
+  assert.deepEqual(store.listRuns({}).map((r) => r.id), [r5.id, r4.id, r3.id, r2.id, r1.id]);
+  assert.deepEqual(store.listRuns({ limit: 2 }).map((r) => r.id), [r5.id, r4.id]);
+  assert.deepEqual(store.listRuns({ limit: 1 }).map((r) => r.id), [r5.id]);
+  assert.deepEqual(store.listRuns({ limit: 100 }).map((r) => r.id), [r5.id, r4.id, r3.id, r2.id, r1.id]);
+
+  // pipelineId filter
+  assert.deepEqual(store.listRuns({ pipelineId: "pip_a" }).map((r) => r.id), [r5.id, r3.id, r1.id]);
+  assert.deepEqual(store.listRuns({ pipelineId: "pip_b" }).map((r) => r.id), [r4.id, r2.id]);
+  assert.deepEqual(store.listRuns({ pipelineId: "pip_a", limit: 2 }).map((r) => r.id), [r5.id, r3.id]);
+  assert.deepEqual(store.listRuns({ pipelineId: "pip_unknown" }), []);
+
+  // full rows come back, not summaries
+  assert.deepEqual(store.listRuns({ pipelineId: "pip_a", limit: 1 })[0], r5);
+});
+
+test("runs: listRuns normalizes limits and keeps newest-first order within one millisecond", (t) => {
+  const { store } = tempStore(t);
+  for (let i = 0; i < 8; i++) store.addRun({ pipelineId: "pip_same_ms", inputs: { i } });
+
+  // all eight were created back-to-back, mostly inside the same millisecond: newest insertion first
+  const listed = store.listRuns({ limit: 10, pipelineId: "pip_same_ms" });
+  assert.deepEqual(listed.map((r) => r.inputs.i), [7, 6, 5, 4, 3, 2, 1, 0]);
+
+  // fractional / numeric-string limits are truncated instead of making SQLite throw "datatype mismatch"
+  assert.deepEqual(store.listRuns({ limit: 2.9, pipelineId: "pip_same_ms" }).map((r) => r.inputs.i), [7, 6]);
+  assert.deepEqual(store.listRuns({ limit: "3.7", pipelineId: "pip_same_ms" }).map((r) => r.inputs.i), [7, 6, 5]);
+  assert.deepEqual(store.listRuns({ limit: "2", pipelineId: "pip_same_ms" }).map((r) => r.inputs.i), [7, 6]);
+  // clamped to 1..500
+  assert.deepEqual(store.listRuns({ limit: 0, pipelineId: "pip_same_ms" }).map((r) => r.inputs.i), [7]);
+  assert.deepEqual(store.listRuns({ limit: -5, pipelineId: "pip_same_ms" }).map((r) => r.inputs.i), [7]);
+  assert.equal(store.listRuns({ limit: 1e9 }).length, 8);
+  // non-numeric limits fall back to the default of 50
+  for (const limit of [null, "", "abc", NaN, undefined]) {
+    assert.equal(store.listRuns({ limit }).length, 8);
+  }
+  for (let i = 0; i < 60; i++) store.addRun({ pipelineId: "pip_many" });
+  assert.equal(store.listRuns().length, 50, "default limit is 50");
+  assert.equal(store.listRuns({ limit: null }).length, 50);
+  assert.equal(store.listRuns({ limit: "abc" }).length, 50);
+  assert.equal(store.listRuns({ limit: 1000 }).length, 68);
+});
+
+test("runs: deleteRun returns true then false; unknown run getters return null", (t) => {
+  const { store } = tempStore(t);
+  assert.equal(store.getRun("run_missing"), null);
+  assert.equal(store.deleteRun("run_missing"), false);
+  const r = store.addRun({ pipelineId: "pip_1" });
+  assert.equal(store.deleteRun(r.id), true);
+  assert.equal(store.deleteRun(r.id), false);
+  assert.equal(store.getRun(r.id), null);
+  assert.deepEqual(store.listRuns(), []);
+});
+
+// ---------------------------------------------------------------------------
+// artifacts
+
+test("artifacts: add, get, optional width/height/durationSec and defaults", (t) => {
+  const { store, open } = tempStore(t);
+  const img = store.addArtifact({
+    runId: "run_1",
+    stepId: "draw",
+    kind: "image",
+    mime: "image/png",
+    name: "draw.png",
+    path: "artifacts/art_x.png",
+    bytes: 2048,
+    sha256: "a".repeat(64),
+    width: 768,
+    height: 512,
+  });
+  assert.match(img.id, /^art_[0-9a-f]{10}$/);
+  assert.equal(img.runId, "run_1");
+  assert.equal(img.stepId, "draw");
+  assert.equal(img.kind, "image");
+  assert.equal(img.mime, "image/png");
+  assert.equal(img.name, "draw.png");
+  assert.equal(img.path, "artifacts/art_x.png");
+  assert.equal(img.bytes, 2048);
+  assert.equal(img.sha256, "a".repeat(64));
+  assert.equal(img.width, 768);
+  assert.equal(img.height, 512);
+  assert.equal(img.durationSec, null, "missing durationSec is null");
+  assertIso(img.createdAt);
+  assert.deepEqual(store.getArtifact(img.id), img);
+
+  const audio = store.addArtifact({
+    id: "art_audio0001",
+    runId: "run_1",
+    stepId: "speak",
+    kind: "audio",
+    mime: "audio/wav",
+    name: "speak.wav",
+    path: "artifacts/art_audio0001.wav",
+    bytes: 44100,
+    sha256: "b".repeat(64),
+    durationSec: 2.5,
+  });
+  assert.equal(audio.id, "art_audio0001");
+  assert.equal(audio.durationSec, 2.5);
+  assert.equal(audio.width, null, "missing width is null");
+  assert.equal(audio.height, null, "missing height is null");
+
+  // zero values are kept, not turned into null
+  const flat = store.addArtifact({ id: "art_zero", kind: "image", mime: "image/svg+xml", path: "x.svg", width: 0, height: 0, durationSec: 0, bytes: 0 });
+  assert.equal(flat.width, 0);
+  assert.equal(flat.height, 0);
+  assert.equal(flat.durationSec, 0);
+  assert.equal(flat.bytes, 0);
+
+  // defaults for optional fields
+  const bare = store.addArtifact({ path: "/tmp/file.bin" });
+  assert.match(bare.id, /^art_[0-9a-f]{10}$/);
+  assert.equal(bare.runId, null);
+  assert.equal(bare.stepId, null);
+  assert.equal(bare.kind, "file");
+  assert.equal(bare.mime, "application/octet-stream");
+  assert.equal(bare.name, "");
+  assert.equal(bare.path, "/tmp/file.bin");
+  assert.equal(bare.bytes, 0);
+  assert.equal(bare.sha256, "");
+  assert.equal(bare.width, null);
+  assert.equal(bare.height, null);
+  assert.equal(bare.durationSec, null);
+  assertIso(bare.createdAt);
+
+  // non-numeric bytes fall back to 0; explicit id + createdAt honoured
+  const odd = store.addArtifact({ id: "art_odd", kind: "upload", mime: "text/plain", path: "p", bytes: "not a number", createdAt: "2026-01-01T00:00:00.000Z" });
+  assert.equal(odd.bytes, 0);
+  assert.equal(odd.createdAt, "2026-01-01T00:00:00.000Z");
+
+  assert.throws(() => store.addArtifact({ id: img.id, kind: "image", mime: "image/png", path: "dup" }), /UNIQUE|constraint/i);
+
+  // numeric columns come back as numbers after reopen
+  store.close();
+  const again = open();
+  assert.deepEqual(again.getArtifact(img.id), img);
+  assert.deepEqual(again.getArtifact(audio.id), audio);
+  assert.equal(typeof again.getArtifact(audio.id).durationSec, "number");
+  assert.equal(typeof again.getArtifact(img.id).width, "number");
+});
+
+test("artifacts: listByRun filters by run and orders by createdAt then insertion order", (t) => {
+  const { store } = tempStore(t);
+  const a1 = store.addArtifact({ runId: "run_a", stepId: "s1", kind: "image", mime: "image/png", path: "1.png" });
+  const a2 = store.addArtifact({ runId: "run_a", stepId: "s2", kind: "audio", mime: "audio/wav", path: "2.wav", durationSec: 1.5 });
+  const b1 = store.addArtifact({ runId: "run_b", stepId: "s1", kind: "image", mime: "image/png", path: "3.png" });
+  const upload = store.addArtifact({ kind: "upload", mime: "image/png", path: "4.png" });
+  const late = store.addArtifact({ runId: "run_a", kind: "image", mime: "image/png", path: "5.png", createdAt: "2999-01-01T00:00:00.000Z" });
+  const early = store.addArtifact({ runId: "run_a", kind: "image", mime: "image/png", path: "6.png", createdAt: "2000-01-01T00:00:00.000Z" });
+
+  // a1 + a2 were created back-to-back: insertion order (also for same-millisecond ties)
+  const listed = store.listArtifactsByRun("run_a");
+  assert.deepEqual(listed.map((a) => a.id), [early.id, a1.id, a2.id, late.id]);
+  assert.deepEqual(listed.find((a) => a.id === a2.id), a2);
+  assert.deepEqual(store.listArtifactsByRun("run_b").map((a) => a.id), [b1.id]);
+  assert.deepEqual(store.listArtifactsByRun("run_missing"), []);
+  // uploads without a run id are never returned for a run filter
+  assert.equal(store.getArtifact(upload.id).runId, null);
+  assert.equal(listed.some((a) => a.id === upload.id), false);
+  assert.deepEqual(store.listArtifactsByRun("null"), [], "the string 'null' does not match NULL run ids");
+});
+
+test("artifacts: delete returns true then false; unknown ids return null", (t) => {
+  const { store } = tempStore(t);
+  assert.equal(store.getArtifact("art_missing"), null);
+  assert.equal(store.deleteArtifact("art_missing"), false);
+  const a = store.addArtifact({ runId: "run_1", kind: "image", mime: "image/png", path: "a.png" });
+  const b = store.addArtifact({ runId: "run_1", kind: "image", mime: "image/png", path: "b.png" });
+  assert.equal(store.deleteArtifact(a.id), true);
+  assert.equal(store.deleteArtifact(a.id), false);
+  assert.equal(store.getArtifact(a.id), null);
+  assert.deepEqual(store.listArtifactsByRun("run_1").map((x) => x.id), [b.id]);
+});
+
+// ---------------------------------------------------------------------------
+// settings
+
+test("settings: get/set/overwrite, missing keys and stringification", (t) => {
+  const { store, open } = tempStore(t);
+  assert.equal(store.getSetting("missing"), null);
+  assert.equal(store.setSetting("theme", "light"), true);
+  assert.equal(store.getSetting("theme"), "light");
+  assert.equal(store.setSetting("theme", "dark"), true);
+  assert.equal(store.getSetting("theme"), "dark");
+  assert.equal(store.setSetting("theme", "putty"), true);
+  assert.equal(store.getSetting("theme"), "putty");
+  assert.equal(store._db.prepare("SELECT COUNT(*) AS n FROM settings WHERE key = ?").get("theme").n, 1, "overwrite keeps a single row");
+
+  // empty string is stored and returned as "", distinct from a missing key's null
+  assert.equal(store.setSetting("prefix", ""), true);
+  assert.equal(store.getSetting("prefix"), "");
+  // non-string values are stringified; "null" as text is distinct from missing
+  assert.equal(store.setSetting("count", 42), true);
+  assert.equal(store.getSetting("count"), "42");
+  assert.equal(store.setSetting("flag", false), true);
+  assert.equal(store.getSetting("flag"), "false");
+  assert.equal(store.setSetting("literal", "null"), true);
+  assert.equal(store.getSetting("literal"), "null");
+
+  // keys and values with special characters
+  const trickyKey = "path\\key \"quoted\" 😀\nsecond line";
+  const trickyValue = "C:\\Users\\name\\file.txt 'single' \"double\" 100% \u0000 end";
+  assert.equal(store.setSetting(trickyKey, trickyValue), true);
+  assert.equal(store.getSetting(trickyKey), trickyValue);
+
+  store.close();
+  const again = open();
+  assert.equal(again.getSetting("theme"), "putty");
+  assert.equal(again.getSetting("prefix"), "");
+  assert.equal(again.getSetting("literal"), "null");
+  assert.equal(again.getSetting(trickyKey), trickyValue);
+  assert.equal(again.getSetting("missing"), null);
+});
+
+// ---------------------------------------------------------------------------
+// persistence, pragmas and schema idempotency
+
+test("persistence: every table survives close + reopen; parent directories are created", (t) => {
+  const { store, open, dbPath } = tempStore(t, { nested: true });
+  assert.equal(fs.existsSync(path.dirname(dbPath)), true, "createStore creates missing parent directories");
+  assert.equal(store._db.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
+  assert.equal(store._db.prepare("PRAGMA foreign_keys").get().foreign_keys, 1);
+  assert.equal(store._db.prepare("PRAGMA busy_timeout").get().timeout, 5000);
+
+  const engine = store.addEngine({ kind: "ollama", name: "Local", url: "http://127.0.0.1:11434", enabled: false, config: { defaultModel: "llama3.2", temperature: 0.4 } });
+  const pipeline = store.addPipeline({
+    name: "Persisted",
+    description: "d",
+    inputs: [{ key: "q", label: "Q", type: "text", required: true }],
+    steps: [{ id: "out", type: "output", title: "Out", value: "{{inputs.q}}" }],
+    builtin: true,
+  });
+  const updated = store.updatePipeline(pipeline.id, { description: "changed" });
+  const run = store.addRun({ pipelineId: pipeline.id, pipelineName: pipeline.name, inputs: { q: "hi" }, steps: [{ id: "out", type: "output", status: "pending", output: null }] });
+  const runDone = store.updateRun(run.id, {
+    status: "succeeded",
+    steps: [{ id: "out", type: "output", status: "done", output: { kind: "text", text: "hi" } }],
+    output: { kind: "text", text: "hi" },
+    startedAt: "2026-01-01T00:00:00.000Z",
+    endedAt: "2026-01-01T00:00:01.000Z",
+    durationMs: 1000,
+  });
+  const artifact = store.addArtifact({
+    runId: run.id,
+    stepId: "out",
+    kind: "image",
+    mime: "image/svg+xml",
+    name: "out.svg",
+    path: "artifacts/x.svg",
+    bytes: 123,
+    sha256: "c".repeat(64),
+    width: 640,
+    height: 480,
+  });
+  assert.equal(store.setSetting("ui.theme", "putty"), true);
+
+  store.close();
+  store.close(); // closing twice is safe
+  const again = open();
+  assert.deepEqual(again.listEngines(), [engine]);
+  assert.deepEqual(again.listPipelines(), [updated]);
+  assert.deepEqual(again.listRuns(), [runDone]);
+  assert.deepEqual(again.getRun(run.id), runDone);
+  assert.deepEqual(again.getArtifact(artifact.id), artifact);
+  assert.deepEqual(again.listArtifactsByRun(run.id), [artifact]);
+  assert.equal(again.getSetting("ui.theme"), "putty");
+  assert.equal(again.getEngine(engine.id).enabled, false);
+  assert.equal(again.getEngine(engine.id).config.defaultModel, "llama3.2");
+  assert.equal(again.getPipeline(pipeline.id).updatedAt, updated.updatedAt);
+  assert.equal(again.getRun(run.id).output.text, "hi");
+
+  // the reopened handle is fully writable and new ids do not collide with old ones
+  const engine2 = again.addEngine({ kind: "demo", name: "Demo" });
+  assert.notEqual(engine2.id, engine.id);
+  assert.equal(again.listEngines().length, 2);
+
+  // data written on the first handle is on disk, not only in memory
+  again.close();
+  const third = open();
+  assert.deepEqual(third.listEngines(), [engine, engine2]);
+  assert.deepEqual(third.getPipeline(pipeline.id), updated);
+  assert.equal(third.getRun(run.id).output.text, "hi");
+});
+
+test("schema: opening the same database again is idempotent, even while another handle is open", (t) => {
+  const { store, open, dbPath } = tempStore(t);
+  const engine = store.addEngine({ kind: "demo", name: "Demo" });
+  const pipeline = store.addPipeline({ name: "Kept", steps: [] });
+  const tableNames = (db) => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((r) => r.name);
+  const expectedTables = ["artifacts", "engines", "pipelines", "runs", "settings"];
+  for (const name of expectedTables) assert.ok(tableNames(store._db).includes(name), "missing table " + name);
+
+  // opening the same path again must not throw or wipe data
+  const second = createStore({ dbPath });
+  try {
+    assert.deepEqual(second.listEngines(), [engine]);
+    assert.deepEqual(second.listPipelines(), [pipeline]);
+    for (const name of expectedTables) assert.ok(tableNames(second._db).includes(name), "missing table " + name);
+
+    // writes through the second handle are visible on the first and survive reopen
+    const fromSecond = second.addEngine({ kind: "demo", name: "Second handle" });
+    assert.deepEqual(store.getEngine(fromSecond.id), fromSecond);
+    const run = second.addRun({ pipelineId: pipeline.id, pipelineName: "Kept" });
+    assert.deepEqual(store.getRun(run.id), run);
+  } finally {
+    second.close();
+  }
+
+  store.close();
+  const reopened = open();
+  assert.equal(reopened.listEngines().length, 2);
+  assert.equal(reopened.listRuns().length, 1);
+  reopened.close();
+  // reopening once more after an explicit close (schema statements run again) is a no-op
+  const last = open();
+  assert.equal(last.listEngines().length, 2);
+  assert.equal(last.listPipelines().length, 1);
+});
+
+test("createStore defaults to an in-memory database", () => {
+  const store = createStore();
+  try {
+    const p = store.addPipeline({ name: "Memory", steps: [{ id: "out", type: "output", value: "x" }] });
+    assert.deepEqual(store.getPipeline(p.id), p);
+    assert.equal(store.getSetting("k"), null);
+    assert.equal(store.setSetting("k", "v"), true);
+    assert.equal(store.getSetting("k"), "v");
+  } finally {
+    store.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// special characters and large payloads
+
+test("special characters round-trip through every text column", (t) => {
+  const { store, open } = tempStore(t);
+  const tricky = "Unicode: café naïve 日本語 😀🚀 | quotes: ' \" ` | slashes: \\ / | control: \u0000 \n \r \t | sql: '); DROP TABLE runs; -- | pct: 100% _;";
+  const engine = store.addEngine({
+    kind: "openai",
+    name: tricky,
+    url: "http://127.0.0.1:8080/" + encodeURI("x y?q=1&b=2"),
+    config: { note: tricky, list: [tricky, { deeper: tricky }] },
+  });
+  const pipeline = store.addPipeline({
+    name: tricky,
+    description: tricky,
+    inputs: [{ key: "q", label: tricky, type: "text", required: true, placeholder: tricky, default: tricky }],
+    steps: [{ id: "s1", type: "template", title: tricky, template: tricky }],
+  });
+  const run = store.addRun({
+    pipelineId: pipeline.id,
+    pipelineName: tricky,
+    inputs: { q: tricky, nested: { a: [tricky] } },
+    steps: [{ id: "s1", type: "template", title: tricky, status: "done", output: { text: tricky } }],
+  });
+  const runFinal = store.updateRun(run.id, { status: "failed", error: tricky, output: { kind: "text", text: tricky } });
+  const artifact = store.addArtifact({
+    runId: run.id,
+    stepId: "s1",
+    kind: "image",
+    mime: "image/svg+xml",
+    name: tricky,
+    path: "artifacts/" + tricky + ".svg",
+    bytes: 42,
+    sha256: "d".repeat(64),
+  });
+  assert.equal(store.setSetting(tricky, tricky), true);
+
+  assert.deepEqual(store.getEngine(engine.id), engine);
+  assert.deepEqual(store.getPipeline(pipeline.id), pipeline);
+  assert.deepEqual(store.getRun(run.id), runFinal);
+  assert.deepEqual(store.getArtifact(artifact.id), artifact);
+  assert.equal(store.getSetting(tricky), tricky);
+  // stored values are intact, not truncated at a NUL byte or a quote
+  assert.equal(store.getEngine(engine.id).name.length, tricky.length);
+  assert.equal(store.getRun(run.id).error, tricky);
+  assert.equal(store.getArtifact(artifact.id).path, "artifacts/" + tricky + ".svg");
+  assert.equal(store.getPipeline(pipeline.id).steps[0].template, tricky);
+
+  // and the tables are still intact after all that quoting
+  assert.equal(store.listEngines().length, 1);
+  assert.equal(store.listPipelines().length, 1);
+  assert.equal(store.listRuns().length, 1);
+  assert.equal(store.listArtifactsByRun(run.id).length, 1);
+
+  store.close();
+  const again = open();
+  assert.deepEqual(again.getEngine(engine.id), engine);
+  assert.deepEqual(again.getPipeline(pipeline.id), pipeline);
+  assert.deepEqual(again.getRun(run.id), runFinal);
+  assert.deepEqual(again.getArtifact(artifact.id), artifact);
+  assert.equal(again.getSetting(tricky), tricky);
+});
+
+test("large JSON: 1 MB step payloads round-trip through pipelines and runs", (t) => {
+  const { store, open } = tempStore(t);
+  const big = "0123456789abcdef".repeat(65536); // 1,048,576 chars = 1 MiB
+  assert.equal(big.length, 1024 * 1024);
+  const bigSteps = [
+    { id: "answer", type: "llm", title: "Big step", status: "done", output: { text: big } },
+    { id: "out", type: "output", title: "Out", status: "done", output: { kind: "text", text: big.slice(0, 1000), meta: { full: big } } },
+  ];
+  const pipeline = store.addPipeline({
+    name: "Large pipeline",
+    description: "1 MB steps",
+    inputs: [{ key: "seed", label: "Seed", type: "text", required: true, default: big.slice(0, 4000) }],
+    steps: bigSteps,
+  });
+  assert.ok(JSON.stringify(pipeline.steps).length > 1024 * 1024);
+  assert.deepEqual(pipeline.steps, bigSteps);
+  assert.equal(store.getPipeline(pipeline.id).steps[0].output.text.length, big.length);
+  assert.equal(store.getPipeline(pipeline.id).steps[1].output.meta.full, big);
+
+  // updating with > 1 MB of steps stores the full replacement
+  const updatedSteps = [{ id: "answer", type: "llm", title: "Big step updated", status: "done", output: { text: big + big.slice(0, 1024) } }];
+  const updated = store.updatePipeline(pipeline.id, { steps: updatedSteps });
+  assert.equal(updated.steps[0].output.text.length, big.length + 1024);
+  assert.ok(store._db.prepare("SELECT length(steps) AS n FROM pipelines WHERE id = ?").get(pipeline.id).n > 1024 * 1024);
+
+  const run = store.addRun({
+    pipelineId: pipeline.id,
+    pipelineName: "Large pipeline",
+    inputs: { transcript: big.slice(0, 200000), items: [big.slice(0, 50000), "tail"] },
+    steps: bigSteps,
+  });
+  assert.equal(run.steps[0].output.text, big);
+  assert.equal(run.inputs.items[0].length, 50000);
+  assert.equal(run.inputs.transcript, big.slice(0, 200000));
+
+  // > 2 MB of steps plus an object output holding the full 1 MB string
+  const finished = store.updateRun(run.id, {
+    status: "succeeded",
+    steps: updatedSteps,
+    output: { kind: "text", text: big.slice(0, 4096), meta: { full: big } },
+    durationMs: 1234,
+  });
+  assert.equal(finished.steps[0].output.text.length, big.length + 1024);
+  assert.equal(finished.output.meta.full, big);
+  assert.equal(finished.inputs.transcript.length, 200000);
+
+  store.close();
+  const again = open();
+  const p2 = again.getPipeline(pipeline.id);
+  assert.deepEqual(p2.steps, updatedSteps);
+  assert.equal(p2.steps[0].output.text, updatedSteps[0].output.text);
+  assert.equal(p2.inputs[0].default.length, 4000);
+  const r2 = again.getRun(run.id);
+  assert.deepEqual(r2, finished);
+  assert.equal(r2.output.meta.full, big);
+  assert.equal(r2.inputs.items[0].length, 50000);
+  assert.equal(again.listPipelines().length, 1);
+});
