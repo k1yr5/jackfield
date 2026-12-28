@@ -4,7 +4,8 @@
 // Every test here maps to a check in research/jackfield/qa-api.md. Tests marked `skip` with a
 // TODO describe real divergences that are still open in src/ (fixing the product turns them on).
 // Shift 2026-12-28 (later pass): runner, input-type and 405 checks are live again; open items are
-// F-04 (/assets/app.js empty), F-06 (input `default` ignored on runs) and F-07 (discover shadowed).
+// F-04 (/assets/app.js empty), F-06 (input `default` ignored on runs), F-07 (discover shadowed),
+// F-08 (inputPreview "upload: " prefix) and F-09 (lenient type coercion in the pipeline validator).
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -772,6 +773,108 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
       stream.destroy();
     }
   });
+
+  await t.test("runs: starter pipelines all succeed on demo engines", async () => {
+    const st = await request(srv.port, "GET", "/api/state");
+    const starters = st.json.pipelines.filter((p) => p.builtin);
+    assert.equal(starters.length, 5);
+    const up = await request(srv.port, "POST", "/api/uploads?name=" + encodeURIComponent("team sync memo.wav"), { headers: { "Content-Type": "audio/wav" }, body: makeWav(800) });
+    assert.equal(up.status, 201, up.text);
+    const values = {
+      question: "Why does SQLite use a write-ahead log?",
+      notes: "- ship the patch panel\n- TODO: write docs\nSarah will review the cables by Friday.\nWe need to test the audio jack.",
+      memo: up.json.artifact.id,
+      message: "Hey, can you send me the Q3 numbers before Monday? Thanks!",
+      idea: "A quiet lighthouse on a cliff at dawn",
+    };
+    for (const p of starters) {
+      const inputs = {};
+      for (const i of p.inputs) inputs[i.key] = values[i.key] !== undefined ? values[i.key] : "hello";
+      const start = await postJson(srv.port, "/api/runs", { pipelineId: p.id, inputs });
+      assert.equal(start.status, 202, p.name + ": " + start.text);
+      const run = await waitRun(srv.port, start.json.run.id);
+      assert.equal(run.status, "succeeded", p.name + ": " + run.error);
+      assert.ok(["text", "image", "audio"].includes(run.output.kind), p.name);
+      assert.equal(run.steps[run.steps.length - 1].status, "done", p.name);
+      assert.equal(run.steps[run.steps.length - 1].type, "output", p.name);
+      await request(srv.port, "DELETE", "/api/runs/" + run.id);
+    }
+  });
+
+  // Runner failure modes: a bad audio reference or an empty prompt fails the step with a short
+  // message (no stack), skips the remaining steps, and never crashes the server.
+  await t.test("runs: failing steps report a short error, skip the rest, and keep the server up", async () => {
+    const png = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082", "hex");
+    const upPng = await request(srv.port, "POST", "/api/uploads?name=dot.png", { headers: { "Content-Type": "image/png" }, body: png });
+    assert.equal(upPng.status, 201, upPng.text);
+    const badStt = await postJson(srv.port, "/api/pipelines", { name: "QA bad stt", inputs: [], steps: [{ id: "hear", type: "stt", title: "Hear", audio: upPng.json.artifact.id }, { id: "out", type: "output", title: "Out", value: "{{prev}}" }] });
+    assert.equal(badStt.status, 201, badStt.text);
+    const s1 = await postJson(srv.port, "/api/runs", { pipelineId: badStt.json.pipeline.id, inputs: {} });
+    assert.equal(s1.status, 202, s1.text);
+    const r1 = await waitRun(srv.port, s1.json.run.id);
+    assert.equal(r1.status, "failed");
+    assert.equal(typeof r1.error, "string");
+    assert.ok(r1.error.length > 0 && r1.error.length <= 400);
+    assert.equal(/\n\s+at /.test(r1.error), false, "no stack trace in the error");
+    assert.deepEqual(r1.steps.map((s) => s.status), ["failed", "skipped"]);
+    await request(srv.port, "DELETE", "/api/runs/" + r1.id);
+    await request(srv.port, "DELETE", "/api/pipelines/" + badStt.json.pipeline.id);
+
+    const emptyTts = await postJson(srv.port, "/api/pipelines", { name: "QA empty tts", inputs: [], steps: [{ id: "voice", type: "tts", title: "Voice", text: "{{prev}}" }, { id: "out", type: "output", title: "Out", value: "{{prev}}" }] });
+    assert.equal(emptyTts.status, 201, emptyTts.text);
+    const s2 = await postJson(srv.port, "/api/runs", { pipelineId: emptyTts.json.pipeline.id, inputs: {} });
+    assert.equal(s2.status, 202, s2.text);
+    const r2 = await waitRun(srv.port, s2.json.run.id);
+    assert.equal(r2.status, "failed");
+    assert.match(r2.error, /Nothing to read aloud\./);
+    assert.deepEqual(r2.steps.map((s) => s.status), ["failed", "skipped"]);
+
+    const emptyImg = await postJson(srv.port, "/api/pipelines", { name: "QA empty img", inputs: [], steps: [{ id: "pic", type: "image", title: "Pic", prompt: "{{prev}}" }, { id: "out", type: "output", title: "Out", value: "{{prev}}" }] });
+    assert.equal(emptyImg.status, 201, emptyImg.text);
+    const s3 = await postJson(srv.port, "/api/runs", { pipelineId: emptyImg.json.pipeline.id, inputs: {} });
+    assert.equal(s3.status, 202, s3.text);
+    const r3 = await waitRun(srv.port, s3.json.run.id);
+    assert.equal(r3.status, "failed");
+    assert.deepEqual(r3.steps.map((s) => s.status), ["failed", "skipped"]);
+
+    for (const r of [r2, r3]) await request(srv.port, "DELETE", "/api/runs/" + r.id);
+    for (const p of [emptyTts, emptyImg]) await request(srv.port, "DELETE", "/api/pipelines/" + p.json.pipeline.id);
+    assert.equal((await request(srv.port, "GET", "/api/healthz")).status, 200, "server still healthy");
+  });
+
+  // Regression (F-08, open): RunSummary.inputPreview for an uploaded input is "upload: <name>"
+  // instead of the artifact name (SPEC §8: first text input or artifact name, <= 80 chars).
+  await t.test(
+    "runs: inputPreview for a file input is the artifact name",
+    { skip: "TODO qa-api: inputPreview for uploaded inputs is prefixed with 'upload: ' (low); see research/jackfield/qa-api.md F-08" },
+    async () => {
+      const up = await request(srv.port, "POST", "/api/uploads?name=" + encodeURIComponent("voice memo.wav"), { headers: { "Content-Type": "audio/wav" }, body: makeWav(800) });
+      assert.equal(up.status, 201, up.text);
+      const stt = await postJson(srv.port, "/api/pipelines", { name: "QA preview", inputs: [{ key: "memo", label: "Memo", type: "audio", required: true }], steps: [{ id: "hear", type: "stt", title: "Hear", audio: "{{inputs.memo}}" }, { id: "out", type: "output", title: "Out", value: "{{prev}}" }] });
+      assert.equal(stt.status, 201, stt.text);
+      const start = await postJson(srv.port, "/api/runs", { pipelineId: stt.json.pipeline.id, inputs: { memo: up.json.artifact.id } });
+      assert.equal(start.status, 202, start.text);
+      const run = await waitRun(srv.port, start.json.run.id);
+      const list = await request(srv.port, "GET", "/api/runs?pipelineId=" + stt.json.pipeline.id);
+      assert.equal(list.json.runs[0].inputPreview, "voice memo.wav");
+      await request(srv.port, "DELETE", "/api/runs/" + run.id);
+      await request(srv.port, "DELETE", "/api/pipelines/" + stt.json.pipeline.id);
+    }
+  );
+
+  // Regression (F-09, open): non-string ids and booleans are coerced instead of rejected:
+  // {key: null} -> key "null", {id: null} -> id "null", temperature: true -> 1, and
+  // required: "false" becomes required: true (truthy string). SPEC §8 lists the field types.
+  await t.test(
+    "pipelines: wrong JSON types for key/id/temperature/required are rejected with 400",
+    { skip: "TODO qa-api: validator coerces key:null/id:null/temperature:true/required:'false' instead of 400 (low); see research/jackfield/qa-api.md F-09" },
+    async () => {
+      assert.equal((await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, inputs: [{ key: null, label: "A", type: "text", required: false }] })).status, 400);
+      assert.equal((await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, steps: [{ id: null, type: "output", title: "X", value: "x" }] })).status, 400);
+      assert.equal((await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, steps: [{ id: "l", type: "llm", title: "L", prompt: "hi", temperature: true }] })).status, 400);
+      assert.equal((await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, inputs: [{ key: "a", label: "A", type: "text", required: "false" }] })).status, 400);
+    }
+  );
 });
 
 test("qa-api token mode", { timeout: 60000 }, async (t) => {
