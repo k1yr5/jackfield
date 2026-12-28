@@ -8,10 +8,10 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `cfb4c8f`, ninth review pass): every file in
+Review status at the time of writing (commit `0aef4d5`, tenth review pass): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
-`engines/registry.js`, all six engine adapters (`ollama.js`, `openai.js`, `audio.js`,
-`comfyui.js`, `a1111.js`, `registry.js`), `runner.js`, `template.js`, `demo.js`, the UI
+`engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
+`comfyui.js`, `a1111.js`), `runner.js`, `template.js`, `demo.js`, the UI
 (`ui/index.html`, `ui/app.css` and `ui/app.js`, which landed in `dcdc392`), the bundled output
 (`ui/bundle.js`, `jackfield.js`) and the packaging files — is on `main` and has been reviewed.
 Fixed and verified: `SR-001` (opaque session cookie), `SR-004` (`?token=` restricted to
@@ -67,6 +67,22 @@ store-backed engines and step capability/kind feed the choice); `openai.js` acce
 `{type, text}` content part object as plain text; `demo.js` detects a request on the closing
 line with bounded regexes over runner-capped text. The remaining commits in that range are
 tests and docs.
+
+Re-checked at `0aef4d5` (tenth pass; after `5c004af`, `6e57a0b`, `9a50d91`, `c64ddb5`, `0aef4d5`):
+`SR-002` is unchanged — `src/engines/http.js` has not been modified since `5fb8708`, so the
+buffering gap at `:77`, `:109` and `:119` (caps at `:82`, `:124`) remains the one open finding.
+The late deltas add no new exposure:
+- `6e57a0b` UI: Run again / quick-run prefills are merged into an already-open editor from the
+  same validated input-name set (`/^[a-z][a-z0-9_]{0,24}$/`, so no `__proto__` key), still
+  rendered through the same text-only DOM builder; the API card wording changed only. Pattern
+  scan over `src/ui/app.js` and `build.mjs --check` are clean.
+- `9a50d91` LLM adapters: a positive sub-millisecond `timeoutMs` is kept at 1 ms instead of
+  rounding to 0, so `http.js` still applies its 50 ms floor; no new target, header or body.
+- `c64ddb5` packaging/CI: the systemd unit sets `Environment=JACKFIELD_TOKEN=` as an empty
+  default (the CLI treats an empty value as "no token", and `EnvironmentFile=` overrides
+  `Environment=` per systemd.exec, so `/etc/jackfield/jackfield.env` stays the secret source);
+  the container CI step only asserts the image contents, user, volume, port, env, command and
+  healthcheck and that no token is baked in. `5c004af` and `0aef4d5` are documentation.
 
 ## 1. What jackfield is (and is not)
 
