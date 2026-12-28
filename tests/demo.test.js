@@ -1793,3 +1793,36 @@ test("chat question keywords skip filler verbs like learn and set", async () => 
   assert.ok(!/touches on [^.]*\bset\b/i.test(answer.text.split("\n")[0]));
   assert.equal(answer.text.split(DEMO_NOTE).length - 1, 1);
 });
+
+test("chat question answers skip generic action verbs that open how-to advice", async () => {
+  for (const [prompt, opening] of [
+    ["How do I choose a laptop for photo editing?", /^Your question touches on laptop, photo, and editing, /],
+    ["How should I start a small garden?", /^Your question touches on small and garden, /],
+    ["How can I improve my sleep?", /^Your question touches on sleep, /],
+    ["How do I avoid procrastination?", /^Your question touches on procrastination, /],
+    ["How do I build a raised garden bed?", /^Your question touches on raised, garden, and bed, /],
+    ["How do I fix a leaking tap?", /^Your question touches on leaking and tap, /],
+    ["What should I cook for dinner?", /^Your question touches on dinner, /],
+    ["How do I plan a weekend trip?", /^Your question touches on weekend and trip, /],
+    ["How do I deal with a noisy neighbor?", /^Your question touches on noisy and neighbor, /],
+    ["How do I get started with woodworking?", /^Your question touches on woodworking, /],
+    ["What should I include in a business plan?", /^Your question touches on business and plan, /],
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, opening, prompt);
+    assert.ok(res.text.includes("A useful way to approach it"), prompt);
+    assert.equal(res.text.split(DEMO_NOTE).length - 1, 1, prompt);
+    assert.equal((await demo.chat({ prompt })).text, res.text, `deterministic for: ${prompt}`);
+  }
+
+  // A bare how-to verb leaves no topic words, so the answer falls back to neutral wording.
+  const bare = await demo.chat({ prompt: "What should I cook?" });
+  assert.match(bare.text, /^Your question is broad, /);
+  assert.ok(!/\bcook\b/i.test(bare.text.split("\n")[0]));
+  assert.ok(bare.text.includes("A useful way to approach it"));
+
+  // Comparison subjects that happen to be action verbs keep their place.
+  const rentBuy = await demo.chat({ prompt: "Is it better to rent or buy a car?" });
+  assert.match(rentBuy.text, /^Your question touches on rent, buy, and car, /);
+  assert.ok(rentBuy.text.includes("judge rent and buy against the same few criteria"));
+});

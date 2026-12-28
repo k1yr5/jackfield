@@ -771,15 +771,31 @@ function questionShape(prompt) {
   return factualLead && !goalOrAdvice ? "factual" : "advice";
 }
 
+// Generic action verbs that often open advice questions ("How do I choose…", "What should I
+// cook…"). They are skipped only when they are the first topic word of an advice question, so
+// domain nouns elsewhere ("a business plan", "buy or rent") stay in the keyword list.
+const QUESTION_LEAD_VERBS = new Set(
+  (
+    "choose pick start started starting begin build plan cook fix improve avoid deal handle manage " +
+    "solve save lose gain look buy prepare clean stop quit try include"
+  ).split(" ")
+);
+
+function questionKeywords(prompt, limit, shape) {
+  const list = keywords(prompt, limit + 1);
+  if (shape === "advice" && list.length && QUESTION_LEAD_VERBS.has(list[0])) list.shift();
+  return list.slice(0, limit);
+}
+
 function questionReply(prompt) {
-  const kws = keywords(prompt, 4);
+  const shape = questionShape(prompt);
+  const kws = questionKeywords(prompt, 4, shape);
   const k1 = kws[0] || "the main goal";
   const k2 = kws[1] || "the options in front of you";
   const k3 = kws[2] || "the trade-offs";
   const s1 = kws.length
     ? `Your question touches on ${listWords(kws)}, and the short answer is that it depends on what you want the outcome to be.`
     : "Your question is broad, and the short answer is that it depends on what you want the outcome to be.";
-  const shape = questionShape(prompt);
   let s2;
   let bullets;
   let s3;

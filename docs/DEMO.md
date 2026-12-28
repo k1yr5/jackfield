@@ -147,7 +147,10 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    similar) are skipped so
    "What's the difference between HTTP and HTTPS?" answers about `http` and `https`, and "What
    is a good way to keep patch cables tidy on a small bench?" answers about `patch`, `cables`,
-   `tidy` and `small`.
+   `tidy` and `small`. When a how-to question opens with a generic action verb ("How do I
+   choose a laptop…", "What should I cook for dinner?", "How do I fix a leaking tap?"), that
+   first verb is skipped as filler so the keywords name the actual topic (`laptop`, `dinner`,
+   `leaking` and `tap`); comparison subjects are left untouched.
    The three structured thoughts follow the shape of the opening line: a comparison ("difference
    between X and Y", "compare X vs Y", "how do X and Y differ", "which is better") judges both
    sides against the same criteria ("judge sqlite and postgresql against the same few criteria"),
