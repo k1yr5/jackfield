@@ -58,16 +58,21 @@ All requests go through one small `fetch` layer with these shared rules:
   an empty string or an empty array) that carries a refusal — `choices[0].message.refusal`, or a
   content part shaped `{ "type": "refusal", "refusal": "…" }` — fails with the engine's own
   reason: `… refused to answer: …`. A reply that does carry text is returned even when a refusal
-  field is also present. A 200 payload without `choices` but with `error` or `detail` (a string,
-  an object with a `msg`, `message` or `detail` string, or a validation list as described under
-  *Validation lists are joined*) fails with `… reported an error: …`, trimmed to 200 characters.
+  field is also present. When an `openai` reply has no text and `choices[0].finish_reason` is
+  `content_filter` — what Azure OpenAI and some gateways send when their safety filter blocks
+  the answer — the step fails with `OpenAI-compatible engine blocked the reply with its content
+  filter (finish_reason "content_filter") and returned no text.` A refusal reason wins when both
+  are present, and a reply that still carries text is returned as usual. A 200 payload without
+  `choices` but with `error` or `detail` (a string, an object with a `msg`, `message` or
+  `detail` string, or a validation list as described under *Validation lists are joined*) fails
+  with `… reported an error: …`, trimmed to 200 characters.
 - **Timeouts.** Model-list checks time out after 4000 ms; generation calls after 60000 ms (the
-  ComfyUI poll loop shares that 60 s budget). Setting `config.timeoutMs` on an engine (250 to
-  600000) changes the generation timeout for `ollama`, `openai`, `stt` and `tts` engines, since
-  those adapters read it directly. It also replaces the 4 s model-list timeout for `ollama`,
-  `openai`, `stt` and `tts`. The `comfyui` and `a1111` adapters ignore it in v0.1 and keep the
-  fixed 4 s model-list and 60 s generation limits, so a slow image job can still time out at
-  60 s.
+  ComfyUI queue, poll and image-download calls share one budget). Setting `config.timeoutMs` on
+  an engine (250 to 600000) replaces the generation timeout for every real kind: the `ollama`,
+  `openai`, `stt` and `tts` adapters read it directly, and the runner passes it to `comfyui` and
+  `a1111` on each image step. For `ollama`, `openai`, `stt` and `tts` it also replaces the 4 s
+  model-list timeout; the `comfyui` and `a1111` model-list check in the Engines view keeps the
+  fixed 4 s limit, so a slow image job gets the time you set while the status check stays quick.
 - **Errors are short.** A failure becomes a sentence such as `Could not reach Ollama at
   http://127.0.0.1:11434. Is it running?`, `… did not answer within 60000 ms.`, or `HTTP 404: …`
   with a trimmed snippet of the engine's own error. URLs are shown without credentials or query
@@ -401,8 +406,8 @@ surfaces when an image step runs.
    first node error it sent back (for example an unknown checkpoint name or class type).
 
 3. **Poll history.** `GET <url>/history/<prompt_id>` every 450 ms until the call's timeout
-   (60 s, fixed in v0.1: the ComfyUI adapter does not read `config.timeoutMs`). jackfield looks
-   for the entry for the prompt id and checks its status. A history status of `error` fails the
+   (60 s by default, or the engine's `config.timeoutMs`). jackfield looks for the entry for the
+   prompt id and checks its status. A history status of `error` fails the
    step with `ComfyUI workflow failed: …`, quoting the first message ComfyUI reported.
 
 4. **Fetch the image.** jackfield takes the first output image of type `output`, or the first
@@ -431,6 +436,9 @@ surfaces when an image step runs.
   tokens and submits the graph.
 - jackfield does not upload input images to ComfyUI's `/upload/image`; image steps are
   prompt-to-image in v0.1.
+- One timeout budget (60 s by default, or the engine's `config.timeoutMs`) covers queueing,
+  history polling and the image download. Raise it for large workflows or a slow card; the
+  status check still uses its fixed 4 s limit.
 - **Port 8188** by default (`python main.py` or the desktop app's server).
 
 ---
@@ -469,6 +477,8 @@ usually the sign that the server was started without `--api`.
 - The model field on a step is not sent as a checkpoint override; the checkpoint and everything
   else (sampler, CFG, LoRA…) come from your AUTOMATIC1111/Forge defaults or its own UI settings.
   The model list is still shown so you can see which checkpoints the server reports.
+- The request uses the same 60 s default timeout as other engines. Set `config.timeoutMs` on
+  the engine for slow cards or high step counts; the model-list check keeps its fixed 4 s limit.
 
 **Quirks**
 

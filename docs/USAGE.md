@@ -262,7 +262,7 @@ Rules for engine input:
   - `workflowJson` (string, at most 60,000 characters): ComfyUI workflow in API format.
   - `model` (string): for `stt` and `tts`, the model shown when the server does not return a usable `/v1/models` list.
   - `think` (for `ollama`): `true`, `false`, `"low"`, `"medium"` or `"high"`, sent as the top-level `think` field on `/api/chat` so reasoning models can skip or limit their thinking phase. Leave it unset for models that do not support it. Any other value fails the chat step with a clear message before a request is made.
-  - `timeoutMs` (number, 250–600000): optional timeout override for the `ollama`, `openai`, `stt` and `tts` adapters. For those four kinds it replaces both the 4 s model-list timeout and the 60 s generation timeout. The `comfyui` and `a1111` adapters ignore it in v0.1 and keep the fixed 4 s model-list and 60 s generation limits.
+  - `timeoutMs` (number, 250–600000): optional timeout override for every real engine kind. For `ollama`, `openai`, `stt` and `tts` it replaces both the 4 s model-list timeout and the 60 s generation timeout. For `comfyui` and `a1111` it replaces the 60 s generation timeout, and the ComfyUI budget is shared by queueing, polling and the image download; their model-list check keeps the fixed 4 s limit.
 - `enabled` (boolean, always `true` when an engine is added; change it with `PATCH`): disabled engines stay listed but are not chosen for runs.
 
 Send real JSON types: `name` must be a string and `enabled` must be `true` or `false`, not `"true"` or `1`. `config.timeoutMs` is checked against the 250–600000 range.

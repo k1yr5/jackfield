@@ -258,9 +258,10 @@ running before keeping a discovered `8188` entry.
 Nearly always it is the workflow template. Export the graph from ComfyUI with **Save (API
 Format)** (the normal Save format is not accepted by `/prompt`), keep at least one `SaveImage` or
 similar output node, put `{{PROMPT}}` inside JSON string quotes, and write the numeric tokens
-`{{WIDTH}}`, `{{HEIGHT}}`, `{{SEED}}` and `{{STEPS}}` without quotes. A job that takes longer
-than 60 seconds times out in v0.1 because the ComfyUI adapter does not read `config.timeoutMs`.
-The exact token rules are in [ENGINES.md](ENGINES.md#comfyui--comfyui).
+`{{WIDTH}}`, `{{HEIGHT}}`, `{{SEED}}` and `{{STEPS}}` without quotes. A job gets 60 seconds by
+default; raise `config.timeoutMs` on the ComfyUI or AUTOMATIC1111 engine (up to 600000) if your
+workflow or card needs longer. For ComfyUI that one budget covers queueing, polling and the
+image download. The exact token rules are in [ENGINES.md](ENGINES.md#comfyui--comfyui).
 
 ### A transcription or speech step fails even though the engine shows online
 
