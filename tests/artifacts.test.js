@@ -1,0 +1,870 @@
+"use strict";
+
+// Tests for src/artifacts.js: artifact + upload file storage (docs/SPEC.md §5, §8).
+// Uses a temp data dir and an in-memory store that mirrors the store.js artifacts contract.
+
+const { test, describe } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const crypto = require("node:crypto");
+
+const {
+  createArtifacts,
+  createArtifactStore,
+  ARTIFACTS_DIRNAME,
+  ARTIFACT_ID_RE,
+  MAX_UPLOAD_MB,
+  MAX_UPLOAD_BYTES,
+  MIME_EXT,
+  normalizeMime,
+  extForMime,
+  kindForMime,
+  isArtifactId,
+  isAllowedUploadMime,
+  sanitizeName,
+  validateUpload,
+  sha256Hex,
+  contentDisposition,
+} = require("../src/artifacts.js");
+
+// ---------------------------------------------------------------------------
+// helpers
+
+function createFakeStore() {
+  const rows = new Map();
+  const calls = { add: [], get: [], del: [], byRun: [] };
+  let tick = 0;
+  return {
+    rows,
+    calls,
+    addArtifact(input) {
+      calls.add.push(Object.assign({}, input));
+      const id = input.id || "art_" + crypto.randomBytes(5).toString("hex");
+      if (rows.has(id)) throw new Error("duplicate artifact id: " + id);
+      const row = {
+        id,
+        runId: input.runId === undefined ? null : input.runId,
+        stepId: input.stepId === undefined ? null : input.stepId,
+        kind: input.kind,
+        mime: input.mime,
+        name: input.name,
+        path: input.path,
+        bytes: input.bytes,
+        sha256: input.sha256,
+        width: input.width === undefined ? null : input.width,
+        height: input.height === undefined ? null : input.height,
+        durationSec: input.durationSec === undefined ? null : input.durationSec,
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, tick++)).toISOString(),
+      };
+      rows.set(id, row);
+      return Object.assign({}, row);
+    },
+    getArtifact(id) {
+      calls.get.push(id);
+      const row = rows.get(id);
+      return row ? Object.assign({}, row) : null;
+    },
+    listArtifactsByRun(runId) {
+      calls.byRun.push(runId);
+      return [...rows.values()].filter((r) => r.runId === runId).map((r) => Object.assign({}, r));
+    },
+    deleteArtifact(id) {
+      calls.del.push(id);
+      return rows.delete(id);
+    },
+  };
+}
+
+function setup(t) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "jackfield-artifacts-"));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const store = createFakeStore();
+  const artifacts = createArtifacts({ dataDir, store });
+  return { dataDir, store, artifacts, dir: path.join(dataDir, ARTIFACTS_DIRNAME) };
+}
+
+function sha256(data) {
+  return crypto.createHash("sha256").update(data).digest("hex");
+}
+
+function listFiles(dir) {
+  try {
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+const BAD_IDS = [
+  "../../etc/passwd",
+  "..\\..\\etc\\passwd",
+  "/etc/passwd",
+  "art_",
+  "art_abc",
+  "art_abc12", // 5 chars after prefix: too short
+  "ART_abc123",
+  "art_ABC123",
+  "art_abc-123",
+  "art_abc123/../../x",
+  "art_abc123\\..\\x",
+  "art_abc123\n",
+  "art_abc123 ",
+  " art_abc123",
+  "art_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", // 33 chars: too long
+  "art_abc123.png",
+  "abc123",
+  "",
+  null,
+  undefined,
+  123,
+  {},
+  ["art_abc123"],
+];
+
+// ---------------------------------------------------------------------------
+// mime -> extension
+
+describe("extForMime", () => {
+  test("maps the supported artifact mimes", () => {
+    const cases = [
+      ["image/png", "png"],
+      ["image/jpeg", "jpg"],
+      ["image/webp", "webp"],
+      ["image/svg+xml", "svg"],
+      ["image/gif", "gif"],
+      ["audio/wav", "wav"],
+      ["audio/x-wav", "wav"],
+      ["audio/mpeg", "mp3"],
+      ["audio/ogg", "ogg"],
+      ["audio/webm", "webm"],
+      ["audio/flac", "flac"],
+      ["audio/x-flac", "flac"],
+    ];
+    for (const [mime, ext] of cases) assert.equal(extForMime(mime), ext, mime);
+  });
+
+  test("unknown or missing mimes fall back to bin", () => {
+    for (const mime of [
+      "application/octet-stream",
+      "text/plain",
+      "application/pdf",
+      "video/mp4",
+      "audio/x-made-up",
+      "",
+      null,
+      undefined,
+      42,
+    ]) {
+      assert.equal(extForMime(mime), "bin", String(mime));
+    }
+  });
+
+  test("ignores case and mime parameters", () => {
+    assert.equal(extForMime("IMAGE/PNG; charset=binary"), "png");
+    assert.equal(extForMime("Audio/MPEG; bitrate=128"), "mp3");
+    assert.equal(extForMime(" image/svg+xml ; charset=utf-8 "), "svg");
+    assert.equal(normalizeMime("Audio/WAV; codecs=1"), "audio/wav");
+    assert.equal(normalizeMime(undefined), "");
+  });
+
+  test("MIME_EXT table and exported table agree", () => {
+    assert.equal(MIME_EXT["image/png"], "png");
+    assert.equal(MIME_EXT["audio/mpeg"], "mp3");
+    assert.equal(MIME_EXT["image/svg+xml"], "svg");
+    assert.equal(Object.isFrozen(MIME_EXT), true);
+  });
+
+  test("kindForMime derives audio/image/artifact", () => {
+    assert.equal(kindForMime("image/png"), "image");
+    assert.equal(kindForMime("image/svg+xml"), "image");
+    assert.equal(kindForMime("audio/wav"), "audio");
+    assert.equal(kindForMime("application/pdf"), "artifact");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// sanitizeName
+
+describe("sanitizeName", () => {
+  test("strips directories and traversal segments", () => {
+    assert.equal(sanitizeName("../../etc/passwd"), "passwd");
+    assert.equal(sanitizeName("C:\\Users\\k\\Pictures\\photo.png"), "photo.png");
+    assert.equal(sanitizeName("/var/tmp/"), "tmp");
+    assert.equal(sanitizeName("a/b/../c.wav"), "c.wav");
+    assert.equal(sanitizeName("..\\..\\evil.svg"), "evil.svg");
+    assert.equal(sanitizeName("folder/sub/report final.pdf"), "report final.pdf");
+  });
+
+  test("strips control and format characters", () => {
+    assert.equal(sanitizeName("bad\u0000name\u001f\u007f.png"), "badname.png");
+    assert.equal(sanitizeName("line\nbreak\r\t.wav"), "linebreak.wav");
+    assert.equal(sanitizeName("zero\u200bwidth\u202ename.png"), "zerowidthname.png");
+  });
+
+  test("removes traversal dots and unsafe punctuation", () => {
+    assert.equal(sanitizeName("..hidden..png"), "hidden.png");
+    assert.equal(sanitizeName("a....b.txt"), "a.b.txt");
+    assert.equal(sanitizeName('we<ir>d:"|?*;`.png'), "weird.png");
+    for (const raw of ["..", ".", "...", "....", "", "   ", null, undefined, "/", "\\", "a/..", "a/."]) {
+      const out = sanitizeName(raw);
+      assert.equal(out, "file", JSON.stringify(raw));
+    }
+  });
+
+  test("keeps unicode letters and normalizes to NFC", () => {
+    assert.equal(sanitizeName("café_日本語_привет_مرحبا.png"), "café_日本語_привет_مرحبا.png");
+    assert.equal(sanitizeName("résumé final (2).wav"), "résumé final (2).wav");
+    assert.equal(sanitizeName("e\u0301cole.txt"), "\u00e9cole.txt");
+    assert.equal(sanitizeName("音频 文件.flac"), "音频 文件.flac");
+  });
+
+  test("collapses whitespace and tidies dots around the extension", () => {
+    assert.equal(sanitizeName("  spaced   out  .png"), "spaced out.png");
+    assert.equal(sanitizeName("file .png"), "file.png");
+    assert.equal(sanitizeName(".hidden.png."), "hidden.png");
+  });
+
+  test("avoids reserved Windows device names", () => {
+    assert.equal(sanitizeName("CON.txt"), "_CON.txt");
+    assert.equal(sanitizeName("nul"), "_nul");
+    assert.equal(sanitizeName("lpt1.wav"), "_lpt1.wav");
+    assert.equal(sanitizeName("console.txt"), "console.txt");
+  });
+
+  test("limits names to 80 characters and keeps the extension", () => {
+    const long = sanitizeName("a".repeat(200) + ".png");
+    assert.equal(long.length, 80);
+    assert.ok(long.endsWith(".png"));
+    assert.equal(long, "a".repeat(76) + ".png");
+
+    const longUnicode = sanitizeName("日".repeat(120) + ".wav");
+    assert.equal(Array.from(longUnicode).length, 80);
+    assert.ok(longUnicode.endsWith(".wav"));
+
+    // Astral characters are never split in half.
+    const emoji = sanitizeName("\u{1F600}".repeat(100) + ".png");
+    assert.ok(Array.from(emoji).length <= 80);
+    assert.equal(emoji.isWellFormed(), true);
+    assert.ok(emoji.endsWith(".png"));
+
+    // A long "extension" is not treated as an extension and is simply truncated.
+    const weird = sanitizeName("x." + "y".repeat(100));
+    assert.ok(Array.from(weird).length <= 80);
+  });
+
+  test("output never carries separators or double dots", () => {
+    const samples = [
+      "../../etc/passwd",
+      "a\\b/c\\\\d.png",
+      "....//....//x.svg",
+      "café/../.ssh/id_rsa",
+      "report\u0000/../../final.pdf",
+    ];
+    for (const raw of samples) {
+      const out = sanitizeName(raw);
+      assert.ok(out.length > 0, raw);
+      assert.ok(!out.includes("/"), raw + " -> " + out);
+      assert.ok(!out.includes("\\"), raw + " -> " + out);
+      assert.ok(!out.includes(".."), raw + " -> " + out);
+      assert.ok(Array.from(out).length <= 80, raw);
+    }
+  });
+
+  test("uses a custom fallback when given", () => {
+    assert.equal(sanitizeName("", "upload.bin"), "upload.bin");
+    assert.equal(sanitizeName("..", "audio.wav"), "audio.wav");
+    assert.equal(sanitizeName("ok.wav", "upload.bin"), "ok.wav");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// validateUpload
+
+describe("validateUpload", () => {
+  test("accepts audio/* and the allowed image types", () => {
+    const cases = [
+      ["audio/wav", "upload.wav"],
+      ["audio/x-wav", "upload.wav"],
+      ["audio/mpeg", "upload.mp3"],
+      ["audio/ogg", "upload.ogg"],
+      ["audio/webm", "upload.webm"],
+      ["audio/flac", "upload.flac"],
+      ["audio/x-custom-codec", "upload.bin"],
+      ["image/png", "upload.png"],
+      ["image/jpeg", "upload.jpg"],
+      ["image/webp", "upload.webp"],
+      ["image/svg+xml", "upload.svg"],
+      ["image/gif", "upload.gif"],
+    ];
+    for (const [mime, fallbackName] of cases) {
+      const v = validateUpload({ mime, size: 1024 });
+      assert.equal(v.mime, mime);
+      assert.equal(v.size, 1024);
+      assert.equal(v.name, fallbackName);
+    }
+  });
+
+  test("normalizes mime case/parameters and sanitizes the name", () => {
+    const v = validateUpload({ mime: "Audio/WAV; codecs=1", size: 10, name: "../../etc/My Memo.wav" });
+    assert.deepEqual(v, { mime: "audio/wav", size: 10, name: "My Memo.wav" });
+    assert.equal(validateUpload({ mime: "image/svg+xml; charset=utf-8", size: 1 }).mime, "image/svg+xml");
+  });
+
+  test("accepts bytes as a Buffer or a number", () => {
+    assert.equal(validateUpload({ mime: "audio/ogg", bytes: Buffer.alloc(12) }).size, 12);
+    assert.equal(validateUpload({ mime: "audio/ogg", bytes: 7 }).size, 7);
+    assert.equal(validateUpload({ mime: "audio/ogg", size: 7, name: "a.ogg" }).name, "a.ogg");
+  });
+
+  test("rejects disallowed types with status 415", () => {
+    const bad = [
+      "text/plain",
+      "application/json",
+      "application/octet-stream",
+      "application/pdf",
+      "video/mp4",
+      "image/bmp",
+      "image/tiff",
+      "image/jpg",
+      "image/avif",
+      "audio/*",
+      "audio/",
+      "audio/../x",
+      "audio/wav/evil",
+      "audio/wav extra",
+      "image/png/evil",
+      "",
+      "   ",
+      undefined,
+      null,
+    ];
+    for (const mime of bad) {
+      assert.throws(
+        () => validateUpload({ mime, size: 10 }),
+        (err) => {
+          assert.ok(err instanceof Error, String(mime));
+          assert.equal(err.status, 415, String(mime));
+          assert.ok(err.message.length > 0);
+          return true;
+        },
+        String(mime)
+      );
+    }
+  });
+
+  test("enforces the 20 MB cap with status 413", () => {
+    assert.equal(MAX_UPLOAD_MB, 20);
+    assert.equal(MAX_UPLOAD_BYTES, 20 * 1024 * 1024);
+    assert.equal(validateUpload({ mime: "audio/wav", size: MAX_UPLOAD_BYTES }).size, MAX_UPLOAD_BYTES);
+    assert.throws(
+      () => validateUpload({ mime: "audio/wav", size: MAX_UPLOAD_BYTES + 1 }),
+      (err) => err.status === 413 && /too large/i.test(err.message)
+    );
+    assert.throws(
+      () => validateUpload({ mime: "image/png", size: MAX_UPLOAD_BYTES + 100 }),
+      (err) => err.status === 413
+    );
+    assert.throws(
+      () => validateUpload({ mime: "image/png", bytes: Buffer.alloc(MAX_UPLOAD_BYTES + 1) }),
+      (err) => err.status === 413
+    );
+  });
+
+  test("rejects empty or missing sizes with status 400", () => {
+    for (const input of [
+      { mime: "audio/wav", size: 0 },
+      { mime: "audio/wav", size: -1 },
+      { mime: "audio/wav" },
+      { mime: "audio/wav", size: "abc" },
+      { mime: "audio/wav", size: NaN },
+      { mime: "audio/wav", size: 1.5 },
+      null,
+    ]) {
+      assert.throws(
+        () => validateUpload(input),
+        (err) => err instanceof Error && (err.status === 400 || err.status === 415)
+      );
+    }
+  });
+
+  test("isAllowedUploadMime mirrors the rules", () => {
+    assert.equal(isAllowedUploadMime("audio/wav; charset=binary"), true);
+    assert.equal(isAllowedUploadMime("image/svg+xml"), true);
+    assert.equal(isAllowedUploadMime("image/jpg"), false);
+    assert.equal(isAllowedUploadMime("audio/*"), false);
+    assert.equal(isAllowedUploadMime("text/plain"), false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// saveBuffer
+
+describe("saveBuffer", () => {
+  test("writes <dataDir>/artifacts/<id>.<ext>, stores the row and returns the record", (t) => {
+    const { dataDir, store, artifacts } = setup(t);
+    const buffer = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const out = artifacts.saveBuffer({
+      buffer,
+      mime: "image/png",
+      kind: "image",
+      name: "poster.png",
+      runId: "run_0123456789",
+      stepId: "step_1",
+      width: 768,
+      height: 512,
+    });
+
+    assert.ok(out && typeof out === "object");
+    assert.match(out.id, ARTIFACT_ID_RE);
+    assert.equal(out.kind, "image");
+    assert.equal(out.mime, "image/png");
+    assert.equal(out.name, "poster.png");
+    assert.equal(out.bytes, buffer.length);
+    assert.equal(out.sha256, sha256(buffer));
+    assert.equal(out.sha256.length, 64);
+    assert.equal(out.runId, "run_0123456789");
+    assert.equal(out.stepId, "step_1");
+    assert.equal(out.width, 768);
+    assert.equal(out.height, 512);
+    assert.equal(out.durationSec, null);
+
+    const expectedPath = path.join(dataDir, "artifacts", out.id + ".png");
+    assert.ok(fs.existsSync(expectedPath), "file exists at <dataDir>/artifacts/<id>.png");
+    assert.deepEqual(fs.readFileSync(expectedPath), buffer);
+    assert.equal(store.rows.get(out.id).path, "artifacts/" + out.id + ".png");
+
+    assert.equal(store.calls.add.length, 1);
+    const stored = store.calls.add[0];
+    assert.equal(stored.id, out.id);
+    assert.equal(stored.kind, "image");
+    assert.equal(stored.mime, "image/png");
+    assert.equal(stored.name, "poster.png");
+    assert.equal(stored.bytes, buffer.length);
+    assert.equal(stored.sha256, sha256(buffer));
+    assert.equal(stored.runId, "run_0123456789");
+    assert.equal(stored.stepId, "step_1");
+    assert.equal(stored.width, 768);
+    assert.equal(stored.height, 512);
+    assert.equal(stored.durationSec, null);
+    assert.equal(stored.path, "artifacts/" + out.id + ".png");
+  });
+
+  test("audio artifacts keep durationSec and the right extension", (t) => {
+    const { dataDir, artifacts } = setup(t);
+    const wav = Buffer.from("RIFF....WAVEfmt ");
+    const out = artifacts.saveBuffer({
+      buffer: wav,
+      mime: "audio/wav",
+      kind: "audio",
+      name: "speech_1.wav",
+      runId: "run_abc123",
+      stepId: "speech_1",
+      durationSec: 2.5,
+    });
+    assert.match(out.id, /^art_[a-z0-9]{10}$/);
+    assert.equal(out.sha256, sha256(wav));
+    assert.equal(out.durationSec, 2.5);
+    assert.equal(out.width, null);
+    assert.equal(out.height, null);
+    assert.ok(fs.existsSync(path.join(dataDir, "artifacts", out.id + ".wav")));
+  });
+
+  test("extension follows the mime table, unknown mimes store as .bin", (t) => {
+    const { dir, artifacts } = setup(t);
+    const cases = [
+      ["image/jpeg", "jpg"],
+      ["image/webp", "webp"],
+      ["image/svg+xml", "svg"],
+      ["audio/mpeg", "mp3"],
+      ["audio/ogg", "ogg"],
+      ["audio/webm", "webm"],
+      ["audio/flac", "flac"],
+      ["application/x-unknown", "bin"],
+      ["text/plain", "bin"],
+    ];
+    for (const [mime, ext] of cases) {
+      const out = artifacts.saveBuffer({ buffer: Buffer.from("data:" + mime), mime, kind: "artifact", name: "x" });
+      assert.ok(fs.existsSync(path.join(dir, out.id + "." + ext)), mime + " -> ." + ext);
+    }
+    const noMime = artifacts.saveBuffer({ buffer: Buffer.from("raw"), kind: "artifact", name: "raw" });
+    assert.equal(noMime.mime, "application/octet-stream");
+    assert.ok(fs.existsSync(path.join(dir, noMime.id + ".bin")));
+  });
+
+  test("derives kind and default name when omitted and sanitizes names", (t) => {
+    const { artifacts, dir } = setup(t);
+    const img = artifacts.saveBuffer({ buffer: Buffer.from("svg"), mime: "image/svg+xml" });
+    assert.equal(img.kind, "image");
+    assert.equal(img.name, "image.svg");
+
+    const aud = artifacts.saveBuffer({ buffer: Buffer.from("wav"), mime: "audio/wav", kind: "audio" });
+    assert.equal(aud.name, "audio.wav");
+
+    const sneaky = artifacts.saveBuffer({
+      buffer: Buffer.from("wav"),
+      mime: "audio/wav",
+      kind: "audio",
+      name: "../../evil/na\u0000me.wav",
+    });
+    assert.equal(sneaky.name, "name.wav");
+    // The file on disk is always named from the generated id, never from the display name.
+    assert.deepEqual(listFiles(dir).sort(), listFiles(dir).filter((f) => /^art_[a-z0-9]+\.(svg|wav)$/.test(f)).sort());
+    assert.ok(!fs.existsSync(path.join(path.dirname(dir), "evil")));
+  });
+
+  test("mime is normalized before it is stored", (t) => {
+    const { artifacts, dir } = setup(t);
+    const out = artifacts.saveBuffer({ buffer: Buffer.from("<svg/>"), mime: "Image/SVG+XML; charset=utf-8", kind: "image", name: "x.svg" });
+    assert.equal(out.mime, "image/svg+xml");
+    assert.ok(fs.existsSync(path.join(dir, out.id + ".svg")));
+  });
+
+  test("accepts Uint8Array and ArrayBuffer views", (t) => {
+    const { artifacts } = setup(t);
+    const bytes = new Uint8Array([1, 2, 3, 4, 5]);
+    const out = artifacts.saveBuffer({ buffer: bytes, mime: "audio/wav", kind: "audio", name: "a.wav" });
+    assert.equal(out.bytes, 5);
+    assert.equal(out.sha256, sha256(Buffer.from(bytes)));
+    const read = artifacts.read(out.id);
+    assert.deepEqual(read.buffer, Buffer.from(bytes));
+
+    // A view with a non-zero byteOffset must only cover its own slice.
+    const backing = new Uint8Array([9, 9, 7, 8, 9, 9]);
+    const view = new Uint8Array(backing.buffer, 2, 2);
+    const sliced = artifacts.saveBuffer({ buffer: view, mime: "audio/wav", kind: "audio", name: "b.wav" });
+    assert.deepEqual(artifacts.read(sliced.id).buffer, Buffer.from([7, 8]));
+  });
+
+  test("creates a missing data dir lazily", (t) => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "jackfield-artifacts-"));
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const dataDir = path.join(base, "nested", "data dir");
+    const store = createFakeStore();
+    const artifacts = createArtifactStore({ dataDir, store });
+    assert.equal(fs.existsSync(dataDir), false);
+    const out = artifacts.saveBuffer({ buffer: Buffer.from("hi"), mime: "audio/wav", kind: "audio", name: "a.wav" });
+    assert.ok(fs.existsSync(path.join(dataDir, "artifacts", out.id + ".wav")));
+  });
+
+  test("rejects non-buffer input with a TypeError", (t) => {
+    const { artifacts, dir } = setup(t);
+    for (const buffer of ["text", 123, null, undefined, {}, [1, 2, 3]]) {
+      assert.throws(() => artifacts.saveBuffer({ buffer, mime: "audio/wav", name: "a.wav" }), TypeError);
+    }
+    assert.deepEqual(listFiles(dir), []);
+  });
+
+  test("removes the file again when the store rejects the row", (t) => {
+    const { dataDir, dir } = setup(t);
+    const store = createFakeStore();
+    store.addArtifact = () => {
+      throw new Error("FOREIGN KEY constraint failed");
+    };
+    const artifacts = createArtifacts({ dataDir, store });
+    assert.throws(
+      () => artifacts.saveBuffer({ buffer: Buffer.from("abc"), mime: "audio/wav", kind: "audio", name: "a.wav", runId: "run_missing" }),
+      /FOREIGN KEY/
+    );
+    assert.deepEqual(listFiles(dir), []);
+  });
+
+  test("two saves never collide and generated sha256 matches node:crypto", (t) => {
+    const { artifacts, dir } = setup(t);
+    const a = artifacts.saveBuffer({ buffer: Buffer.from("hello"), mime: "audio/wav", kind: "audio", name: "a.wav" });
+    const b = artifacts.saveBuffer({ buffer: Buffer.from("hello"), mime: "audio/wav", kind: "audio", name: "a.wav" });
+    assert.notEqual(a.id, b.id);
+    assert.equal(a.sha256, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
+    assert.equal(a.sha256, b.sha256);
+    assert.equal(listFiles(dir).filter((f) => f.endsWith(".tmp")).length, 0);
+    assert.equal(listFiles(dir).length, 2);
+    assert.equal(sha256Hex(Buffer.from("hello")), a.sha256);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// saveUpload
+
+describe("saveUpload", () => {
+  test("stores uploads with kind upload and a sanitized name", (t) => {
+    const { artifacts, store, dir } = setup(t);
+    const buffer = Buffer.from("RIFF fake wav bytes");
+    const out = artifacts.saveUpload({ buffer, mime: "audio/wav", name: "../../My Voice Memo (1).wav" });
+    assert.match(out.id, ARTIFACT_ID_RE);
+    assert.equal(out.kind, "upload");
+    assert.equal(out.mime, "audio/wav");
+    assert.equal(out.name, "My Voice Memo (1).wav");
+    assert.equal(out.bytes, buffer.length);
+    assert.equal(out.sha256, sha256(buffer));
+    assert.equal(out.runId, null);
+    assert.equal(out.stepId, null);
+    assert.ok(fs.existsSync(path.join(dir, out.id + ".wav")));
+    assert.equal(store.rows.size, 1);
+  });
+
+  test("falls back to upload.<ext> when no name is given", (t) => {
+    const { artifacts } = setup(t);
+    const out = artifacts.saveUpload({ buffer: Buffer.from("<svg/>"), mime: "image/svg+xml" });
+    assert.equal(out.name, "upload.svg");
+    assert.equal(out.kind, "upload");
+    assert.equal(out.mime, "image/svg+xml");
+  });
+
+  test("rejects bad types and oversized files without writing anything", (t) => {
+    const { artifacts, store, dir } = setup(t);
+    assert.throws(
+      () => artifacts.saveUpload({ buffer: Buffer.from("hi"), mime: "text/plain", name: "notes.txt" }),
+      (err) => err.status === 415
+    );
+    assert.throws(
+      () => artifacts.saveUpload({ buffer: Buffer.alloc(MAX_UPLOAD_BYTES + 1), mime: "audio/wav", name: "huge.wav" }),
+      (err) => err.status === 413
+    );
+    assert.throws(
+      () => artifacts.saveUpload({ buffer: Buffer.alloc(0), mime: "audio/wav", name: "empty.wav" }),
+      (err) => err.status === 400
+    );
+    assert.equal(store.rows.size, 0);
+    assert.equal(store.calls.add.length, 0);
+    assert.deepEqual(listFiles(dir), []);
+  });
+
+  test("accepts a file exactly at the 20 MB cap", (t) => {
+    const { artifacts, dir } = setup(t);
+    const out = artifacts.saveUpload({ buffer: Buffer.alloc(MAX_UPLOAD_BYTES, 7), mime: "image/png", name: "max.png" });
+    assert.equal(out.bytes, MAX_UPLOAD_BYTES);
+    assert.equal(fs.statSync(path.join(dir, out.id + ".png")).size, MAX_UPLOAD_BYTES);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// read
+
+describe("read", () => {
+  test("returns buffer, mime, name and absolute path", (t) => {
+    const { artifacts, dataDir } = setup(t);
+    const buffer = Buffer.from("RIFF....WAVE");
+    const saved = artifacts.saveBuffer({
+      buffer,
+      mime: "audio/wav",
+      kind: "audio",
+      name: "speech.wav",
+      runId: "run_1",
+      stepId: "speak",
+      durationSec: 3,
+    });
+    const got = artifacts.read(saved.id);
+    assert.ok(got);
+    assert.equal(got.id, saved.id);
+    assert.deepEqual(got.buffer, buffer);
+    assert.equal(got.mime, "audio/wav");
+    assert.equal(got.name, "speech.wav");
+    assert.equal(got.path, path.join(dataDir, "artifacts", saved.id + ".wav"));
+    assert.equal(path.isAbsolute(got.path), true);
+    assert.equal(Buffer.isBuffer(got.buffer), true);
+    assert.equal(got.durationSec, 3);
+  });
+
+  test("returns null for unknown ids", (t) => {
+    const { artifacts, store } = setup(t);
+    assert.equal(artifacts.read("art_ffffffffffff"), null);
+    assert.equal(store.calls.get.length, 1);
+  });
+
+  test("rejects traversal-shaped and malformed ids without hitting the store", (t) => {
+    const { artifacts, store } = setup(t);
+    for (const id of BAD_IDS) {
+      assert.equal(artifacts.read(id), null, JSON.stringify(id));
+    }
+    assert.deepEqual(store.calls.get, []);
+    // Even a valid-looking row cannot be reached through a malformed id.
+    assert.equal(isArtifactId("art_abc123"), true);
+    assert.equal(isArtifactId("../../etc/passwd"), false);
+    assert.equal(isArtifactId("art_abc12345678901234567890123456789012"), false); // 32+ chars after prefix
+  });
+
+  test("never reads outside the artifacts directory", (t) => {
+    const { dataDir, artifacts, store } = setup(t);
+    const secret = path.join(dataDir, "secret.txt");
+    fs.writeFileSync(secret, "top secret");
+    const id = "art_abc1234567";
+    store.addArtifact({
+      id,
+      runId: null,
+      stepId: null,
+      kind: "upload",
+      mime: "audio/wav",
+      name: "x.wav",
+      path: "../secret.txt",
+      bytes: 10,
+      sha256: "0".repeat(64),
+    });
+    // No file exists at the canonical location, so the tampered row.path is ignored.
+    assert.equal(artifacts.read(id), null);
+    assert.equal(artifacts.filePath(id), path.join(dataDir, "artifacts", id + ".wav"));
+
+    // An absolute path outside the artifacts dir is ignored as well.
+    store.rows.get(id).path = secret;
+    assert.equal(artifacts.read(id), null);
+  });
+
+  test("tolerates a row whose file is missing (orphan row)", (t) => {
+    const { artifacts, dir } = setup(t);
+    const saved = artifacts.saveBuffer({ buffer: Buffer.from("abc"), mime: "image/png", kind: "image", name: "a.png" });
+    fs.unlinkSync(path.join(dir, saved.id + ".png"));
+    assert.equal(artifacts.read(saved.id), null);
+    assert.equal(artifacts.filePath(saved.id), path.join(dir, saved.id + ".png"));
+  });
+
+  test("tolerates stray files without rows (orphan files)", (t) => {
+    const { artifacts, store, dir } = setup(t);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "art_orphan1234.png"), Buffer.from("stray"));
+    fs.writeFileSync(path.join(dir, "leftover.tmp"), Buffer.from("tmp"));
+
+    assert.equal(artifacts.read("art_orphan1234"), null);
+    assert.equal(artifacts.remove("art_orphan1234"), false);
+    assert.ok(fs.existsSync(path.join(dir, "art_orphan1234.png")), "stray file is left alone");
+
+    const saved = artifacts.saveBuffer({ buffer: Buffer.from("real"), mime: "audio/wav", kind: "audio", name: "real.wav" });
+    assert.deepEqual(artifacts.read(saved.id).buffer, Buffer.from("real"));
+    assert.equal(store.rows.size, 1);
+    assert.equal(artifacts.read("art_0000000000a"), null);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// remove / removeByRun
+
+describe("remove and removeByRun", () => {
+  test("remove deletes the row and the file", (t) => {
+    const { artifacts, store, dir } = setup(t);
+    const saved = artifacts.saveBuffer({ buffer: Buffer.from("x"), mime: "image/png", kind: "image", name: "a.png" });
+    const file = path.join(dir, saved.id + ".png");
+    assert.equal(fs.existsSync(file), true);
+    assert.equal(artifacts.remove(saved.id), true);
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(store.rows.has(saved.id), false);
+    assert.equal(artifacts.remove(saved.id), false);
+    assert.equal(artifacts.deleteArtifact(saved.id), false);
+    assert.equal(artifacts.read(saved.id), null);
+  });
+
+  test("remove rejects malformed ids before touching the store", (t) => {
+    const { artifacts, store } = setup(t);
+    for (const id of BAD_IDS) {
+      assert.equal(artifacts.remove(id), false, JSON.stringify(id));
+    }
+    assert.deepEqual(store.calls.get, []);
+    assert.deepEqual(store.calls.del, []);
+  });
+
+  test("remove succeeds when the file is already gone", (t) => {
+    const { artifacts, store, dir } = setup(t);
+    const saved = artifacts.saveBuffer({ buffer: Buffer.from("x"), mime: "audio/wav", kind: "audio", name: "a.wav" });
+    fs.unlinkSync(path.join(dir, saved.id + ".wav"));
+    assert.equal(artifacts.remove(saved.id), true);
+    assert.equal(store.rows.has(saved.id), false);
+  });
+
+  test("removeByRun removes only that run's artifacts", (t) => {
+    const { artifacts, store, dir } = setup(t);
+    const a1 = artifacts.saveBuffer({ buffer: Buffer.from("1"), mime: "audio/wav", kind: "audio", name: "a1.wav", runId: "run_1", stepId: "s1" });
+    const a2 = artifacts.saveBuffer({ buffer: Buffer.from("2"), mime: "image/svg+xml", kind: "image", name: "a2.svg", runId: "run_1", stepId: "s2" });
+    const b1 = artifacts.saveBuffer({ buffer: Buffer.from("3"), mime: "audio/wav", kind: "audio", name: "b1.wav", runId: "run_2", stepId: "s1" });
+    const up = artifacts.saveUpload({ buffer: Buffer.from("4"), mime: "audio/wav", name: "up.wav" });
+    fs.writeFileSync(path.join(dir, "art_stray123456.wav"), Buffer.from("stray"));
+
+    assert.equal(artifacts.removeByRun("run_1"), 2);
+    assert.equal(fs.existsSync(path.join(dir, a1.id + ".wav")), false);
+    assert.equal(fs.existsSync(path.join(dir, a2.id + ".svg")), false);
+    assert.equal(store.rows.has(a1.id), false);
+    assert.equal(store.rows.has(a2.id), false);
+
+    assert.ok(fs.existsSync(path.join(dir, b1.id + ".wav")));
+    assert.ok(fs.existsSync(path.join(dir, up.id + ".wav")));
+    assert.equal(store.rows.has(b1.id), true);
+    assert.equal(store.rows.has(up.id), true);
+    assert.ok(fs.existsSync(path.join(dir, "art_stray123456.wav")));
+
+    assert.equal(artifacts.removeByRun("run_1"), 0);
+    assert.equal(artifacts.removeByRun("run_unknown"), 0);
+  });
+
+  test("removeByRun tolerates a missing file and ignores uploads", (t) => {
+    const { artifacts, dir } = setup(t);
+    const a1 = artifacts.saveBuffer({ buffer: Buffer.from("1"), mime: "audio/wav", kind: "audio", name: "a1.wav", runId: "run_9", stepId: "s1" });
+    fs.unlinkSync(path.join(dir, a1.id + ".wav"));
+    const up = artifacts.saveUpload({ buffer: Buffer.from("u"), mime: "audio/wav", name: "up.wav" });
+
+    assert.equal(artifacts.removeByRun("run_9"), 1);
+    for (const bogus of [null, undefined, "", 42, {}]) {
+      assert.equal(artifacts.removeByRun(bogus), 0);
+    }
+    // Uploads (runId null) must never be swept by a run deletion.
+    assert.equal(artifacts.read(up.id).buffer.toString(), "u");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// contentDisposition
+
+describe("contentDisposition", () => {
+  test("inline by default, attachment on download", () => {
+    assert.equal(contentDisposition("clip.wav"), 'inline; filename="clip.wav"; filename*=UTF-8\'\'clip.wav');
+    assert.equal(
+      contentDisposition("clip.wav", { download: true }),
+      'attachment; filename="clip.wav"; filename*=UTF-8\'\'clip.wav'
+    );
+  });
+
+  test("uses an ASCII fallback plus RFC 5987 encoding for unicode names", () => {
+    const value = contentDisposition("café.png");
+    assert.match(value, /^inline; filename="caf_\.png"; filename\*=UTF-8''caf%C3%A9\.png$/);
+  });
+
+  test("cannot be broken out of with quotes or newlines", () => {
+    const value = contentDisposition('evil";\r\nX-Injected: yes.png');
+    assert.ok(!/[\r\n]/.test(value));
+    assert.equal(value.split('"').length - 1, 2, value);
+    assert.match(value, /^inline; filename="[^"]+"; filename\*=UTF-8''/);
+    assert.equal(contentDisposition(""), 'inline; filename="file"; filename*=UTF-8\'\'file');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// factory
+
+describe("createArtifacts", () => {
+  test("requires a dataDir and a store", () => {
+    const store = createFakeStore();
+    assert.throws(() => createArtifacts(), TypeError);
+    assert.throws(() => createArtifacts({}), TypeError);
+    assert.throws(() => createArtifacts({ dataDir: "" , store }), TypeError);
+    assert.throws(() => createArtifacts({ dataDir: os.tmpdir() }), TypeError);
+    assert.throws(() => createArtifacts({ dataDir: os.tmpdir(), store: {} }), TypeError);
+  });
+
+  test("exports the alias and exposes dir/dataDir", (t) => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "jackfield-artifacts-"));
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const artifacts = createArtifactStore({ dataDir, store: createFakeStore() });
+    assert.equal(artifacts.dataDir, path.resolve(dataDir));
+    assert.equal(artifacts.dir, path.join(path.resolve(dataDir), "artifacts"));
+    for (const method of ["saveBuffer", "saveUpload", "read", "filePath", "remove", "deleteArtifact", "removeByRun"]) {
+      assert.equal(typeof artifacts[method], "function", method);
+    }
+  });
+
+  test("filePath resolves rows by id or row object and rejects junk", (t) => {
+    const { artifacts, dir } = setup(t);
+    const saved = artifacts.saveBuffer({ buffer: Buffer.from("x"), mime: "image/webp", kind: "image", name: "a.webp" });
+    assert.equal(artifacts.filePath(saved.id), path.join(dir, saved.id + ".webp"));
+    assert.equal(artifacts.filePath(saved), path.join(dir, saved.id + ".webp"));
+    assert.equal(artifacts.filePath("art_doesnotexist"), null);
+    assert.equal(artifacts.filePath("../../etc/passwd"), null);
+    assert.equal(artifacts.filePath(null), null);
+    assert.equal(artifacts.filePath({ id: "../x", mime: "image/png" }), null);
+  });
+});
