@@ -452,6 +452,32 @@ test("transcribe: locale tags are reduced to the primary language code servers a
   );
 });
 
+test("transcribe: non-string language values are omitted instead of stringified into the form", async () => {
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ text: "ok" }));
+    },
+    async (origin, requests) => {
+      const file = { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" };
+      // Before: 42 -> "42", ["en"] -> "en", {code:"en"} -> "[object Object]", true -> "true".
+      const junk = [42, 0, true, false, ["en"], ["auto"], { code: "en" }, [["fr"]]];
+      for (const language of junk) {
+        await transcribe({ engine: { url: origin }, model: "whisper-1", file, language });
+      }
+      await transcribe({ engine: { url: origin }, model: "whisper-1", file, language: "de" });
+      assert.equal(requests.length, junk.length + 1);
+
+      const parse = (req) => parseMultipart(req.body, boundaryOf(req.headers["content-type"]));
+      for (let i = 0; i < junk.length; i++) {
+        assert.deepEqual(parse(requests[i]).map((p) => p.name), ["model", "file"], JSON.stringify(junk[i]));
+        assert.equal(requests[i].body.includes(Buffer.from('name="language"')), false, JSON.stringify(junk[i]));
+      }
+      assert.equal(parse(requests[junk.length]).find((p) => p.name === "language").text, "de");
+    }
+  );
+});
+
 test("transcribe: base url with /v1, without /v1, with a path prefix and trailing slash", async () => {
   await withServer(
     (req, res) => {
@@ -1208,6 +1234,33 @@ test("listModels: fallback on 404, server error, invalid JSON and empty list", a
         assert.deepEqual(await listModels(engine, "stt"), { models: [{ id: "whisper-1" }] }, m + " stt");
         assert.deepEqual(await listModels(engine, "tts"), { models: [{ id: "tts-1" }] }, m + " tts");
       }
+    }
+  );
+});
+
+test("listModels: capability names are matched case-insensitively and trimmed for the fallback id", async () => {
+  await withServer(
+    (req, res) => {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "not found" }));
+    },
+    async (origin) => {
+      // Before: only the exact lowercase "tts" picked tts-1; "TTS" / " tts " fell back to whisper-1.
+      for (const capability of ["tts", "TTS", "Tts", " tts "]) {
+        assert.deepEqual(await listModels({ kind: "stt", url: origin }, capability), { models: [{ id: "tts-1" }] }, capability);
+      }
+      for (const capability of ["stt", "STT", " stt "]) {
+        assert.deepEqual(await listModels({ kind: "tts", url: origin }, capability), { models: [{ id: "whisper-1" }] }, capability);
+      }
+      // Missing/blank capability still reads the engine kind, now trimmed and case-insensitive too.
+      for (const capability of [undefined, "", "   ", null]) {
+        assert.deepEqual(await listModels({ kind: "tts", url: origin }, capability), { models: [{ id: "tts-1" }] }, String(capability));
+      }
+      assert.deepEqual(await listModels({ kind: " TTS ", url: origin }), { models: [{ id: "tts-1" }] });
+      // A configured model still wins over any spelling of the capability default.
+      assert.deepEqual(await listModels({ kind: "stt", url: origin, config: { model: "kokoro" } }, "TTS"), {
+        models: [{ id: "kokoro" }],
+      });
     }
   );
 });

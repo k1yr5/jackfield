@@ -3491,8 +3491,11 @@ function requireModel(model, label) {
 // value, drop the literal "auto" (auto-detection is an omitted field), lowercase bare codes and
 // reduce locale tags ("en-US", "zh_CN", "pt-BR", "yue-Hant-HK") to their primary subtag. Any
 // other value ("english", "auto-detect") is passed through trimmed, untouched.
+// Only strings count as a language: numbers, booleans, arrays and objects are junk from a
+// client form and are treated like an omitted field, never stringified into a bogus code.
 function normalizeLanguage(value) {
-  const lang = value === undefined || value === null ? "" : String(value).trim();
+  if (typeof value !== "string") return "";
+  const lang = value.trim();
   if (!lang || lang.toLowerCase() === "auto") return "";
   const bare = /^[A-Za-z]{2,3}$/.test(lang);
   const locale = /^([A-Za-z]{2,3})(?:[-_][A-Za-z0-9]{1,8})+$/.test(lang);
@@ -3680,7 +3683,11 @@ function configuredIds(cfg) {
  */
 async function listModels(engine, capability, options = {}) {
   const cfg = (engine && typeof engine.config === "object" && engine.config) || {};
-  const cap = capability || (engine && engine.kind === "tts" ? "tts" : "stt");
+  const kind = engine && typeof engine.kind === "string" ? engine.kind.trim().toLowerCase() : "";
+  // Capability names are matched case-insensitively and trimmed ("TTS", " tts " -> tts); an empty
+  // or missing capability falls back to the engine kind so a tts engine still gets tts-1.
+  const requested = typeof capability === "string" ? capability.trim().toLowerCase() : "";
+  const cap = requested || (kind === "tts" ? "tts" : "stt");
   const configured = configuredIds(cfg);
   const fallbackId = configured[0] || (cap === "tts" ? "tts-1" : "whisper-1");
   const fallback = () => ({
