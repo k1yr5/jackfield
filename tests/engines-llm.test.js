@@ -1,0 +1,633 @@
+"use strict";
+
+// Contract tests for the LLM engine adapters (src/engines/ollama.js, src/engines/openai.js).
+// Every test talks to a real local HTTP server bound to 127.0.0.1:0 that records each request.
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const http = require("node:http");
+
+const ollama = require("../src/engines/ollama.js");
+const openai = require("../src/engines/openai.js");
+
+// ---------------------------------------------------------------------------
+// Helpers: local mock HTTP server capturing requests
+// ---------------------------------------------------------------------------
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function withServer(handler, fn) {
+  const requests = [];
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    res.on("error", () => {});
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const text = Buffer.concat(chunks).toString("utf8");
+      let json;
+      try {
+        json = text ? JSON.parse(text) : undefined;
+      } catch {
+        json = undefined;
+      }
+      const record = { method: req.method, url: req.url, headers: req.headers, text, json };
+      requests.push(record);
+      Promise.resolve()
+        .then(() => handler(req, res, record))
+        .catch((err) => {
+          if (!res.headersSent) res.writeHead(500, { "Content-Type": "text/plain" });
+          if (!res.writableEnded) res.end("mock handler error: " + err.message);
+        });
+    });
+  });
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = server.address();
+  const origin = `http://127.0.0.1:${port}`;
+  try {
+    return await fn(origin, requests);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+function sendJson(res, status, payload) {
+  const body = typeof payload === "string" ? payload : JSON.stringify(payload);
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(body);
+}
+
+function assertNoAuthHeaders(record) {
+  const names = Object.keys(record.headers).map((h) => h.toLowerCase());
+  assert.equal(names.includes("authorization"), false, "request must not carry an Authorization header");
+  assert.equal(names.includes("x-api-key"), false, "request must not carry an X-Api-Key header");
+  assert.equal(names.includes("cookie"), false, "request must not carry a Cookie header");
+}
+
+// ===========================================================================
+// Ollama
+// ===========================================================================
+
+test("ollama.listModels maps /api/tags names, sizes and skips unusable entries", async () => {
+  await withServer(
+    (req, res) => {
+      assert.equal(req.method, "GET");
+      sendJson(res, 200, {
+        models: [
+          { name: "llama3:latest", model: "llama3:latest", size: 4700000000, modified_at: "2026-01-01T00:00:00Z" },
+          { name: "qwen2.5:7b", model: "qwen2.5:7b", size: 4683087332 },
+          { name: "llama3:latest", size: 1 },
+          { model: "codellama:7b" },
+          { name: "" },
+          { size: 12 },
+          null,
+          "not-an-object",
+        ],
+      });
+    },
+    async (origin, requests) => {
+      const result = await ollama.listModels({ url: origin, config: {} });
+      assert.deepEqual(result, {
+        models: [
+          { id: "llama3:latest", name: "llama3:latest", sizeBytes: 4700000000 },
+          { id: "qwen2.5:7b", name: "qwen2.5:7b", sizeBytes: 4683087332 },
+          { id: "codellama:7b", name: "codellama:7b" },
+        ],
+      });
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].method, "GET");
+      assert.equal(requests[0].url, "/api/tags");
+      assertNoAuthHeaders(requests[0]);
+    }
+  );
+});
+
+test("ollama.listModels reports a missing or malformed models array", async () => {
+  await withServer(
+    (req, res) => sendJson(res, 200, { unexpected: true }),
+    async (origin) => {
+      await assert.rejects(ollama.listModels({ url: origin }), /did not return a model list \(missing "models" array\)/);
+    }
+  );
+  await withServer(
+    (req, res) => sendJson(res, 200, { models: "nope" }),
+    async (origin) => {
+      await assert.rejects(ollama.listModels({ url: origin }), /missing "models" array/);
+    }
+  );
+  await withServer(
+    (req, res) => sendJson(res, 200, []),
+    async (origin) => {
+      await assert.rejects(ollama.listModels({ url: origin }), /unexpected shape/);
+    }
+  );
+});
+
+test("ollama.chat sends the documented body with defaults and returns message.content", async () => {
+  await withServer(
+    (req, res) => {
+      sendJson(res, 200, {
+        model: "llama3:latest",
+        created_at: "2026-01-01T00:00:00Z",
+        message: { role: "assistant", content: "Hi there." },
+        done: true,
+      });
+    },
+    async (origin, requests) => {
+      const result = await ollama.chat({
+        engine: { url: origin, config: {} },
+        model: "llama3:latest",
+        prompt: "Hello there",
+      });
+      assert.deepEqual(result, { text: "Hi there.", model: "llama3:latest" });
+      assert.equal(requests.length, 1);
+      const req = requests[0];
+      assert.equal(req.method, "POST");
+      assert.equal(req.url, "/api/chat");
+      assert.match(req.headers["content-type"], /^application\/json/);
+      assertNoAuthHeaders(req);
+      assert.deepEqual(req.json, {
+        model: "llama3:latest",
+        stream: false,
+        messages: [{ role: "user", content: "Hello there" }],
+        options: { temperature: 0.7, num_predict: 1024 },
+      });
+    }
+  );
+});
+
+test("ollama.chat includes a system message and honours temperature/maxTokens overrides (including zero)", async () => {
+  await withServer(
+    (req, res) => {
+      sendJson(res, 200, { message: { role: "assistant", content: "OK" } });
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      const first = await ollama.chat({
+        engine,
+        model: "qwen2.5:7b",
+        system: "You are terse.",
+        prompt: "Say OK",
+        temperature: 0,
+        maxTokens: 256,
+      });
+      // The reply has no model field: fall back to the requested model.
+      assert.deepEqual(first, { text: "OK", model: "qwen2.5:7b" });
+      assert.deepEqual(requests[0].json.messages, [
+        { role: "system", content: "You are terse." },
+        { role: "user", content: "Say OK" },
+      ]);
+      assert.deepEqual(requests[0].json.options, { temperature: 0, num_predict: 256 });
+
+      // An empty or whitespace-only system prompt is omitted entirely.
+      await ollama.chat({ engine, model: "qwen2.5:7b", system: "   ", prompt: "Again", temperature: 1.3, maxTokens: 16 });
+      assert.deepEqual(requests[1].json.messages, [{ role: "user", content: "Again" }]);
+      assert.deepEqual(requests[1].json.options, { temperature: 1.3, num_predict: 16 });
+
+      await ollama.chat({ engine, model: "qwen2.5:7b", system: "", prompt: "Third" });
+      assert.deepEqual(requests[2].json.messages, [{ role: "user", content: "Third" }]);
+      assert.deepEqual(requests[2].json.options, { temperature: 0.7, num_predict: 1024 });
+    }
+  );
+});
+
+test("ollama.chat validates response fields with clear messages", async () => {
+  await withServer(
+    (req, res, record) => {
+      const prompt = record.json.messages[record.json.messages.length - 1].content;
+      if (prompt === "no-message") return sendJson(res, 200, { model: "llama3", done: true });
+      if (prompt === "bad-message") return sendJson(res, 200, { message: "text" });
+      if (prompt === "no-content") return sendJson(res, 200, { message: { role: "assistant" } });
+      if (prompt === "bad-content") return sendJson(res, 200, { message: { content: 42 } });
+      if (prompt === "error-field") return sendJson(res, 200, { error: "model is loading" });
+      if (prompt === "not-object") return sendJson(res, 200, ["nope"]);
+      return sendJson(res, 200, { message: { content: "fine" } });
+    },
+    async (origin) => {
+      const engine = { url: origin, config: {} };
+      await assert.rejects(ollama.chat({ engine, model: "m", prompt: "no-message" }), /replied without a message \(missing "message" field\)/);
+      await assert.rejects(ollama.chat({ engine, model: "m", prompt: "bad-message" }), /missing "message" field/);
+      await assert.rejects(ollama.chat({ engine, model: "m", prompt: "no-content" }), /missing "message\.content" string/);
+      await assert.rejects(ollama.chat({ engine, model: "m", prompt: "bad-content" }), /missing "message\.content" string/);
+      await assert.rejects(ollama.chat({ engine, model: "m", prompt: "error-field" }), /Ollama reported an error: model is loading/);
+      await assert.rejects(ollama.chat({ engine, model: "m", prompt: "not-object" }), /unexpected shape/);
+    }
+  );
+});
+
+test("ollama maps HTTP errors, non-JSON replies and timeouts", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/api/tags") return sendJson(res, 404, { error: "not found" });
+      const prompt = record.json.messages[record.json.messages.length - 1].content;
+      if (prompt === "500") return sendJson(res, 500, { error: "boom" });
+      if (prompt === "plain-503") {
+        res.writeHead(503, { "Content-Type": "text/plain" });
+        return res.end("engine overloaded");
+      }
+      if (prompt === "bad-json") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end("{ not json");
+      }
+      return sendJson(res, 200, { message: { content: "ok" } });
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      await assert.rejects(ollama.chat({ engine, model: "m", prompt: "500" }), (err) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.message, "Ollama returned HTTP 500: boom");
+        assert.equal(err.status, 500);
+        return true;
+      });
+      await assert.rejects(ollama.chat({ engine, model: "m", prompt: "plain-503" }), /Ollama returned HTTP 503: engine overloaded/);
+      await assert.rejects(ollama.chat({ engine, model: "m", prompt: "bad-json" }), /sent a reply that is not JSON/);
+      await assert.rejects(ollama.listModels(engine), (err) => {
+        assert.equal(err.message, "Ollama returned HTTP 404: not found");
+        assert.equal(err.status, 404);
+        return true;
+      });
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
+
+test("ollama honours small timeoutMs on chat and listModels", async () => {
+  await withServer(
+    async (req, res) => {
+      await sleep(500);
+      sendJson(res, 200, { message: { content: "too late" }, models: [] });
+    },
+    async (origin) => {
+      const engine = { url: origin, config: {} };
+      await assert.rejects(ollama.chat({ engine, model: "m", prompt: "slow", timeoutMs: 80 }), (err) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.code, "ETIMEOUT");
+        assert.match(err.message, /did not answer within 80 ms/);
+        return true;
+      });
+      await assert.rejects(ollama.listModels(engine, { timeoutMs: 80 }), (err) => {
+        assert.equal(err.code, "ETIMEOUT");
+        assert.match(err.message, /did not answer within 80 ms/);
+        return true;
+      });
+    }
+  );
+});
+
+test("ollama keeps base paths and tolerates trailing slashes", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url.endsWith("/api/tags")) return sendJson(res, 200, { models: [{ name: "m1" }] });
+      return sendJson(res, 200, { message: { content: "ok" } });
+    },
+    async (origin, requests) => {
+      for (const url of [`${origin}/llama`, `${origin}/llama/`, `${origin}/llama///`]) {
+        const engine = { url, config: {} };
+        const listed = await ollama.listModels(engine);
+        assert.deepEqual(listed, { models: [{ id: "m1", name: "m1" }] });
+        const chat = await ollama.chat({ engine, model: "m1", prompt: "hi" });
+        assert.deepEqual(chat, { text: "ok", model: "m1" });
+      }
+      const root = { url: `${origin}/`, config: {} };
+      await ollama.listModels(root);
+      assert.deepEqual(
+        requests.map((r) => `${r.method} ${r.url}`),
+        [
+          "GET /llama/api/tags",
+          "POST /llama/api/chat",
+          "GET /llama/api/tags",
+          "POST /llama/api/chat",
+          "GET /llama/api/tags",
+          "POST /llama/api/chat",
+          "GET /api/tags",
+        ]
+      );
+    }
+  );
+});
+
+test("ollama rejects missing configuration, model, prompt and bad numeric options", async () => {
+  await assert.rejects(ollama.listModels({ url: "" }), /no URL configured/);
+  await assert.rejects(ollama.listModels({}), /no URL configured/);
+  const engine = { url: "http://127.0.0.1:9", config: {} };
+  await assert.rejects(ollama.chat({ engine, model: "", prompt: "hi" }), /Choose a model/);
+  await assert.rejects(ollama.chat({ engine, model: "m" }), /needs a prompt string/);
+  await assert.rejects(ollama.chat({ engine, model: "m", prompt: "hi", temperature: "hot" }), /option temperature must be a number/);
+  await assert.rejects(ollama.chat({ engine, model: "m", prompt: "hi", maxTokens: 0 }), /maxTokens must be greater than zero/);
+  await assert.rejects(ollama.chat({ engine, model: "m", prompt: "hi", maxTokens: -5 }), /maxTokens must be greater than zero/);
+});
+
+// ===========================================================================
+// OpenAI-compatible
+// ===========================================================================
+
+test("openai.listModels reads /v1/models and returns ids sorted", async () => {
+  await withServer(
+    (req, res) => {
+      assert.equal(req.method, "GET");
+      sendJson(res, 200, {
+        object: "list",
+        data: [
+          { id: "zeta-model", object: "model" },
+          { id: "alpha-model", object: "model" },
+          { id: "beta-model", object: "model" },
+          { id: "alpha-model", object: "model" },
+          { id: 42 },
+          { id: "   " },
+          null,
+          "junk",
+        ],
+      });
+    },
+    async (origin, requests) => {
+      const result = await openai.listModels({ url: origin, config: {} });
+      assert.deepEqual(result, {
+        models: [{ id: "alpha-model" }, { id: "beta-model" }, { id: "zeta-model" }],
+      });
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].method, "GET");
+      assert.equal(requests[0].url, "/v1/models");
+      assertNoAuthHeaders(requests[0]);
+    }
+  );
+});
+
+test("openai.listModels reports a missing data array", async () => {
+  await withServer(
+    (req, res) => sendJson(res, 200, { models: [{ id: "x" }] }),
+    async (origin) => {
+      await assert.rejects(openai.listModels({ url: origin }), /did not return a model list \(missing "data" array\)/);
+    }
+  );
+  await withServer(
+    (req, res) => sendJson(res, 200, { data: { id: "x" } }),
+    async (origin) => {
+      await assert.rejects(openai.listModels({ url: origin }), /missing "data" array/);
+    }
+  );
+});
+
+test("openai.chat sends the documented body with defaults and parses string content", async () => {
+  await withServer(
+    (req, res) => {
+      sendJson(res, 200, {
+        id: "chatcmpl-1",
+        object: "chat.completion",
+        model: "qwen2.5-7b-instruct",
+        choices: [{ index: 0, message: { role: "assistant", content: "Hello!" }, finish_reason: "stop" }],
+      });
+    },
+    async (origin, requests) => {
+      const result = await openai.chat({
+        engine: { url: origin, config: {} },
+        model: "qwen2.5-7b-instruct",
+        prompt: "Hi",
+      });
+      assert.deepEqual(result, { text: "Hello!", model: "qwen2.5-7b-instruct" });
+      assert.equal(requests.length, 1);
+      const req = requests[0];
+      assert.equal(req.method, "POST");
+      assert.equal(req.url, "/v1/chat/completions");
+      assert.match(req.headers["content-type"], /^application\/json/);
+      assertNoAuthHeaders(req);
+      assert.deepEqual(req.json, {
+        model: "qwen2.5-7b-instruct",
+        messages: [{ role: "user", content: "Hi" }],
+        temperature: 0.7,
+        max_tokens: 1024,
+      });
+    }
+  );
+});
+
+test("openai.chat includes a system message and honours temperature/maxTokens overrides", async () => {
+  await withServer(
+    (req, res) => {
+      // No model field in the reply: the adapter falls back to the requested model.
+      sendJson(res, 200, { choices: [{ message: { role: "assistant", content: "Done." } }] });
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      const first = await openai.chat({
+        engine,
+        model: "llama-3.1-8b",
+        system: "Be brief.",
+        prompt: "Summarize this.",
+        temperature: 0.2,
+        maxTokens: 64,
+      });
+      assert.deepEqual(first, { text: "Done.", model: "llama-3.1-8b" });
+      assert.deepEqual(requests[0].json, {
+        model: "llama-3.1-8b",
+        messages: [
+          { role: "system", content: "Be brief." },
+          { role: "user", content: "Summarize this." },
+        ],
+        temperature: 0.2,
+        max_tokens: 64,
+      });
+
+      await openai.chat({ engine, model: "llama-3.1-8b", system: "", prompt: "No system", temperature: 0, maxTokens: 16 });
+      assert.deepEqual(requests[1].json, {
+        model: "llama-3.1-8b",
+        messages: [{ role: "user", content: "No system" }],
+        temperature: 0,
+        max_tokens: 16,
+      });
+
+      await openai.chat({ engine, model: "llama-3.1-8b", system: "   ", prompt: "Blank system" });
+      assert.deepEqual(requests[2].json.messages, [{ role: "user", content: "Blank system" }]);
+      assert.equal(requests[2].json.temperature, 0.7);
+      assert.equal(requests[2].json.max_tokens, 1024);
+    }
+  );
+});
+
+test("openai.chat joins text parts when content is an array", async () => {
+  await withServer(
+    (req, res, record) => {
+      const prompt = record.json.messages[record.json.messages.length - 1].content;
+      if (prompt === "parts") {
+        return sendJson(res, 200, {
+          model: "new-model",
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: [
+                  { type: "text", text: "Hello " },
+                  { type: "text", text: "from parts." },
+                  { type: "image_url", image_url: { url: "http://example.invalid/x.png" } },
+                ],
+              },
+            },
+          ],
+        });
+      }
+      if (prompt === "output-text") {
+        return sendJson(res, 200, { choices: [{ message: { content: [{ type: "output_text", text: "A" }, { text: "B" }] } }] });
+      }
+      if (prompt === "empty-array") {
+        return sendJson(res, 200, { choices: [{ message: { content: [] } }] });
+      }
+      if (prompt === "no-text-parts") {
+        return sendJson(res, 200, { choices: [{ message: { content: [{ type: "image_url", image_url: { url: "x" } }] } }] });
+      }
+      return sendJson(res, 200, { choices: [{ message: { content: "fallback" } }] });
+    },
+    async (origin) => {
+      const engine = { url: origin, config: {} };
+      const parts = await openai.chat({ engine, model: "new-model", prompt: "parts" });
+      assert.deepEqual(parts, { text: "Hello from parts.", model: "new-model" });
+
+      const renamed = await openai.chat({ engine, model: "requested", prompt: "output-text" });
+      assert.deepEqual(renamed, { text: "AB", model: "requested" });
+
+      const empty = await openai.chat({ engine, model: "requested", prompt: "empty-array" });
+      assert.deepEqual(empty, { text: "", model: "requested" });
+
+      await assert.rejects(openai.chat({ engine, model: "requested", prompt: "no-text-parts" }), /without text content/);
+    }
+  );
+});
+
+test("openai.chat validates response fields with clear messages", async () => {
+  await withServer(
+    (req, res, record) => {
+      const prompt = record.json.messages[record.json.messages.length - 1].content;
+      if (prompt === "empty-object") return sendJson(res, 200, {});
+      if (prompt === "empty-choices") return sendJson(res, 200, { choices: [] });
+      if (prompt === "bad-choice") return sendJson(res, 200, { choices: ["nope"] });
+      if (prompt === "no-message") return sendJson(res, 200, { choices: [{ finish_reason: "stop" }] });
+      if (prompt === "no-content") return sendJson(res, 200, { choices: [{ message: { role: "assistant" } }] });
+      if (prompt === "bad-content") return sendJson(res, 200, { choices: [{ message: { content: 42 } }] });
+      if (prompt === "error-field") return sendJson(res, 200, { error: { message: "model is not loaded" } });
+      if (prompt === "not-object") return sendJson(res, 200, ["nope"]);
+      return sendJson(res, 200, { choices: [{ message: { content: "fine" } }] });
+    },
+    async (origin) => {
+      const engine = { url: origin, config: {} };
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "empty-object" }), /replied without choices \(missing "choices" array\)/);
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "empty-choices" }), /missing "choices" array/);
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "bad-choice" }), /choices\[0\] is not an object/);
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "no-message" }), /missing "choices\[0\]\.message"/);
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "no-content" }), /missing "choices\[0\]\.message\.content"/);
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "bad-content" }), /missing "choices\[0\]\.message\.content"/);
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "error-field" }), /reported an error: model is not loaded/);
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "not-object" }), /unexpected shape/);
+    }
+  );
+});
+
+test("openai maps HTTP errors, non-JSON replies and timeouts", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url === "/v1/models") return sendJson(res, 401, { error: { message: "missing key" } });
+      const prompt = record.json.messages[record.json.messages.length - 1].content;
+      if (prompt === "500") return sendJson(res, 500, { error: { message: "context overflow" } });
+      if (prompt === "plain-503") {
+        res.writeHead(503, { "Content-Type": "text/plain" });
+        return res.end("engine overloaded");
+      }
+      if (prompt === "bad-json") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end("<html>not json</html>");
+      }
+      return sendJson(res, 200, { choices: [{ message: { content: "ok" } }] });
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "500" }), (err) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.message, "OpenAI-compatible engine returned HTTP 500: context overflow");
+        assert.equal(err.status, 500);
+        return true;
+      });
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "plain-503" }), /OpenAI-compatible engine returned HTTP 503: engine overloaded/);
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "bad-json" }), /sent a reply that is not JSON/);
+      await assert.rejects(openai.listModels(engine), (err) => {
+        assert.equal(err.message, "OpenAI-compatible engine returned HTTP 401: missing key");
+        assert.equal(err.status, 401);
+        return true;
+      });
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
+
+test("openai honours small timeoutMs on chat and listModels", async () => {
+  await withServer(
+    async (req, res) => {
+      await sleep(500);
+      sendJson(res, 200, { choices: [{ message: { content: "too late" } }], data: [] });
+    },
+    async (origin) => {
+      const engine = { url: origin, config: {} };
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "slow", timeoutMs: 80 }), (err) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.code, "ETIMEOUT");
+        assert.match(err.message, /did not answer within 80 ms/);
+        return true;
+      });
+      await assert.rejects(openai.listModels(engine, { timeoutMs: 80 }), (err) => {
+        assert.equal(err.code, "ETIMEOUT");
+        assert.match(err.message, /did not answer within 80 ms/);
+        return true;
+      });
+    }
+  );
+});
+
+test("openai URL handling: base paths, /v1 suffix tolerance and trailing slashes", async () => {
+  await withServer(
+    (req, res, record) => {
+      if (record.url.endsWith("/models")) return sendJson(res, 200, { data: [{ id: "m1" }] });
+      return sendJson(res, 200, { model: "m1", choices: [{ message: { content: "ok" } }] });
+    },
+    async (origin, requests) => {
+      const cases = [
+        [`${origin}`, "/v1/models", "/v1/chat/completions"],
+        [`${origin}/`, "/v1/models", "/v1/chat/completions"],
+        [`${origin}/v1`, "/v1/models", "/v1/chat/completions"],
+        [`${origin}/v1/`, "/v1/models", "/v1/chat/completions"],
+        [`${origin}/llama`, "/llama/v1/models", "/llama/v1/chat/completions"],
+        [`${origin}/llama/`, "/llama/v1/models", "/llama/v1/chat/completions"],
+        [`${origin}/llama/v1`, "/llama/v1/models", "/llama/v1/chat/completions"],
+        [`${origin}/llama/v1/`, "/llama/v1/models", "/llama/v1/chat/completions"],
+        [`${origin}/proxy/openai`, "/proxy/openai/v1/models", "/proxy/openai/v1/chat/completions"],
+      ];
+      for (const [url, modelsPath, chatPath] of cases) {
+        const engine = { url, config: {} };
+        const listed = await openai.listModels(engine);
+        assert.deepEqual(listed, { models: [{ id: "m1" }] }, `listModels for ${url}`);
+        const reply = await openai.chat({ engine, model: "m1", prompt: "hi" });
+        assert.deepEqual(reply, { text: "ok", model: "m1" }, `chat for ${url}`);
+        assert.equal(requests[requests.length - 2].url, modelsPath, `models path for ${url}`);
+        assert.equal(requests[requests.length - 2].method, "GET");
+        assert.equal(requests[requests.length - 1].url, chatPath, `chat path for ${url}`);
+        assert.equal(requests[requests.length - 1].method, "POST");
+      }
+      assert.equal(requests.length, cases.length * 2);
+    }
+  );
+});
+
+test("openai rejects missing configuration, model, prompt and bad numeric options", async () => {
+  await assert.rejects(openai.listModels({ url: "" }), /no URL configured/);
+  await assert.rejects(openai.listModels({}), /no URL configured/);
+  const engine = { url: "http://127.0.0.1:9", config: {} };
+  await assert.rejects(openai.chat({ engine, model: "", prompt: "hi" }), /Choose a model/);
+  await assert.rejects(openai.chat({ engine, model: "m" }), /needs a prompt string/);
+  await assert.rejects(openai.chat({ engine, model: "m", prompt: "hi", temperature: "hot" }), /option temperature must be a number/);
+  await assert.rejects(openai.chat({ engine, model: "m", prompt: "hi", maxTokens: 0 }), /maxTokens must be greater than zero/);
+  await assert.rejects(openai.chat({ engine, model: "m", prompt: "hi", maxTokens: -1 }), /maxTokens must be greater than zero/);
+});

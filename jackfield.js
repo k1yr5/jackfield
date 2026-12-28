@@ -2141,6 +2141,288 @@ module.exports = { joinUrl, safeUrl, snippet, errorFromBody, rawFetch, fetchJson
 
 };
 
+__modules["engines/ollama.js"] = function (module, exports, require) {
+"use strict";
+
+// Ollama chat adapter: GET /api/tags for the model list, POST /api/chat for generation.
+// See docs/SPEC.md §6.2. All requests go through src/engines/http.js (built-in fetch only);
+// no credentials or auth headers are ever attached.
+
+const { fetchJson, joinUrl, safeUrl, snippet } = require("./http.js");
+
+const LABEL = "Ollama";
+const DEFAULT_TIMEOUT_MS = 60000;
+const LIST_TIMEOUT_MS = 4000;
+const DEFAULT_TEMPERATURE = 0.7;
+const DEFAULT_MAX_TOKENS = 1024;
+
+function timeoutFor(value, fallback, engine) {
+  const candidates = [value, engine && engine.config && engine.config.timeoutMs];
+  for (const raw of candidates) {
+    if (raw === undefined || raw === null || raw === "") continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) return Math.floor(n);
+  }
+  return fallback;
+}
+
+// engine.url is already normalized (no trailing slash); a base path such as /llama is kept
+// and the Ollama endpoints are appended to it.
+function apiBase(engine) {
+  const base = String((engine && engine.url) || "").trim().replace(/\/+$/, "");
+  if (!base) throw new Error("The Ollama engine has no URL configured.");
+  return base;
+}
+
+function optionNumber(value, fallback, name) {
+  if (value === undefined || value === null) return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n)) throw new Error(`Ollama chat option ${name} must be a number.`);
+  return n;
+}
+
+// GET /api/tags -> { models: [{ id, name, sizeBytes? }] }
+async function listModels(engine, options = {}) {
+  const base = apiBase(engine);
+  const timeoutMs = timeoutFor(options && options.timeoutMs, LIST_TIMEOUT_MS, engine);
+  const { json } = await fetchJson(joinUrl(base, "/api/tags"), { method: "GET", timeoutMs, label: LABEL });
+  if (!json || typeof json !== "object" || Array.isArray(json)) {
+    throw new Error(`Ollama at ${safeUrl(base)} sent a reply in an unexpected shape (expected a JSON object listing models).`);
+  }
+  if (!Array.isArray(json.models)) {
+    throw new Error(`Ollama at ${safeUrl(base)} did not return a model list (missing "models" array).`);
+  }
+  const models = [];
+  const seen = new Set();
+  for (const entry of json.models) {
+    if (!entry || typeof entry !== "object") continue;
+    const rawName = typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : "";
+    const rawModel = typeof entry.model === "string" && entry.model.trim() ? entry.model.trim() : "";
+    const id = rawName || rawModel;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const item = { id, name: id };
+    if (typeof entry.size === "number" && Number.isFinite(entry.size) && entry.size >= 0) item.sizeBytes = entry.size;
+    models.push(item);
+  }
+  return { models };
+}
+
+// POST /api/chat -> { text, model }
+async function chat({ engine, model, system, prompt, temperature, maxTokens, timeoutMs } = {}) {
+  const base = apiBase(engine);
+  const modelName = typeof model === "string" ? model.trim() : "";
+  if (!modelName) throw new Error("Choose a model before sending a chat request to Ollama.");
+  if (typeof prompt !== "string") throw new Error("Ollama chat needs a prompt string.");
+
+  const messages = [];
+  if (typeof system === "string" && system.trim()) messages.push({ role: "system", content: system });
+  messages.push({ role: "user", content: prompt });
+
+  const temp = optionNumber(temperature, DEFAULT_TEMPERATURE, "temperature");
+  const max = optionNumber(maxTokens, DEFAULT_MAX_TOKENS, "maxTokens");
+  if (max <= 0) throw new Error("Ollama chat option maxTokens must be greater than zero.");
+
+  const body = {
+    model: modelName,
+    stream: false,
+    messages,
+    options: { temperature: temp, num_predict: Math.floor(max) },
+  };
+
+  const { json } = await fetchJson(joinUrl(base, "/api/chat"), {
+    method: "POST",
+    json: body,
+    timeoutMs: timeoutFor(timeoutMs, DEFAULT_TIMEOUT_MS, engine),
+    label: LABEL,
+  });
+
+  if (!json || typeof json !== "object" || Array.isArray(json)) {
+    throw new Error(`Ollama at ${safeUrl(base)} sent a reply in an unexpected shape (expected a JSON object).`);
+  }
+  const message = json.message;
+  if (!message || typeof message !== "object" || Array.isArray(message)) {
+    if (json.error) throw new Error(`Ollama reported an error: ${snippet(json.error, 200)}`);
+    throw new Error(`Ollama at ${safeUrl(base)} replied without a message (missing "message" field).`);
+  }
+  if (typeof message.content !== "string") {
+    throw new Error(`Ollama at ${safeUrl(base)} replied without text (missing "message.content" string).`);
+  }
+  const replyModel = typeof json.model === "string" && json.model.trim() ? json.model : modelName;
+  return { text: message.content, model: replyModel };
+}
+
+module.exports = {
+  listModels,
+  chat,
+  apiBase,
+  DEFAULT_TIMEOUT_MS,
+  LIST_TIMEOUT_MS,
+  DEFAULT_TEMPERATURE,
+  DEFAULT_MAX_TOKENS,
+};
+
+};
+
+__modules["engines/openai.js"] = function (module, exports, require) {
+"use strict";
+
+// OpenAI-compatible chat adapter (llama.cpp server, LM Studio, vLLM, ...):
+// GET /v1/models for the model list, POST /v1/chat/completions for generation.
+// See docs/SPEC.md §6.2. All requests go through src/engines/http.js (built-in fetch only);
+// no credentials or auth headers are ever attached.
+
+const { fetchJson, joinUrl, safeUrl, snippet } = require("./http.js");
+
+const LABEL = "OpenAI-compatible engine";
+const DEFAULT_TIMEOUT_MS = 60000;
+const LIST_TIMEOUT_MS = 4000;
+const DEFAULT_TEMPERATURE = 0.7;
+const DEFAULT_MAX_TOKENS = 1024;
+
+function timeoutFor(value, fallback, engine) {
+  const candidates = [value, engine && engine.config && engine.config.timeoutMs];
+  for (const raw of candidates) {
+    if (raw === undefined || raw === null || raw === "") continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) return Math.floor(n);
+  }
+  return fallback;
+}
+
+// engine.url may be the server root (http://host:8080), a path prefix (http://host:8080/llama)
+// or already end in /v1. Path prefixes are preserved; /v1 is appended only when missing.
+function apiBase(engine) {
+  const base = String((engine && engine.url) || "").trim().replace(/\/+$/, "");
+  if (!base) throw new Error("The OpenAI-compatible engine has no URL configured.");
+  if (/\/v1$/i.test(base)) return base;
+  return base + "/v1";
+}
+
+function optionNumber(value, fallback, name) {
+  if (value === undefined || value === null) return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n)) throw new Error(`OpenAI-compatible chat option ${name} must be a number.`);
+  return n;
+}
+
+// Content is usually a string; newer APIs may return an array of parts such as
+// [{ type: "text", text: "..." }]. Text parts are joined in order; null means no usable text.
+function contentToText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return null;
+  const pieces = [];
+  for (const part of content) {
+    if (typeof part === "string") {
+      pieces.push(part);
+    } else if (
+      part &&
+      typeof part === "object" &&
+      typeof part.text === "string" &&
+      (part.type === undefined || part.type === "text" || part.type === "output_text")
+    ) {
+      pieces.push(part.text);
+    }
+  }
+  if (pieces.length === 0 && content.length > 0) return null;
+  return pieces.join("");
+}
+
+// GET /v1/models -> { models: [{ id }] } sorted by id.
+async function listModels(engine, options = {}) {
+  const base = apiBase(engine);
+  const timeoutMs = timeoutFor(options && options.timeoutMs, LIST_TIMEOUT_MS, engine);
+  const { json } = await fetchJson(joinUrl(base, "models"), { method: "GET", timeoutMs, label: LABEL });
+  if (!json || typeof json !== "object" || Array.isArray(json)) {
+    throw new Error(`${LABEL} at ${safeUrl(base)} sent a reply in an unexpected shape (expected a JSON object listing models).`);
+  }
+  if (!Array.isArray(json.data)) {
+    throw new Error(`${LABEL} at ${safeUrl(base)} did not return a model list (missing "data" array).`);
+  }
+  const ids = [];
+  const seen = new Set();
+  for (const entry of json.data) {
+    if (!entry || typeof entry !== "object") continue;
+    if (typeof entry.id !== "string") continue;
+    const id = entry.id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  ids.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return { models: ids.map((id) => ({ id })) };
+}
+
+// POST /v1/chat/completions -> { text, model }
+async function chat({ engine, model, system, prompt, temperature, maxTokens, timeoutMs } = {}) {
+  const base = apiBase(engine);
+  const modelName = typeof model === "string" ? model.trim() : "";
+  if (!modelName) throw new Error(`Choose a model before sending a chat request to the ${LABEL.toLowerCase()}.`);
+  if (typeof prompt !== "string") throw new Error(`${LABEL} chat needs a prompt string.`);
+
+  const messages = [];
+  if (typeof system === "string" && system.trim()) messages.push({ role: "system", content: system });
+  messages.push({ role: "user", content: prompt });
+
+  const temp = optionNumber(temperature, DEFAULT_TEMPERATURE, "temperature");
+  const max = optionNumber(maxTokens, DEFAULT_MAX_TOKENS, "maxTokens");
+  if (max <= 0) throw new Error(`${LABEL} chat option maxTokens must be greater than zero.`);
+
+  const body = {
+    model: modelName,
+    messages,
+    temperature: temp,
+    max_tokens: Math.floor(max),
+  };
+
+  const { json } = await fetchJson(joinUrl(base, "chat/completions"), {
+    method: "POST",
+    json: body,
+    timeoutMs: timeoutFor(timeoutMs, DEFAULT_TIMEOUT_MS, engine),
+    label: LABEL,
+  });
+
+  if (!json || typeof json !== "object" || Array.isArray(json)) {
+    throw new Error(`${LABEL} at ${safeUrl(base)} sent a reply in an unexpected shape (expected a JSON object).`);
+  }
+  const choices = json.choices;
+  if (!Array.isArray(choices) || choices.length === 0) {
+    if (json.error) {
+      const raw = json.error;
+      const detail = typeof raw === "string" ? raw : raw && typeof raw.message === "string" ? raw.message : "";
+      if (detail) throw new Error(`${LABEL} reported an error: ${snippet(detail, 200)}`);
+    }
+    throw new Error(`${LABEL} at ${safeUrl(base)} replied without choices (missing "choices" array).`);
+  }
+  const first = choices[0];
+  if (!first || typeof first !== "object" || Array.isArray(first)) {
+    throw new Error(`${LABEL} at ${safeUrl(base)} sent a reply in an unexpected shape (choices[0] is not an object).`);
+  }
+  const message = first.message;
+  if (!message || typeof message !== "object" || Array.isArray(message)) {
+    throw new Error(`${LABEL} at ${safeUrl(base)} replied without a message (missing "choices[0].message").`);
+  }
+  const text = contentToText(message.content);
+  if (text === null) {
+    throw new Error(`${LABEL} at ${safeUrl(base)} replied without text content (missing "choices[0].message.content").`);
+  }
+  const replyModel = typeof json.model === "string" && json.model.trim() ? json.model : modelName;
+  return { text, model: replyModel };
+}
+
+module.exports = {
+  listModels,
+  chat,
+  apiBase,
+  contentToText,
+  DEFAULT_TIMEOUT_MS,
+  LIST_TIMEOUT_MS,
+  DEFAULT_TEMPERATURE,
+  DEFAULT_MAX_TOKENS,
+};
+
+};
+
 __modules["engines/registry.js"] = function (module, exports, require) {
 // Engine registry: kinds, validation, capability map, model listing, status refresh and
 // localhost discovery. See docs/SPEC.md §6.1.
