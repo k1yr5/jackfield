@@ -89,29 +89,44 @@ function optionNumber(value, fallback, name) {
 // Content is usually a string; newer APIs may return an array of parts such as
 // [{ type: "text", text: "..." }]. Text parts are joined in order; null means no usable text.
 // A lone part object ({ type: "text", text: "..." }) is accepted in place of a one-item array,
-// because some gateways serialize a single part that way instead of wrapping it.
+// because some gateways serialize a single part that way instead of wrapping it. Two more
+// shapes seen in the wild are tolerated: a text payload serialized as { value: "..." }
+// (responses-style parts) and a part list nested inside another array.
+function textPayload(text) {
+  if (typeof text === "string") return text;
+  if (text && typeof text === "object" && !Array.isArray(text) && typeof text.value === "string") return text.value;
+  return null;
+}
+
 function partText(part) {
   if (typeof part === "string") return part;
   if (
     part &&
     typeof part === "object" &&
     !Array.isArray(part) &&
-    typeof part.text === "string" &&
     (part.type === undefined || part.type === "text" || part.type === "output_text")
   ) {
-    return part.text;
+    return textPayload(part.text);
   }
   return null;
+}
+
+function collectParts(list, pieces) {
+  for (const item of list) {
+    if (Array.isArray(item)) {
+      collectParts(item, pieces);
+      continue;
+    }
+    const text = partText(item);
+    if (text !== null) pieces.push(text);
+  }
 }
 
 function contentToText(content) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return partText(content);
   const pieces = [];
-  for (const part of content) {
-    const text = partText(part);
-    if (text !== null) pieces.push(text);
-  }
+  collectParts(content, pieces);
   if (pieces.length === 0 && content.length > 0) return null;
   return pieces.join("");
 }

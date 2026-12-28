@@ -1366,3 +1366,58 @@ test("both adapters report a stalled reply body as a timeout instead of hanging"
     }
   );
 });
+
+test("openai.chat joins nested content part arrays and responses-style { value } text payloads", async () => {
+  await withServer(
+    (req, res, record) => {
+      const prompt = record.json.messages[record.json.messages.length - 1].content;
+      if (prompt === "nested") {
+        return sendJson(res, 200, {
+          choices: [
+            {
+              message: {
+                content: [[{ type: "text", text: "A" }, [{ type: "output_text", text: "B" }]], "C", [{ type: "text", text: "D" }]],
+              },
+            },
+          ],
+        });
+      }
+      if (prompt === "value-parts") {
+        return sendJson(res, 200, {
+          model: "resp-model",
+          choices: [
+            {
+              message: {
+                content: [
+                  { type: "output_text", text: { value: "One " } },
+                  { type: "output_text", text: { value: "two." } },
+                  { type: "image_url", text: { value: "ignored" } },
+                ],
+              },
+            },
+          ],
+        });
+      }
+      if (prompt === "lone-value") {
+        return sendJson(res, 200, { choices: [{ message: { content: { type: "text", text: { value: "Solo." } } } }] });
+      }
+      if (prompt === "bad-value") {
+        return sendJson(res, 200, { choices: [{ message: { content: [{ type: "text", text: { value: 7 } }] } }] });
+      }
+      if (prompt === "nested-empty") {
+        return sendJson(res, 200, { choices: [{ message: { content: [[], []] } }] });
+      }
+      return sendJson(res, 200, { choices: [{ message: { content: "fallback" } }] });
+    },
+    async (origin, requests) => {
+      const engine = { url: origin, config: {} };
+      assert.deepEqual(await openai.chat({ engine, model: "m", prompt: "nested" }), { text: "ABCD", model: "m" });
+      assert.deepEqual(await openai.chat({ engine, model: "requested", prompt: "value-parts" }), { text: "One two.", model: "resp-model" });
+      assert.deepEqual(await openai.chat({ engine, model: "m", prompt: "lone-value" }), { text: "Solo.", model: "m" });
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "bad-value" }), /without text content/);
+      await assert.rejects(openai.chat({ engine, model: "m", prompt: "nested-empty" }), /without text content/);
+      assert.equal(requests.length, 5);
+      for (const record of requests) assertNoAuthHeaders(record);
+    }
+  );
+});
