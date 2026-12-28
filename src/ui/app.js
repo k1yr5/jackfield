@@ -3638,7 +3638,7 @@
       [{ code: "--token <secret>" }, { code: "JACKFIELD_TOKEN" }, "Shared secret enforced on every request."],
       [{ code: "--data <dir>" }, { code: "JACKFIELD_DATA" }, "Data directory for the SQLite file and artifacts."]
     ];
-    els.apiContent.appendChild(apiCard("api-cli-heading", "CLI flags", "Also available: --open, --no-open, --help and --version.", [apiTable(["Flag", "Env", "Meaning"], flags, { label: "CLI flags", caption: "Command-line flags and the environment variables that can stand in for them." })]));
+    els.apiContent.appendChild(apiCard("api-cli-heading", "CLI flags", "Also available: --open, --no-open, --help and --version. Setting CI or JACKFIELD_NO_OPEN also keeps the browser from opening. A token is generated automatically when --host is not loopback.", [apiTable(["Flag", "Env", "Meaning"], flags, { label: "CLI flags table", caption: "Command-line flags and the environment variables that can stand in for them." })]));
 
     els.apiContent.appendChild(
       apiCard("api-spec-heading", "Specifications", null, [
