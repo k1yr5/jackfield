@@ -485,12 +485,9 @@ textarea.code, input.code, .code-input { font-family: var(--font-mono); font-siz
 .input-row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .row-num { font-family: var(--font-mono); font-size: 0.68rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink); }
 .input-row-actions { display: flex; gap: 6px; margin-left: auto; }
-.input-row-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 8px 10px; align-items: end; min-width: 0; }
-.input-row-grid > .ui-field:nth-child(1) { grid-column: span 3; }
-.input-row-grid > .ui-field:nth-child(2) { grid-column: span 3; }
-.input-row-grid > .ui-field:nth-child(3) { grid-column: span 2; }
-.input-row-grid > .ui-field:nth-child(4) { grid-column: span 2; }
-.input-row-grid > .ui-field:nth-child(5) { grid-column: span 2; }
+.input-row-grid { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(170px, 2fr) minmax(96px, 0.9fr) auto; gap: 8px 10px; align-items: end; min-width: 0; }
+.input-row-grid > .ui-field:nth-child(1), .input-row-grid > .ui-field:nth-child(2), .input-row-grid > .ui-field:nth-child(3), .input-row-grid > .ui-field:nth-child(4) { grid-column: auto; }
+.input-row-grid > .ui-field:nth-child(5) { grid-column: 1 / -1; }
 .input-row-grid > .ui-field.field-wide { grid-column: 1 / -1; }
 .input-row-grid .field-caption { font-size: 0.6rem; }
 .input-row-grid input, .input-row-grid select, .input-row-grid textarea { min-height: 36px; padding: 6px 8px; font-size: 0.86rem; }
@@ -502,7 +499,7 @@ textarea.code, input.code, .code-input { font-family: var(--font-mono); font-siz
   .input-row-grid > .ui-field:nth-child(2) { grid-column: span 3; }
   .input-row-grid > .ui-field:nth-child(3) { grid-column: span 2; }
   .input-row-grid > .ui-field:nth-child(4) { grid-column: span 2; }
-  .input-row-grid > .ui-field:nth-child(5) { grid-column: span 2; }
+  .input-row-grid > .ui-field:nth-child(5) { grid-column: 1 / -1; }
 }
 @media (max-width: 719.98px) {
   .input-row-grid { grid-template-columns: minmax(0, 1fr); }
