@@ -83,6 +83,7 @@
     pipeline: null,
     meta: { builtin: false, updatedAt: null, createdAt: null },
     dirty: false,
+    savedSig: "",
     prefill: {},
     uploads: {},
     uploadBusy: {},
@@ -1228,6 +1229,7 @@
     editor.draft = false;
     editor.pipeline = normalizePipeline(p);
     editor.meta = { builtin: Boolean(p.builtin), updatedAt: p.updatedAt || null, createdAt: p.createdAt || null };
+    editor.savedSig = draftSignature();
     editor.dirty = false;
     editor.uploadBusy = {};
     if (!opts.keepRun) {
@@ -1345,9 +1347,46 @@
     }
   }
 
+  // Stable fingerprint of the editable draft, normalized the same way collectPipeline()
+  // normalizes a save payload. Used so add-then-remove edits (and retyping the saved text)
+  // leave the editor clean instead of blocking Run with "unsaved changes".
+  function draftSignature() {
+    var p = editor.pipeline;
+    if (!p) return "";
+    function txt(s, field, def) {
+      return s[field] === undefined || s[field] === null ? def : String(s[field]);
+    }
+    function nm(s, field, def) {
+      var raw = s[field];
+      if (raw === "" || raw === undefined || raw === null) return def;
+      var n = Number(raw);
+      return isFinite(n) ? n : String(raw);
+    }
+    var inputs = (p.inputs || []).map(function (it) {
+      var item = it && typeof it === "object" ? it : {};
+      var type = INPUT_TYPES.indexOf(item.type) >= 0 ? item.type : "text";
+      var key = String(item.key || "");
+      return [key, String(item.label || "").trim() || key, type, Boolean(item.required), String(item.placeholder || ""), type === "text" ? String(item.default || "") : ""];
+    });
+    var steps = (p.steps || []).map(function (raw) {
+      var s = raw && typeof raw === "object" ? raw : {};
+      var type = STEP_TYPES.indexOf(s.type) >= 0 ? String(s.type) : "";
+      var info = TYPE_INFO[type] || {};
+      var out = [String(s.id || ""), type, String(s.title || "").trim(), info.cap ? String(s.engine || "") : "", info.cap ? String(s.model || "").trim() : ""];
+      if (type === "llm") out.push(txt(s, "system", ""), txt(s, "prompt", "{{prev}}"), nm(s, "temperature", 0.7), nm(s, "maxTokens", 1024));
+      else if (type === "stt") out.push(txt(s, "audio", "{{prev}}"), txt(s, "language", ""));
+      else if (type === "tts") out.push(txt(s, "text", "{{prev}}"), txt(s, "voice", ""));
+      else if (type === "image") out.push(txt(s, "prompt", "{{prev}}"), txt(s, "negative", ""), nm(s, "width", 768), nm(s, "height", 512), nm(s, "steps", 20), nm(s, "seed", -1), txt(s, "workflowJson", ""));
+      else if (type === "template") out.push(txt(s, "template", ""));
+      else if (type === "output") out.push(txt(s, "value", "{{prev}}"));
+      return out;
+    });
+    return JSON.stringify([String(p.name || "").replace(/\s+/g, " ").trim(), String(p.description || "").trim(), inputs, steps]);
+  }
+
   function markDirty() {
     if (!editor.pipeline) return;
-    editor.dirty = true;
+    editor.dirty = editor.draft ? true : draftSignature() !== editor.savedSig;
     renderEditorHeader();
     updateEditorButtons();
     renderRunStatus();
