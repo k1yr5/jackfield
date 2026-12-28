@@ -1825,3 +1825,61 @@ test("both adapters surface FastAPI-style {detail} error payloads in HTTP 200 re
     }
   );
 });
+
+test("ollama suffix stripping handles chained endpoint suffixes, never eats the whole authority and stays linear on very long URLs (SR-018)", async () => {
+  const okTags = new Set(["/llama/api/tags", "/api/tags", "/llama/apiary/api/tags"]);
+  const okChat = new Set(["/llama/api/chat", "/api/chat", "/llama/apiary/api/chat"]);
+  await withServer(
+    (req, res, record) => {
+      if (okTags.has(record.url)) return sendJson(res, 200, { models: [{ name: "m1" }] });
+      if (okChat.has(record.url)) return sendJson(res, 200, { message: { content: "ok" } });
+      return sendJson(res, 404, { error: "wrong path" });
+    },
+    async (origin, requests) => {
+      const cases = [
+        // Chained suffixes are stripped from the end inwards until none remain.
+        [`${origin}/llama/api/chat/v1`, "/llama/api/tags", "/llama/api/chat"],
+        [`${origin}/llama/v1/models/api/tags`, "/llama/api/tags", "/llama/api/chat"],
+        [`${origin}/llama/api/v1/chat/completions/`, "/llama/api/tags", "/llama/api/chat"],
+        // Empty segments exposed by a strip are dropped like trailing slashes were.
+        [`${origin}/llama//api`, "/llama/api/tags", "/llama/api/chat"],
+        // Lookalike segments are still kept as a base path.
+        [`${origin}/llama/apiary/v1/chat/completions`, "/llama/apiary/api/tags", "/llama/apiary/api/chat"],
+      ];
+      for (const [url, tagsPath, chatPath] of cases) {
+        const engine = { url, config: {} };
+        assert.deepEqual(await ollama.listModels(engine), { models: [{ id: "m1", name: "m1" }] }, `listModels for ${url}`);
+        assert.deepEqual(await ollama.chat({ engine, model: "m1", prompt: "hi" }), { text: "ok", model: "m1" }, `chat for ${url}`);
+        assert.equal(requests[requests.length - 2].url, tagsPath, `tags path for ${url}`);
+        assert.equal(requests[requests.length - 1].url, chatPath, `chat path for ${url}`);
+      }
+      assert.equal(requests.length, cases.length * 2);
+      for (const record of requests) assertNoAuthHeaders(record);
+
+      // Pure URL cases with no request needed.
+      assert.equal(ollama.apiBase({ url: `${origin}/api/chat/v1` }), origin);
+      assert.equal(ollama.apiBase({ url: `${origin}/api/v1/chat/completions` }), origin);
+      assert.equal(ollama.apiBase({ url: `${origin}/v1/v1` }), origin);
+      assert.equal(ollama.apiBase({ url: `${origin}/llama/api/models` }), `${origin}/llama/api/models`);
+      assert.equal(ollama.apiBase({ url: `${origin}/llama/chat/completions` }), `${origin}/llama/chat/completions`);
+      assert.equal(ollama.apiBase({ url: "http://v1/v1/models" }), "http://v1");
+      assert.equal(ollama.apiBase({ url: "http://v1/api/chat/v1" }), "http://v1");
+
+      // Far past the 300-character registry cap: stripping thousands of repeated suffixes must
+      // stay linear. The previous repeated end-anchored replace took seconds at this size.
+      const segments = 20000;
+      const longUrl = "http://ollama.invalid" + "/api/chat".repeat(segments) + "/v1";
+      const startedAt = process.hrtime.bigint();
+      assert.equal(ollama.apiBase({ url: longUrl }), "http://ollama.invalid");
+      const elapsedMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
+      assert.ok(elapsedMs < 1000, `stripping ${segments} suffixes took ${elapsedMs.toFixed(1)} ms`);
+
+      // A long prefix made of lookalike segments is preserved verbatim, also in linear time.
+      const prefix = "/llama".repeat(20000);
+      const prefixStart = process.hrtime.bigint();
+      assert.equal(ollama.apiBase({ url: `${origin}${prefix}/v1` }), `${origin}${prefix}`);
+      const prefixMs = Number(process.hrtime.bigint() - prefixStart) / 1e6;
+      assert.ok(prefixMs < 1000, `preserving a ${prefix.length}-character prefix took ${prefixMs.toFixed(1)} ms`);
+    }
+  );
+});

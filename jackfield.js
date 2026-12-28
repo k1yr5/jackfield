@@ -3995,6 +3995,45 @@ function timeoutFor(value, fallback, engine) {
   return fallback;
 }
 
+// Suffix stripping works on path segments from the end inwards and lowercases the path once, so
+// even a programmatically over-long URL (thousands of repeated /api/chat segments, far past the
+// 300-character cap the registry applies) costs linear time instead of the quadratic string
+// copying a repeated end-anchored regular-expression replace would do (SR-018).
+const STRIP_SUFFIXES = [
+  ["api"],
+  ["api", "tags"],
+  ["api", "chat"],
+  ["v1"],
+  ["v1", "chat", "completions"],
+  ["v1", "models"],
+];
+
+function stripEndpointSuffix(path) {
+  const segments = path.split("/");
+  const lower = segments.map((s) => s.toLowerCase());
+  let end = segments.length;
+  for (;;) {
+    // A stripped suffix can expose empty segments ("/llama//api" -> "/llama/"); drop them too.
+    while (end > 1 && segments[end - 1] === "") end--;
+    let matched = 0;
+    for (const suffix of STRIP_SUFFIXES) {
+      // The whole path must not be consumed as a suffix: the match has to start after a "/".
+      if (suffix.length >= end) continue;
+      let ok = true;
+      for (let i = 0; i < suffix.length; i++) {
+        if (lower[end - suffix.length + i] !== suffix[i]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok && suffix.length > matched) matched = suffix.length;
+    }
+    if (!matched) break;
+    end -= matched;
+  }
+  return segments.slice(0, end).join("/");
+}
+
 // engine.url is already normalized (no trailing slash); a base path such as /llama is kept and
 // the Ollama endpoints are appended to it. A query string or fragment (for example from a URL
 // copied out of a browser tab) is dropped: endpoints are joined onto the path, so keeping it
@@ -4017,12 +4056,7 @@ function apiBase(engine) {
   // Split off scheme://authority so suffix stripping only ever touches the path.
   const m = /^(https?:\/\/[^/]*)(\/[\s\S]*)?$/i.exec(base);
   const authority = m ? m[1] : "";
-  let path = m ? m[2] || "" : base;
-  for (;;) {
-    const before = path;
-    path = path.replace(/\/(?:api(?:\/(?:tags|chat))?|v1(?:\/(?:chat\/completions|models))?)$/i, "").replace(/\/+$/, "");
-    if (path === before) break;
-  }
+  const path = stripEndpointSuffix(m ? m[2] || "" : base);
   base = authority + path;
   if (!base) throw new Error("The Ollama engine has no URL configured.");
   if (!/^https?:\/\//i.test(base)) throw new Error("The Ollama engine URL must start with http:// or https://.");
