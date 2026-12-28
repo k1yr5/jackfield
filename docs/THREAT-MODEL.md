@@ -8,8 +8,8 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `5bb0253`, twenty-fourth review pass; deltas re-checked at
-`bf26753` in this pass and `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (code at `6b06fdc` with this pass's docs commit `0a6445a` on top, twenty-fourth review pass; deltas re-checked at
+`5a33cd0`/`f20f6cf`/`6b06fdc` late in this pass and `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -644,6 +644,17 @@ streamed body, `JSON_LIMIT` 512 KB, `MAX_SSE_CLIENTS = 24`, `maxConnections = 25
 fetches in `src/engines/http.js:52` still use `redirect: "error"` with capped reads (16 MB JSON,
 64 MB buffer) and the discovery probe list remains fixed `127.0.0.1` URLs. `docs/SECURITY.md`
 and root `SECURITY.md` re-read: still accurate; no change needed.
+Late deltas merged while this pass was being prepared (reviewed at `6b06fdc`; this pass's docs commit
+is `0a6445a`): `5a33cd0` clamps `timeoutMs` in `src/engines/http.js:43-56` to
+`[50, 2147483647]` before `AbortSignal.timeout(ms)`, so oversized programmatic values can no
+longer overflow the timer or throw a `RangeError`; `SR-017` is fixed. `f20f6cf` (`src/demo.js`)
+adds inline action-item heading handling and a system-prompt `Reply to <Name>` rule: new regexes
+are anchored with closed literal alternatives and bounded runs (`[^:\n]{0,50}`,
+`[^:]{1,160}`), the numbered-run split `\s+(?=\d{1,2}[.)]\s+\S)` is a single lookahead scan;
+`WANTS_REPLY_TO_NAME` is case-sensitive on a capitalised name, plain-text output only, no new
+surface. `6b06fdc` only adds CI checks (image file bytes `cmp`, healthcheck probe branches with
+the logged token passed via `-e` inside the job, no new triggers, permissions or untrusted
+interpolation). No open finding; `SR-019`–`SR-021` remain informational and out of scope.
 
 ## 1. What jackfield is (and is not)
 
