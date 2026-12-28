@@ -7283,8 +7283,12 @@ function createStore({ dbPath = ":memory:" } = {}) {
     },
     listRuns({ limit = 50, pipelineId = null } = {}) {
       // Finite limits are truncated and clamped to 1..500 (a fractional LIMIT bound makes
-      // SQLite fail with "datatype mismatch"); anything non-numeric falls back to 50.
-      const raw = limit === null || limit === undefined || limit === "" ? NaN : Number(limit);
+      // SQLite fail with "datatype mismatch"); anything non-numeric falls back to 50. Only
+      // real numbers and non-empty numeric strings count: booleans, arrays and objects (which
+      // Number() would happily coerce, e.g. true -> 1) are not limits.
+      let raw = NaN;
+      if (typeof limit === "number") raw = limit;
+      else if (typeof limit === "string" && limit.trim() !== "") raw = Number(limit);
       const lim = Number.isFinite(raw) ? Math.min(500, Math.max(1, Math.trunc(raw))) : 50;
       // rowid DESC keeps newest-first true for runs created within the same millisecond.
       // Any non-null pipelineId is a real filter, including "" (runs recorded without a pipeline).
