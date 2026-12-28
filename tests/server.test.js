@@ -584,6 +584,53 @@ describe("jackfield server (demo mode)", { skip }, () => {
     await del(srv.base, `/api/pipelines/${ok.json.pipeline.id}`);
   });
 
+  test("pipelines: remaining per-field caps and non-list shapes are rejected with 400", async () => {
+    const base = {
+      name: "Field caps bench",
+      description: "",
+      inputs: [{ key: "topic", label: "Topic", type: "text", required: true }],
+      steps: [
+        { id: "note", type: "template", template: "{{inputs.topic}}" },
+        { id: "result", type: "output", value: "{{prev}}" },
+      ],
+    };
+    const cases = [
+      ["inputs is not a list", { ...base, inputs: "topic" }, /inputs.*list/i],
+      ["input entry is not an object", { ...base, inputs: ["topic"] }, /key/i],
+      ["placeholder over 120 chars", { ...base, inputs: [{ key: "topic", label: "Topic", type: "text", required: true, placeholder: "p".repeat(121) }] }, /placeholder/i],
+      ["steps is not a list", { ...base, steps: "note" }, /steps.*list/i],
+      ["step entry is not an object", { ...base, steps: ["note"] }, /step 1.*object/i],
+      ["system prompt over 8000 chars", { ...base, steps: [{ id: "a", type: "llm", prompt: "hi", system: "s".repeat(8001) }, { id: "out", type: "output" }] }, /system/i],
+      ["maxTokens over 32768", { ...base, steps: [{ id: "a", type: "llm", prompt: "hi", maxTokens: 32769 }] }, /maxTokens/i],
+      ["image height below 64", { ...base, steps: [{ id: "a", type: "image", prompt: "hi", height: 63 }] }, /height/i],
+      ["image height over 4096", { ...base, steps: [{ id: "a", type: "image", prompt: "hi", height: 4097 }] }, /height/i],
+      ["image width over 4096", { ...base, steps: [{ id: "a", type: "image", prompt: "hi", width: 4097 }] }, /width/i],
+      ["stt audio reference over 400 chars", { ...base, steps: [{ id: "a", type: "stt", audio: "a".repeat(401) }] }, /audio/i],
+      ["tts text over 8000 chars", { ...base, steps: [{ id: "a", type: "tts", text: "t".repeat(8001) }] }, /text/i],
+      ["output value over 8000 chars", { ...base, steps: [{ id: "out", type: "output", value: "v".repeat(8001) }] }, /value/i],
+    ];
+    for (const [label, body, pattern] of cases) {
+      const res = await post(srv.base, "/api/pipelines", body);
+      assert.equal(res.status, 400, `${label}: expected 400, got ${res.status} ${res.text.slice(0, 200)}`);
+      assert.equal(typeof res.json.error, "string", `${label}: error must be a JSON {error}`);
+      assert.match(res.json.error, pattern, `${label}: unexpected message "${res.json.error}"`);
+    }
+
+    // Upper boundaries that must still be accepted.
+    const ok = await post(srv.base, "/api/pipelines", {
+      ...base,
+      name: "Field caps ok",
+      inputs: [{ key: "topic", label: "Topic", type: "text", required: true, placeholder: "p".repeat(120) }],
+      steps: [
+        { id: "a", type: "llm", prompt: "hi", system: "s".repeat(8000), maxTokens: 32768 },
+        { id: "pic", type: "image", prompt: "hi", width: 4096, height: 4096, seed: 2147483647 },
+        { id: "out", type: "output", value: "v".repeat(8000) },
+      ],
+    });
+    assert.equal(ok.status, 201, `boundary values should be accepted: ${ok.text.slice(0, 200)}`);
+    await del(srv.base, `/api/pipelines/${ok.json.pipeline.id}`);
+  });
+
   test("POST /api/runs validates input values: text length, type and media kind", async (t) => {
     if (skipWithoutRunner(t, srv)) return;
     const textPipe = ctx.quickPipeline;
