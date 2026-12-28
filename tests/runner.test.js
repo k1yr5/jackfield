@@ -1216,3 +1216,63 @@ test("demo stt reads an uploaded audio artifact and transcribes with the demo mo
   assert.match(run.steps[0].output.text, /Voice memo team sync/);
   assert.deepEqual(run.output, { kind: "text", text: run.steps[0].output.text });
 });
+
+test("real store, artifacts, registry and starters: every starter runs to completion in demo mode", async (t) => {
+  let createStore;
+  try {
+    ({ createStore } = require("../src/store.js"));
+  } catch {
+    t.skip("src/store.js is not available");
+    return;
+  }
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { createArtifacts } = require("../src/artifacts.js");
+  const registry = require("../src/engines/registry.js");
+  const { starters } = require("../src/starters.js");
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jackfield-runner-"));
+  const store = createStore({ dbPath: path.join(dir, "jackfield.db") });
+  try {
+    const artifacts = createArtifacts({ dataDir: dir, store });
+    store.seedIfEmpty(starters());
+    store.addEngine({ kind: "demo", name: "Demo engines", url: "", config: {} });
+    const audio = artifacts.saveUpload({ buffer: Buffer.alloc(32000, 1), mime: "audio/wav", name: "memo.wav" });
+    const picture = artifacts.saveUpload({ buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), mime: "image/svg+xml", name: "pic.svg" });
+    const emitted = [];
+    const runner = createRunner({ store, artifacts, registry, demo: true, emit: (run) => emitted.push(run) });
+
+    const pipelines = store.listPipelines();
+    assert.equal(pipelines.length, 5);
+    for (const p of pipelines) {
+      const inputs = {};
+      for (const input of p.inputs || []) {
+        if (input.type === "audio") inputs[input.key] = audio.id;
+        else if (input.type === "image") inputs[input.key] = picture.id;
+        else inputs[input.key] = input.default || "A quick note about patch cables and local models";
+      }
+      const before = emitted.length;
+      const started = runner.startRun({ pipelineId: p.id, inputs });
+      assert.equal(started.status, "queued");
+      const run = await waitFor(store, started.id);
+      assert.equal(run.status, "succeeded", `${p.name}: ${run.error || ""}`);
+      assert.ok(run.steps.every((s) => s.status === "done"), p.name);
+      assert.ok(run.steps.filter((s) => s.type !== "template" && s.type !== "output").every((s) => s.engine === "demo" && /^demo-/.test(s.model)), p.name);
+      assert.ok(run.output && (run.output.kind === "text" ? typeof run.output.text === "string" && run.output.text.length > 0 : typeof run.output.artifactId === "string"), p.name);
+      if (run.output.kind !== "text") {
+        const saved = artifacts.read(run.output.artifactId);
+        assert.ok(saved && Buffer.isBuffer(saved.buffer) && saved.buffer.length > 0, p.name);
+      }
+      assert.equal(typeof run.durationMs, "number");
+      assert.ok(run.steps.every((s) => typeof s.durationMs === "number"));
+      const events = emitted.slice(before);
+      assert.equal(events[0].status, "queued");
+      assert.equal(events[events.length - 1].status, "succeeded");
+      assert.equal(store.getRun(run.id).status, "succeeded");
+    }
+  } finally {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
