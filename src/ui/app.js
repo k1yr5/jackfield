@@ -1228,7 +1228,17 @@
   function enterEditor(id) {
     var isNew = id === "new";
     var wantKey = isNew ? "__new__" : id;
+    var incoming = pendingPrefill && pendingPrefill.pipelineId === id ? clone(pendingPrefill.values || {}) : null;
+    pendingPrefill = null;
     if (editor.key === wantKey && editor.pipeline) {
+      if (incoming) {
+        Object.keys(incoming).forEach(function (k) {
+          editor.prefill[k] = incoming[k];
+        });
+        pruneEditorValues();
+        renderRunInputs();
+        renderRunStatus();
+      }
       renderEditorHeader();
       updateEditorButtons();
       consumeFocusRun(wantKey);
@@ -1241,14 +1251,12 @@
     editor.pipeline = null;
     editor.meta = { builtin: false, updatedAt: null, createdAt: null };
     editor.dirty = false;
-    editor.prefill = {};
+    editor.prefill = incoming || {};
     editor.uploads = {};
     editor.uploadBusy = {};
     editor.tracked = {};
     editor.lastRun = null;
     editor.pending = {};
-    if (pendingPrefill && pendingPrefill.pipelineId === id) editor.prefill = clone(pendingPrefill.values || {});
-    pendingPrefill = null;
     hidePalette();
     if (isNew) {
       editor.key = "__new__";
@@ -3412,9 +3420,9 @@
 
     var basics = apiCard("api-basics-heading", "Base URL", "Every route below is relative to the address this page was opened from.", [
       mk("p", null, [
-        document.createTextNode("Base URL: "),
+        document.createTextNode("This page talks to "),
         mk("code", { class: "api-base-url", text: base }),
-        document.createTextNode(". Requests and replies are JSON unless noted. Errors come back as "),
+        document.createTextNode(". Every route below is relative to that address. Requests and replies are JSON unless noted. Errors come back as "),
         mk("code", { text: '{"error": "…"}' }),
         document.createTextNode(" with a matching status code.")
       ]),
