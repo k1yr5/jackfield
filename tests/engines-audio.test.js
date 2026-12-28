@@ -386,6 +386,33 @@ test("transcribe: language is omitted when absent or blank", async () => {
   );
 });
 
+test("transcribe: language 'auto' is sent as an omitted field, real codes are trimmed", async () => {
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ text: "ok" }));
+    },
+    async (origin, requests) => {
+      const file = { buffer: SAMPLE_WAV, filename: "a.wav", mime: "audio/wav" };
+      for (const language of ["auto", "AUTO", " Auto ", "auto-detect"]) {
+        await transcribe({ engine: { url: origin }, model: "whisper-1", file, language });
+      }
+      await transcribe({ engine: { url: origin }, model: "whisper-1", file, language: "  fr  " });
+      assert.equal(requests.length, 5);
+
+      const parts = (req) => parseMultipart(req.body, boundaryOf(req.headers["content-type"]));
+      // "auto" is not a language code: omitting the field is what every server understands as auto-detect.
+      for (let i = 0; i < 3; i++) {
+        assert.deepEqual(parts(requests[i]).map((p) => p.name), ["model", "file"], JSON.stringify(requests[i].body.toString("utf8")).slice(0, 80));
+        assert.equal(requests[i].body.includes(Buffer.from('name="language"')), false);
+      }
+      // Only the exact word "auto" is special; anything else is passed through (trimmed).
+      assert.equal(parts(requests[3]).find((p) => p.name === "language").text, "auto-detect");
+      assert.equal(parts(requests[4]).find((p) => p.name === "language").text, "fr");
+    }
+  );
+});
+
 test("transcribe: base url with /v1, without /v1, with a path prefix and trailing slash", async () => {
   await withServer(
     (req, res) => {
@@ -644,6 +671,8 @@ test("speak: canonical audio mime allowlist (aliases fold, unknown/generic types
     ["audio/opus", OGG, "audio/opus"],
     ["audio/pcm", Buffer.from([1, 2, 3, 4]), "audio/pcm"],
     ["audio/l16", Buffer.from([1, 2, 3, 4]), "audio/pcm"],
+    ["audio/x-pcm", Buffer.from([1, 2, 3, 4]), "audio/pcm"],
+    ["audio/x-l16; rate=24000", Buffer.from([1, 2, 3, 4]), "audio/pcm"],
     ["audio/aac", Buffer.from([0x21, 0x10, 0x04, 0x60]), "audio/aac"],
     // Unknown audio subtypes: sniff the bytes, else fall back to audio/wav.
     ["audio/x-weird", SAMPLE_WAV, "audio/wav"],

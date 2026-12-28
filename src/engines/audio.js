@@ -154,6 +154,8 @@ const AUDIO_MIME_ALIASES = Object.freeze({
   "audio/aacp": "audio/aac",
   "audio/pcm": "audio/pcm",
   "audio/l16": "audio/pcm",
+  "audio/x-l16": "audio/pcm",
+  "audio/x-pcm": "audio/pcm",
 });
 
 const GENERIC_BINARY_MIMES = new Set(["application/octet-stream", "binary/octet-stream"]);
@@ -317,8 +319,11 @@ async function transcribe({ engine, model, file, language, timeoutMs } = {}) {
   }
 
   const fields = { model: modelName };
-  if (language !== undefined && language !== null && String(language).trim() !== "") {
-    fields.language = String(language).trim();
+  // "auto" is not a language code any server knows; the portable way to ask for
+  // auto-detection is to leave the field out (the UI placeholder says "auto" too).
+  const lang = language === undefined || language === null ? "" : String(language).trim();
+  if (lang && lang.toLowerCase() !== "auto") {
+    fields.language = lang;
   }
   const mime = normalizeMime(file.mime, "application/octet-stream");
   const multipart = buildMultipart(fields, {
