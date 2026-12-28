@@ -1676,6 +1676,129 @@ describe("jackfield server (demo mode)", { skip }, () => {
       assert.equal(typeof res.json.error, "string");
     }
   });
+
+  test("overlapping runs finish independently and each streams its own updates", { timeout: 20000 }, async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const created = await post(srv.base, "/api/pipelines", {
+      name: "Three questions at once",
+      description: "One language-model step that can be started several times in parallel.",
+      inputs: [{ key: "question", label: "Question", type: "text", required: true }],
+      steps: [
+        { id: "lead", type: "template", template: "Bench question: {{inputs.question}}" },
+        { id: "answer", type: "llm", prompt: "{{prev.text}}" },
+        { id: "result", type: "output", value: "{{steps.lead.text}}\n\n{{prev.text}}" },
+      ],
+    });
+    assert.equal(created.status, 201, created.text);
+    const pipeline = created.json.pipeline;
+    const sse = await openSse(srv.base);
+    try {
+      await sse.waitForEvent((e) => e.event === "hello", { timeout: 3000, label: "hello event" });
+
+      const questions = ["first lantern", "second lantern", "third lantern"];
+      const started = await Promise.all(
+        questions.map((q) => post(srv.base, "/api/runs", { pipelineId: pipeline.id, inputs: { question: q } }))
+      );
+      for (const res of started) {
+        assert.equal(res.status, 202, res.text);
+        assert.equal(res.json.run.status, "queued");
+      }
+      const ids = started.map((res) => res.json.run.id);
+      assert.equal(new Set(ids).size, ids.length, "each concurrent run needs its own id");
+
+      const runs = await Promise.all(ids.map((id) => pollRun(srv.base, id, { timeout: 10000 })));
+      runs.forEach((run, i) => {
+        assert.equal(run.status, "succeeded", `run ${i} failed: ${run.error}`);
+        assert.equal(run.id, ids[i]);
+        assert.deepEqual(run.steps.map((s) => s.status), ["done", "done", "done"]);
+        assert.equal(run.steps[1].engine, "demo");
+        assert.equal(run.output.kind, "text");
+        assert.ok(run.output.text.includes(`Bench question: ${questions[i]}`), `run ${i} should echo its own question only`);
+        for (let j = 0; j < questions.length; j++) {
+          if (j !== i) assert.ok(!run.output.text.includes(questions[j]), `run ${i} leaked text from run ${j}`);
+        }
+      });
+
+      // Interleaved execution must not mix up inputs or steps in the stored history either.
+      for (let i = 0; i < ids.length; i++) {
+        const stored = await get(srv.base, `/api/runs/${ids[i]}`);
+        assert.equal(stored.status, 200);
+        assert.equal(stored.json.run.inputs.question, questions[i]);
+        assert.ok(stored.json.run.output.text.includes(`Bench question: ${questions[i]}`));
+        await sse.waitForEvent(
+          (e) => e.event === "run" && e.data && e.data.id === ids[i] && e.data.status === "succeeded",
+          { timeout: 5000, label: `run ${i} succeeded event` }
+        );
+      }
+    } finally {
+      await sse.close();
+      await del(srv.base, `/api/pipelines/${pipeline.id}`);
+    }
+  });
+
+  test("deleting a pipeline keeps its run history; repeated duplicates get unique names", { timeout: 20000 }, async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const created = await post(srv.base, "/api/pipelines", {
+      name: "Short-lived bench",
+      description: "Runs once, then the pipeline definition is removed.",
+      inputs: [{ key: "topic", label: "Topic", type: "text", required: true }],
+      steps: [
+        { id: "note", type: "template", template: "Archived note: {{inputs.topic}}" },
+        { id: "result", type: "output", value: "{{prev}}" },
+      ],
+    });
+    assert.equal(created.status, 201, created.text);
+    const pipeline = created.json.pipeline;
+    const started = await post(srv.base, "/api/runs", { pipelineId: pipeline.id, inputs: { topic: "kept in history" } });
+    assert.equal(started.status, 202, started.text);
+    const run = await pollRun(srv.base, started.json.run.id, { timeout: 10000 });
+    assert.equal(run.status, "succeeded", `run failed: ${run.error}`);
+
+    const removed = await del(srv.base, `/api/pipelines/${pipeline.id}`);
+    assert.equal(removed.status, 200);
+    assert.equal((await get(srv.base, `/api/pipelines/${pipeline.id}`)).status, 404);
+
+    const history = await get(srv.base, `/api/runs/${run.id}`);
+    assert.equal(history.status, 200, "a finished run should outlive its pipeline definition");
+    assert.equal(history.json.run.pipelineId, pipeline.id);
+    assert.equal(history.json.run.pipelineName, "Short-lived bench");
+    assert.equal(history.json.run.output.kind, "text");
+    assert.equal(history.json.run.output.text, "Archived note: kept in history");
+
+    const list = await get(srv.base, "/api/runs");
+    const summary = list.json.runs.find((r) => r.id === run.id);
+    assert.ok(summary, "the run should still be listed after its pipeline is deleted");
+    assert.equal(summary.pipelineName, "Short-lived bench");
+    const state = await get(srv.base, "/api/state");
+    assert.ok(state.json.runs.some((r) => r.id === run.id), "state.runs should still include the run");
+    assert.ok(!state.json.pipelines.some((p) => p.id === pipeline.id));
+
+    // Duplicating the same starter twice in a row must not produce two identical names.
+    const allPipelines = (await get(srv.base, "/api/pipelines")).json.pipelines;
+    const source = allPipelines.find((p) => p.builtin) || allPipelines[0];
+    assert.ok(source, "expected at least one pipeline to duplicate");
+    const first = await post(srv.base, `/api/pipelines/${source.id}/duplicate`, {});
+    const second = await post(srv.base, `/api/pipelines/${source.id}/duplicate`, {});
+    assert.equal(first.status, 201, first.text);
+    assert.equal(second.status, 201, second.text);
+    try {
+      const p1 = first.json.pipeline;
+      const p2 = second.json.pipeline;
+      assert.notEqual(p1.id, p2.id);
+      assert.notEqual(p1.name, p2.name, "duplicate names should be made unique");
+      assert.notEqual(p1.name, source.name);
+      assert.equal(p1.builtin, false);
+      assert.equal(p2.builtin, false);
+      assert.deepEqual(p1.steps.map((s) => s.type), source.steps.map((s) => s.type), "the copy keeps the step wiring");
+      assert.deepEqual((p1.inputs || []).map((i) => i.key), (source.inputs || []).map((i) => i.key));
+      const names = (await get(srv.base, "/api/pipelines")).json.pipelines.map((p) => p.name);
+      assert.equal(new Set(names).size, names.length, `pipeline names should stay unique: ${names.join(" | ")}`);
+    } finally {
+      await del(srv.base, `/api/pipelines/${first.json.pipeline.id}`);
+      await del(srv.base, `/api/pipelines/${second.json.pipeline.id}`);
+      await del(srv.base, `/api/runs/${run.id}`);
+    }
+  });
 });
 
 // token mode suite: spans multiple tests
