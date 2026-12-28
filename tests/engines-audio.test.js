@@ -1919,6 +1919,64 @@ test("speak: text error bodies with a missing, generic or unknown Content-Type a
   );
 });
 
+test("speak: a JSON or HTML error page sent as 200 with a declared audio type is rejected, not saved as audio", async () => {
+  let contentType = "audio/wav";
+  let body = Buffer.alloc(0);
+  await withServer(
+    (req, res) => {
+      res.writeHead(200, { "Content-Type": contentType });
+      res.end(body);
+    },
+    async (origin) => {
+      const engine = { url: origin };
+      const jsonError = JSON.stringify({ error: { message: "upstream model crashed" } });
+      const html = "<html><body>502 Bad Gateway</body></html>";
+      const cases = [
+        ["audio/wav", jsonError, /upstream model crashed/],
+        ["audio/x-wav; charset=binary", html, /502 Bad Gateway/],
+        ["audio/mpeg", "upstream proxy failed\n", /upstream proxy failed/],
+        ["audio/ogg", "Service Unavailable", /Service Unavailable/],
+        ["audio/flac", "   \n" + "q".repeat(4000), null],
+      ];
+      for (const [type, text, previewPattern] of cases) {
+        contentType = type;
+        body = Buffer.from(text, "utf8");
+        await assert.rejects(speak({ engine, model: "tts-1", text: "hi" }), (err) => {
+          assert.ok(err instanceof Error);
+          assert.match(err.message, /replied with audio\/[a-z0-9+-]+ instead of audio/);
+          const preview = err.message.split("instead of audio: ")[1] || "";
+          assert.ok(preview.length > 0 && preview.length <= 200, "bounded preview present");
+          if (previewPattern) assert.match(preview, previewPattern);
+          return true;
+        });
+      }
+
+      // A declared type that matches what the bytes sniff as is still trusted even when the
+      // bytes are all printable (an ID3 tag starts with ASCII).
+      contentType = "audio/x-mpeg";
+      body = Buffer.from("ID3fake", "latin1");
+      const tagged = await speak({ engine, model: "tts-1", text: "hi" });
+      assert.equal(tagged.mime, "audio/mpeg");
+      assert.equal(tagged.audio.toString("latin1"), "ID3fake");
+
+      // Raw PCM may legitimately be all-printable bytes and is never treated as a text error.
+      contentType = "audio/pcm";
+      body = Buffer.from("abcdefgh", "latin1");
+      const pcm = await speak({ engine, model: "tts-1", text: "hi" });
+      assert.equal(pcm.mime, "audio/pcm");
+      assert.equal(pcm.audio.toString("latin1"), "abcdefgh");
+
+      // Binary containers keep being accepted under their declared type.
+      contentType = "audio/wav";
+      body = SAMPLE_WAV;
+      assert.equal((await speak({ engine, model: "tts-1", text: "hi" })).mime, "audio/wav");
+      contentType = "audio/aac";
+      body = SAMPLE_WAV;
+      assert.equal((await speak({ engine, model: "tts-1", text: "hi" })).mime, "audio/aac");
+    }
+  );
+});
+
 test("transcribe/speak/listModels clamp very large timeouts to a safe maximum instead of failing as unreachable", async () => {
   await withServer(
     (req, res) => {

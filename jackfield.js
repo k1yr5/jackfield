@@ -2973,7 +2973,17 @@ function looksLikeTextReply(buf) {
 // type, or a text body without an audio declaration).
 function resolveSpeakMime(rawContentType, audio) {
   const type = normalizeMime(rawContentType, "");
-  if (type && Object.prototype.hasOwnProperty.call(AUDIO_MIME_ALIASES, type)) return AUDIO_MIME_ALIASES[type];
+  if (type && Object.prototype.hasOwnProperty.call(AUDIO_MIME_ALIASES, type)) {
+    const canonical = AUDIO_MIME_ALIASES[type];
+    // Raw PCM can legitimately be all-printable bytes (low-volume 8-bit samples), so it is
+    // always trusted as declared. Container formats cannot: if the declared type is not what
+    // the bytes sniff as and the body is entirely printable text, it is an error page or JSON
+    // reply sent with a 200 and an audio label, not audio.
+    if (canonical === "audio/pcm") return canonical;
+    if (sniffAudioMime(audio) === canonical) return canonical;
+    if (looksLikeTextReply(audio)) return "";
+    return canonical;
+  }
   if (!type || GENERIC_BINARY_MIMES.has(type) || type.startsWith("audio/")) {
     const sniffed = sniffAudioMime(audio);
     if (sniffed) return sniffed;
