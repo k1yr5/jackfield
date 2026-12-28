@@ -875,6 +875,23 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
       assert.equal((await postJson(srv.port, "/api/pipelines", { ...VALID_PIPELINE, inputs: [{ key: "a", label: "A", type: "text", required: "false" }] })).status, 400);
     }
   );
+
+  // Regression (F-10, open): SPEC §8 allows voice/language/model/engine up to 80 characters, but
+  // validateStep caps the stt `language` field at 16, so 17..80-character language tags get 400.
+  await t.test(
+    "pipelines: stt language accepts up to 80 characters",
+    { skip: "TODO qa-api: stt step `language` is capped at 16 instead of 80 (400 for 17..80 chars); see research/jackfield/qa-api.md F-10" },
+    async () => {
+      const sttWith = (language) => ({ ...VALID_PIPELINE, steps: [{ id: "hear", type: "stt", title: "Hear", audio: "{{prev}}", language }] });
+      for (const language of ["en-US", "x".repeat(17), "x".repeat(80)]) {
+        const r = await postJson(srv.port, "/api/pipelines", sttWith(language));
+        assert.equal(r.status, 201, `language length ${language.length} -> ${r.status} ${r.text.slice(0, 120)}`);
+        await request(srv.port, "DELETE", "/api/pipelines/" + r.json.pipeline.id);
+      }
+      const tooLong = await postJson(srv.port, "/api/pipelines", sttWith("x".repeat(81)));
+      assert.equal(tooLong.status, 400);
+    }
+  );
 });
 
 test("qa-api token mode", { timeout: 60000 }, async (t) => {
