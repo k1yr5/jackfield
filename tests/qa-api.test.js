@@ -75,6 +75,11 @@
 // with 2 probe misses in p2 (12 probe misses total) + 37 CLI/token/port-0 + 13 restart); zero divergences,
 // F-01..F-16 remain fixed, suite unchanged and green.
 
+// Shift 2026-12-28 20:09Z (fresh clone @ 975577b, build --check OK, npm test 633 / 630 pass / 0 fail / 3 skipped
+// outside this file): stale previous-shift bundle on 18160 stopped, real bundle probed with p1/p2/p3 scratch scripts
+// (86 main + 47 runs/SSE/cap + 43 token/CLI/restart checks, plus 1 probe expectation miss on the saved prior-runs count);
+// zero product divergences, F-01..F-16 remain fixed, suite unchanged and green.
+
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
