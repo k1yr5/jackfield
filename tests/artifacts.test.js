@@ -509,7 +509,7 @@ describe("saveBuffer", () => {
       name: "../../evil/na\u0000me.wav",
     });
     assert.equal(sneaky.name, "name.wav");
-    // The file on disk is always named from the generated id, never from the display name.
+    // The file on disk is always named from the new id, never from the display name.
     assert.deepEqual(listFiles(dir).sort(), listFiles(dir).filter((f) => /^art_[a-z0-9]+\.(svg|wav)$/.test(f)).sort());
     assert.ok(!fs.existsSync(path.join(path.dirname(dir), "evil")));
   });
@@ -570,7 +570,7 @@ describe("saveBuffer", () => {
     assert.deepEqual(listFiles(dir), []);
   });
 
-  test("two saves never collide and generated sha256 matches node:crypto", (t) => {
+  test("two saves never collide and the sha256 matches node:crypto", (t) => {
     const { artifacts, dir } = setup(t);
     const a = artifacts.saveBuffer({ buffer: Buffer.from("hello"), mime: "audio/wav", kind: "audio", name: "a.wav" });
     const b = artifacts.saveBuffer({ buffer: Buffer.from("hello"), mime: "audio/wav", kind: "audio", name: "a.wav" });
