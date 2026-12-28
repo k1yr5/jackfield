@@ -970,6 +970,41 @@ describe("jackfield server (demo mode)", { skip }, () => {
     assert.equal(oversize.status, 413, `expected 413 for a 20 MB + 1 byte upload, got ${oversize.status}`);
   });
 
+  test("uploads: hostile and unicode file names are neutralised in metadata and Content-Disposition", { timeout: 20000 }, async () => {
+    const wav = makeWav(0.1);
+    const cases = [
+      { raw: '../../evil"quote;x=1.wav', file: 'evilquotex=1.wav', ascii: 'evilquotex=1.wav' },
+      { raw: "caf\u00e9\r\nmemo.wav", file: "caf\u00e9memo.wav", ascii: "caf_memo.wav" },
+      { raw: "a".repeat(200) + ".wav", file: "a".repeat(76) + ".wav", ascii: "a".repeat(76) + ".wav" },
+      { raw: "   ", file: "upload.wav", ascii: "upload.wav" },
+      { raw: "..\\..\\win\\CON.wav", file: "_CON.wav", ascii: "_CON.wav" },
+    ];
+    for (const { raw, file, ascii } of cases) {
+      const res = await request(srv.base, "POST", `/api/uploads?name=${encodeURIComponent(raw)}`, {
+        body: wav,
+        headers: { "content-type": "audio/wav" },
+      });
+      assert.equal(res.status, 201, `${JSON.stringify(raw)}: ${res.text.slice(0, 160)}`);
+      const art = res.json.artifact;
+      assert.equal(art.name, file, `${JSON.stringify(raw)} should be stored as ${JSON.stringify(file)}`);
+      assert.ok(Array.from(art.name).length <= 80, "stored names stay within 80 code points");
+      assert.ok(!/[\\/"\x00-\x1f\x7f]/.test(art.name), `stored name must not carry separators, quotes or control characters: ${JSON.stringify(art.name)}`);
+      assert.ok(!art.name.includes(".."), "stored name must not contain traversal dots");
+      assert.ok(!res.text.includes("..\\") && !res.text.includes("../../"), "upload response must not reflect traversal paths");
+
+      const served = await get(srv.base, `/api/artifacts/${art.id}`);
+      assert.equal(served.status, 200);
+      const disposition = served.headers.get("content-disposition") || "";
+      assert.ok(served.buf.equals(wav), "artifact bytes should round-trip unchanged");
+      assert.match(disposition, /^inline; filename="[\x20-\x7e]+"$/, `disposition must be a single clean ASCII filename, got ${JSON.stringify(disposition)}`);
+      const headerName = disposition.slice('inline; filename="'.length, -1);
+      assert.equal(headerName, ascii, "header filename should be the ASCII-safe form of the stored name");
+      assert.ok(Array.from(headerName).length <= 80);
+      const download = await get(srv.base, `/api/artifacts/${art.id}?download=1`);
+      assert.equal(download.headers.get("content-disposition"), `attachment; filename="${ascii}"`);
+    }
+  });
+
   // ---------- run flow ----------
 
   test("POST /api/runs on a seeded llm starter → 202 queued → succeeded with demo text", async (t) => {
@@ -1381,6 +1416,82 @@ describe("jackfield server (demo mode)", { skip }, () => {
     }
     const times = res.json.runs.map((r) => Date.parse(r.createdAt));
     for (let i = 1; i < times.length; i++) assert.ok(times[i - 1] >= times[i], "state.runs should be newest first");
+  });
+
+  test("run summaries: inputPreview collapses the first text input, outputPreview is text or the artifact name", { timeout: 20000 }, async (t) => {
+    if (skipWithoutRunner(t, srv)) return;
+    const textPipe = await post(srv.base, "/api/pipelines", {
+      name: "Summary text bench",
+      inputs: [
+        { key: "first", label: "First", type: "text", required: true },
+        { key: "second", label: "Second", type: "text", required: false },
+      ],
+      steps: [
+        { id: "echo", type: "template", template: "{{inputs.first}} / {{inputs.second}}" },
+        { id: "out", type: "output", value: "{{prev}}" },
+      ],
+    });
+    assert.equal(textPipe.status, 201, textPipe.text);
+    const textId = textPipe.json.pipeline.id;
+    const imagePipe = await post(srv.base, "/api/pipelines", {
+      name: "Summary poster bench",
+      inputs: [{ key: "idea", label: "Idea", type: "text", required: true }],
+      steps: [
+        { id: "poster", type: "image", prompt: "Poster of {{inputs.idea}}", width: 256, height: 256 },
+        { id: "out", type: "output", value: "{{steps.poster}}" },
+      ],
+    });
+    assert.equal(imagePipe.status, 201, imagePipe.text);
+    const imageId = imagePipe.json.pipeline.id;
+    try {
+      // Text output: previews collapse runs of whitespace and stop at 80 characters.
+      const longFirst = "  first line\n\nsecond   line\twith   spaces " + "z".repeat(120);
+      const startedText = await post(srv.base, "/api/runs", {
+        pipelineId: textId,
+        inputs: { first: longFirst, second: "a shorter second input that should not be previewed" },
+      });
+      assert.equal(startedText.status, 202, startedText.text);
+      const textRun = await pollRun(srv.base, startedText.json.run.id, { timeout: 10000 });
+      assert.equal(textRun.status, "succeeded", `text run failed: ${textRun.error}`);
+      const listed = await get(srv.base, `/api/runs?pipelineId=${textId}`);
+      assert.equal(listed.status, 200);
+      const textSummary = listed.json.runs.find((r) => r.id === textRun.id);
+      assert.ok(textSummary, "new run should be listed under its pipeline");
+      assert.equal(textSummary.inputPreview, longFirst.replace(/\s+/g, " ").trim().slice(0, 80));
+      assert.equal(textSummary.inputPreview.length, 80);
+      assert.ok(!/[\n\r\t]/.test(textSummary.inputPreview), "inputPreview must be a single line");
+      assert.ok(!textSummary.inputPreview.includes("shorter second"), "only the first text input is previewed");
+      assert.equal(textSummary.outputKind, "text");
+      assert.equal(textSummary.outputPreview, textRun.output.text.replace(/\s+/g, " ").trim().slice(0, 80));
+      assert.ok(textSummary.outputPreview.length > 0 && textSummary.outputPreview.length <= 80);
+      assert.ok(!/[\n\r\t]/.test(textSummary.outputPreview), "outputPreview must be a single line");
+      await del(srv.base, `/api/runs/${textRun.id}`);
+
+      // Image output: outputPreview is the artifact name, not a JSON blob.
+      const startedImage = await post(srv.base, "/api/runs", { pipelineId: imageId, inputs: { idea: "  glowing\n\nworkbench   poster " } });
+      assert.equal(startedImage.status, 202, startedImage.text);
+      const imageRun = await pollRun(srv.base, startedImage.json.run.id, { timeout: 10000 });
+      assert.equal(imageRun.status, "succeeded", `image run failed: ${imageRun.error}`);
+      assert.equal(imageRun.output.kind, "image");
+      const imageList = await get(srv.base, `/api/runs?pipelineId=${imageId}`);
+      assert.equal(imageList.status, 200);
+      assert.equal(imageList.json.runs.length, 1, "pipelineId filter should return only this pipeline's runs");
+      const imageSummary = imageList.json.runs[0];
+      assert.equal(imageSummary.id, imageRun.id);
+      assert.equal(imageSummary.inputPreview, "glowing workbench poster");
+      assert.equal(imageSummary.outputKind, "image");
+      assert.equal(imageSummary.outputPreview, imageRun.output.name);
+      assert.ok(imageSummary.outputPreview.length > 0 && imageSummary.outputPreview.length <= 80);
+      assert.equal(imageSummary.outputPreview, path.basename(imageRun.output.name));
+      await del(srv.base, `/api/runs/${imageRun.id}`);
+
+      const emptyList = await get(srv.base, `/api/runs?pipelineId=pip_0000000000`);
+      assert.equal(emptyList.status, 200);
+      assert.deepEqual(emptyList.json.runs, [], "an unknown pipelineId filter returns an empty list");
+    } finally {
+      await del(srv.base, `/api/pipelines/${textId}`);
+      await del(srv.base, `/api/pipelines/${imageId}`);
+    }
   });
 
   // ---------- SSE ----------
@@ -2739,6 +2850,62 @@ describe("jackfield server (token mode)", { skip }, () => {
 
     const tampered = await get(srv.base, "/api/state", { headers: { cookie: `${cookiePair}x` } });
     assert.equal(tampered.status, 401);
+  });
+
+  test("EventSource-style login: GET /api/stream?token= redirects to /api/stream, sets the cookie, then streams hello and run events", { timeout: 20000 }, async (t) => {
+    const exchange = await get(srv.base, `/api/stream?token=${TOKEN}`);
+    assert.equal(exchange.status, 303, `expected 303, got ${exchange.status}: ${exchange.text.slice(0, 160)}`);
+    assert.equal(exchange.headers.get("location"), "/api/stream", "the redirect must drop the token query and keep the stream path");
+    assert.equal(exchange.headers.get("cache-control"), "no-store");
+    assert.ok(!exchange.text.includes(TOKEN), "303 body must not echo the token");
+    const cookies = typeof exchange.headers.getSetCookie === "function" ? exchange.headers.getSetCookie() : [exchange.headers.get("set-cookie") || ""];
+    const setCookie = cookies.find((c) => /^jf_token=/.test(c)) || "";
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /SameSite=Strict/i);
+    assert.match(setCookie, /Path=\//i);
+    assert.match(setCookie, /Max-Age=2592000/i);
+    const cookiePair = setCookie.split(";")[0];
+    const cookieValue = cookiePair.slice("jf_token=".length);
+    assert.ok(cookieValue.length >= 16 && !cookieValue.includes(TOKEN));
+
+    // The bare stream URL without the cookie stays closed.
+    const refused = await openSse(srv.base);
+    try {
+      assert.equal(refused.res.status, 401);
+    } finally {
+      await refused.close();
+    }
+
+    const sse = await openSse(srv.base, { headers: { cookie: cookiePair } });
+    try {
+      const hello = await sse.waitForEvent((e) => e.event === "hello", { timeout: 3000, label: "hello event after cookie login" });
+      assert.equal(hello.data.mode, "demo");
+      assert.equal(typeof hello.data.version, "string");
+
+      if (skipWithoutRunner(t, srv)) return;
+      const auth = { headers: { cookie: cookiePair } };
+      const state = await get(srv.base, "/api/state", auth);
+      assert.equal(state.status, 200, state.text.slice(0, 160));
+      const llm = state.json.pipelines.find((p) => (p.steps[0] || {}).type === "llm" && !requiresUpload(p) && p.steps.every((s) => s.type !== "stt"));
+      assert.ok(llm, "expected a seeded llm starter without uploads");
+      const started = await post(srv.base, "/api/runs", { pipelineId: llm.id, inputs: fillInputs(llm, "Stream login check") }, auth);
+      assert.equal(started.status, 202, started.text);
+      const runId = started.json.run.id;
+      try {
+        const final = await sse.waitForEvent((e) => e.event === "run" && e.data && e.data.id === runId && e.data.status === "succeeded", {
+          timeout: 5000,
+          label: "succeeded run event after cookie login",
+        });
+        assert.equal(final.data.output.kind, "text");
+        assert.ok(final.data.output.text.trim().length > 0);
+        const seen = sse.events.filter((e) => e.event === "run" && e.data && e.data.id === runId).map((e) => e.data.status);
+        assert.ok(seen.length >= 2 && seen[seen.length - 1] === "succeeded", `expected several status updates, saw [${seen.join(", ")}]`);
+      } finally {
+        await del(srv.base, `/api/runs/${runId}`, auth);
+      }
+    } finally {
+      await sse.close();
+    }
   });
 
   test("the token challenge page is clean, and malformed cookies or bearer variants are refused with 401", async () => {
