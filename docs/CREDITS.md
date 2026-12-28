@@ -21,6 +21,7 @@ were created for this project and are distributed under the same license.
 | `docs/assets/illustrations/notes.png` | 1200 x 900 | Overhead still life: blank open notebook with a manila cover and three ribbon tabs in orange, teal and mustard, one closed muted-blue rolled cable coil and one mustard pencil |
 | `docs/assets/illustrations/kettle.png` | 1200 × 900 | Warm kitchen-corner still life: teal enamel kettle with an arched orange handle and mustard knob, a folded mustard tea towel with three teal stripes, and one closed orange rolled cable coil |
 | `docs/assets/illustrations/plant.png` | 1200 × 900 | Teal ceramic planter on a cream saucer holding a five-leaf rubber plant beside one closed signal-orange rolled cable coil |
+| `docs/assets/illustrations/fruit.png` | 1200 x 900 | Cream ceramic bowl with a teal band holding three oranges and a leaf, beside one closed mustard rolled cable coil |
 | `docs/assets/illustrations/spools.png` | 1200 × 900 | Three cable reels in orange, teal and mustard wound with braided cable, one loose muted-blue lead looping down into a rolled coil |
 | `docs/assets/illustrations/radio.png` | 1200 × 900 | Mid-century tabletop radio in muted blue with mustard five-slot speaker panel, cream round tuning dial and two knobs, beside one closed teal rolled cable coil |
 | `docs/assets/illustrations/books.png` | 1200 × 900 | Stack of three blank-spined hardback books in mustard, orange and muted blue with a teal swallowtail ribbon bookmark, beside one closed teal rolled cable coil |
