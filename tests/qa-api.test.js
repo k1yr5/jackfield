@@ -883,7 +883,28 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
     }
   );
 
-  // Regression (F-09, fixed): wrong JSON types used to be coerced instead of rejected:
+  // Regression (F-13, open): SPEC §8 defines EngineWithStatus as exactly
+// {id, kind, name, url, enabled, config, status}; the store mapper also returns `createdAt`,
+// which leaks into /api/state, /api/engines and POST/PATCH engine responses.
+await t.test(
+"engines: EngineWithStatus exposes exactly the SPEC keys (no createdAt)",
+{ skip: "TODO qa-api: src/store.js mapEngine() adds createdAt to every engine row (low); see research/jackfield/qa-api.md F-13" },
+async () => {
+const state = await request(srv.port, "GET", "/api/state");
+for (const e of state.json.engines) assert.deepEqual(Object.keys(e).sort(), ["config", "enabled", "id", "kind", "name", "status", "url"]);
+const list = await request(srv.port, "GET", "/api/engines");
+for (const e of list.json.engines) assert.equal("createdAt" in e, false, "GET /api/engines returned createdAt");
+const created = await postJson(srv.port, "/api/engines", { kind: "stt", name: "QA keys" });
+try {
+assert.equal(created.status, 201, created.text);
+assert.deepEqual(Object.keys(created.json.engine).sort(), ["config", "enabled", "id", "kind", "name", "status", "url"]);
+} finally {
+if (created.json && created.json.engine) await request(srv.port, "DELETE", "/api/engines/" + created.json.engine.id);
+}
+}
+);
+
+// Regression (F-09, fixed): wrong JSON types used to be coerced instead of rejected:
   // {id: null} -> id "null", {id: true} -> id "true", {key: null} -> key "null",
   // {label: null} -> label = key, required: "false" -> required: true, temperature: true -> 1,
   // "2" -> 2, " 1 " -> 1, maxTokens: "100" -> 100, width: "256" -> 256, seed: "5" -> 5,
