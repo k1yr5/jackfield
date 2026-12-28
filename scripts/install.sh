@@ -2,6 +2,9 @@
 # jackfield installer — download the single-file bundle and put it on this machine.
 #
 # Usage:
+#   sh scripts/install.sh --help
+#     Prints the usage, environment variables and examples, then exits 0.
+#
 #   sh scripts/install.sh
 #     Installs /usr/local/bin/jackfield (mode 0755) when /usr/local/bin is writable, for example
 #     as root; otherwise installs ./jackfield.js in the current directory.
@@ -64,6 +67,46 @@ quote_target() {
 }
 
 # ---------- 0. Validate VERSION (one path segment in the download URL) ----------
+usage() {
+	cat <<'EOF'
+Usage: sh install.sh [--help]
+
+Downloads the single-file jackfield.js bundle and installs it on this machine.
+Requires Node.js 22.5 or newer on PATH and curl or wget. No npm install, no build step.
+
+Options:
+  -h, --help    Show this help and exit.
+
+Environment:
+  DEST          Destination file, or an existing directory / a path ending in "/" to receive
+                jackfield.js. Default: /usr/local/bin/jackfield when that directory is writable
+                (for example as root), otherwise ./jackfield.js in the current directory.
+  VERSION       Tag or branch to download (default: main). Letters, digits, '.', '_' and '-'.
+  SHA256        Expected SHA-256 digest (64 hex characters) of jackfield.js; a mismatch stops
+                the install and leaves any existing file untouched. Needs sha256sum, shasum or
+                openssl.
+
+Examples:
+  sh install.sh
+  DEST=/usr/local/bin/jackfield sh install.sh
+  VERSION=v0.1.0 sh install.sh
+  SHA256=<64 hex characters> sh install.sh
+
+After installing, run "jackfield --demo" to try the simulated engines, or "jackfield --help"
+for all options. To run it as a service, see
+https://github.com/k1yr5/jackfield/blob/main/packaging/jackfield.service
+EOF
+}
+
+case "${1:-}" in
+	-h | --help)
+		usage
+		exit 0
+		;;
+	'') ;;
+	*) fail "unknown option '$1' (try --help)." ;;
+esac
+
 case "$VERSION" in
 	'' | . | .. | *[!A-Za-z0-9._-]*)
 		fail "VERSION must be a tag or branch name made of letters, digits, '.', '_' or '-' (got '$VERSION')."

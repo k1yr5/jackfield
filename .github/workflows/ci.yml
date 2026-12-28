@@ -175,6 +175,24 @@ jobs:
           stub_path="$bin:$PATH"
           inst="$PWD/scripts/install.sh"
 
+          # --help prints usage and exits 0 without touching node, the network or DEST; an
+          # unknown option fails clearly instead of silently installing.
+          help_out="$(PATH="$stub_path" FAKE_CURL_LOG="$tmp/help-curl.log" DEST="$tmp/help/jackfield" sh "$inst" --help)"
+          printf '%s\n' "$help_out" | grep -qF 'Usage: sh install.sh [--help]'
+          printf '%s\n' "$help_out" | grep -qF 'DEST=/usr/local/bin/jackfield sh install.sh'
+          printf '%s\n' "$help_out" | grep -qF 'SHA256=<64 hex characters> sh install.sh'
+          printf '%s\n' "$help_out" | grep -qF 'packaging/jackfield.service'
+          test ! -e "$tmp/help"
+          test ! -e "$tmp/help-curl.log"
+          if PATH="$stub_path" FAKE_CURL_LOG="$tmp/bogus-curl.log" DEST="$tmp/bogus" \
+            sh "$inst" --bogus >"$tmp/bogus.log" 2>&1; then
+            echo "::error::installer accepted an unknown option"
+            exit 1
+          fi
+          grep -q "unknown option '--bogus'" "$tmp/bogus.log"
+          test ! -e "$tmp/bogus"
+          test ! -e "$tmp/bogus-curl.log"
+
           # Explicit DEST: downloaded file is executable, in place, and no temp file remains.
           # The download itself asks curl to retry transient failures and to time out a stalled
           # connection, while still fetching the raw bundle over HTTPS from main by default.
