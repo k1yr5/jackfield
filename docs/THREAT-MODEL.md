@@ -8,8 +8,8 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (commit `23a97e1`, twenty-first review pass; deltas re-checked at
-`d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (commit `3abf574`, twenty-third review pass; deltas re-checked at
+`f653c10` in this pass and `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -548,6 +548,43 @@ filename, non-allowlisted types forced to attachment `application/octet-stream`)
 checked on declared length and streamed body (`server.js:807-813`). Tests:
 `node --test tests/demo.test.js tests/server.test.js tests/build.test.js` 135/135 pass. `SR-018`
 stays informational; no code change requested.
+Twenty-third pass, on top of `3abf574` (deltas after `1046a2f`): **no open finding.** The delta
+is behavior- and hardening-focused: `45bcdf4` lets Ollama's `apiBase()` strip a bare `/api`
+suffix from the URL path only (host/scheme untouched, `^https?://` re-checked; `SR-018` stays
+informational); `5f7ed76` caps runner errors via `capText` without splitting a surrogate pair
+and honours an empty `modelsFor()` list instead of leaking other-capability models as fallback;
+`e5f06f3` and `6f4f7f6` add greeting, small-talk and manner-prompt detection in `src/demo.js`
+with anchored/closed literal regexes, bounded repeats and static plain-text replies only;
+`b3dedc4` hardens `scripts/install.sh` (`mktemp` beside the destination, `chmod 0755`, dash-
+prefixed destinations normalised, checksum before `chmod`/`mv`, cleanup trap; `SR-009` residual
+unchanged); `96b0bbf` builds runner template contexts with null-prototype maps so step/input ids
+named like prototype properties stay ordinary entries (`src/template.js` already uses
+own-property lookups only); `75eadf1` and `3abf574` make the OpenAI/Ollama adapters surface
+refusal text and string `detail` fields through `snippet(..., 200)`, walking content parts with
+an explicit stack and also accepting a lone `{type:"refusal", refusal}` part; `dfddf36` reduces
+BCP-47 locale tags to the primary language subtag with anchored linear regexes before sending
+`language` as a multipart field; `225ede7` tracks the editor dirty flag by comparing a normalised
+JSON fingerprint of the draft (no new sink, storage or network use); and `f653c10` enforces
+strict Host parsing in `src/server.js` (`hostHeaderName` 167-182, `hostAllowed` 884-895):
+bracketed IPv6 must match `^\[[0-9a-f:.]+\](?::[0-9]{1,5})?$`, exactly one colon requires
+`host:<digits>`, multi-colon values match the allow-list only as a whole, and `.localhost`
+labels must be valid DNS labels within 253 characters. That closes the Host-guard edge cases
+recorded as `todo` tests in `tests/server.test.js` (trailing junk after `[::1]`, userinfo or
+non-numeric ports, empty/hyphen-only `.localhost` labels); the three tests are enabled and pass,
+and §4.2 now describes the strict rules. Remaining deltas are docs, screenshots, PNG/SVG assets
+(`5d6f6ae`, `c913300`, `8898a69`), CI concurrency keys (`ab02fa3`, `9a4fabd`, adding
+`github.sha` to the group with no new triggers/permissions/interpolation) and tests. Re-verified
+at `3abf574`: sink scan of `src/` zero matches (only `cli.js:173` `spawn` for `--open`, no
+shell); token gate `server.js:901-946`; Host guard before auth in token-less mode
+`server.js:932-935`; artifact allow-list/CSP/`nosniff`/`CORP: same-origin` `server.js:37, 58,
+836-845`; upload cap `server.js:812-816`; `JSON_LIMIT` 512 KB (`server.js:22`);
+`MAX_SSE_CLIENTS = 24`; `server.maxConnections = 256`. `node scripts/build.mjs --check` passes
+(17 modules); full `node --test tests` 541 pass, 0 fail, 3 skipped (POSIX-only permission tests
+on Windows), 0 todo. `docs/SECURITY.md` and root `SECURITY.md` unchanged and accurate; no code
+change requested. Late deltas landed while this pass was pushing (reviewed at `359d290`):
+`0f07bd1` docs/ENGINES.md, FAQ.md, USAGE.md; `346556f` `tests/qa-api.test.js` only;
+`359d290` mug/rotary-phone/lantern PNG illustrations + docs/CREDITS.md — no `src/` changes, no
+security impact.
 
 ## 1. What jackfield is (and is not)
 
@@ -618,7 +655,11 @@ is the line of defence against DNS rebinding and "localhost is a different origi
 - In token-less mode the `Host` header must be `localhost`, `*.localhost`, `127.x.x.x`,
   `[::1]`, the bound host, or this machine's hostname (port ignored); anything else → `403`,
   including on `/` and `/api/healthz`.
-- A missing or malformed `Host` is treated as foreign (`403`), never as "allowed".
+- A missing or malformed `Host` is treated as foreign (`403`), never as "allowed". Since
+  `f653c10` the parser is strict: a bracketed IPv6 literal must be exactly `[addr]` or
+  `[addr]:port`, a single colon requires `host:<digits>` (no userinfo, no non-numeric port,
+  no extra colon), and each label under `.localhost` must be a valid DNS label (no empty,
+  leading/trailing-hyphen or over-long labels); unbracketed `::1` is matched as a whole.
 - The guard is not a substitute for the token: with a token set, the token is checked on every
   route, including `/`, `/assets/*`, `/api/healthz` and `/api/artifacts/*` (checked before any
   `405`/`404` logic).
@@ -894,7 +935,7 @@ dependencies to pull in at build time:
 | Threat | Mitigation | Status |
 | --- | --- | --- |
 | Malicious page posts to `127.0.0.1:4340` (CSRF) | `SameSite=Strict` cookie, no CORS, JSON content type, token for headers/Bearer, Host guard | In place (`src/server.js`) |
-| DNS rebinding reaches the API | Host header guard (token-less mode); cookie is host-scoped in token mode; no CORS | In place (`src/server.js`); edge cases reviewed, see notes |
+| DNS rebinding reaches the API | Host header guard (token-less mode); cookie is host-scoped in token mode; no CORS | In place (`src/server.js`); strict Host parser and DNS-valid `.localhost` labels since `f653c10`, see notes |
 | Unauthorized API use when token set | Token checked on every route before routing; `timingSafeEqual` compare; opaque HttpOnly cookie (HMAC-derived, never the raw token); `?token=` only on GET/HEAD | In place (`src/server.js`; SR-001, SR-004 fixed in `470de3b`) |
 | Token leaks via `?token=` redirect or errors | 303 to same-path URL with token stripped; no echo in errors/banner | In place (`src/server.js`, `src/cli.js`) |
 | XSS via pipeline/engine/run/model text in UI | `textContent`/`createTextNode` DOM builder, no HTML-string sinks, strict CSP + `nosniff` | In place and verified (`src/ui/app.js`, reviewed in the ninth pass; SR-010 closed) |
