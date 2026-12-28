@@ -3271,6 +3271,54 @@ async function rawFetch(url, { method = "GET", headers = {}, body, timeoutMs = 6
   return res;
 }
 
+function tooBigError(message) {
+  const e = new Error(message);
+  e.code = "ETOOBIG";
+  return e;
+}
+
+// Read a response body without ever holding more than `maxBytes` in memory: a declared
+// Content-Length over the cap is rejected up front, and a streamed body is cancelled as soon
+// as the running byte count crosses the cap. `tooBig(totalBytes)` builds the error to throw.
+async function readCapped(res, maxBytes, tooBig) {
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    try {
+      await res.body?.cancel();
+    } catch {
+      // ignore
+    }
+    throw tooBig(declared);
+  }
+  if (!res.body) return Buffer.alloc(0);
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        throw tooBig(total);
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+  return Buffer.concat(chunks, total);
+}
+
 async function fetchJson(url, { method = "GET", headers = {}, body, json, timeoutMs = 60000, label = "engine", maxBytes = 16 * 1024 * 1024 } = {}) {
   const h = { Accept: "application/json", ...headers };
   let payload = body;
@@ -3281,12 +3329,13 @@ async function fetchJson(url, { method = "GET", headers = {}, body, json, timeou
   const res = await rawFetch(url, { method, headers: h, body: payload, timeoutMs, label });
   let text = "";
   try {
-    text = await res.text();
+    const buf = await readCapped(res, maxBytes, (n) => tooBigError(`The ${label} replied with more data than expected (${n} bytes).`));
+    text = buf.toString("utf8");
   } catch (err) {
+    if (err && err.code === "ETOOBIG") throw err;
     if (isTimeout(err)) throw new Error(`The ${label} at ${safeUrl(url)} stopped answering while sending its reply.`);
     throw new Error(`The ${label} at ${safeUrl(url)} closed the connection before replying.`);
   }
-  if (text.length > maxBytes) throw new Error(`The ${label} replied with more data than expected (${text.length} bytes).`);
   if (!res.ok) {
     const e = new Error(`${label} returned ${errorFromBody(res.status, res.statusText, text)}`);
     e.status = res.status;
@@ -3313,7 +3362,8 @@ async function fetchBuffer(url, { method = "GET", headers = {}, body, json, time
   if (!res.ok) {
     let text = "";
     try {
-      text = await res.text();
+      const cap = Math.min(Number(maxBytes) || 0, 64 * 1024);
+      text = (await readCapped(res, cap, (n) => tooBigError(`The ${label} replied with more data than expected (${n} bytes).`))).toString("utf8");
     } catch {
       // ignore
     }
@@ -3321,19 +3371,19 @@ async function fetchBuffer(url, { method = "GET", headers = {}, body, json, time
     e.status = res.status;
     throw e;
   }
-  let ab;
+  let buf;
   try {
-    ab = await res.arrayBuffer();
+    buf = await readCapped(res, maxBytes, (n) => tooBigError(`The ${label} replied with a file that is too large (${n} bytes).`));
   } catch (err) {
+    if (err && err.code === "ETOOBIG") throw err;
     if (isTimeout(err)) throw new Error(`The ${label} at ${safeUrl(url)} stopped answering while sending its reply.`);
     throw new Error(`The ${label} at ${safeUrl(url)} closed the connection before replying.`);
   }
-  if (ab.byteLength > maxBytes) throw new Error(`The ${label} replied with a file that is too large (${ab.byteLength} bytes).`);
   return {
     status: res.status,
     headers: res.headers,
     contentType: (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase(),
-    buffer: Buffer.from(ab),
+    buffer: buf,
   };
 }
 
