@@ -130,6 +130,35 @@ test("chat detects action-item requests from the system prompt and reports when 
   assert.ok(!cue.text.includes("Lunch was good."));
 });
 
+test("chat treats questions about to-do lists as questions, not extraction requests", async () => {
+  for (const prompt of [
+    "How do I write a good to-do list?",
+    "What is the best way to keep a task list?",
+    "How do I make a to-do list I actually follow?",
+    "What's a simple task list routine for a small studio?",
+  ]) {
+    const res = await demo.chat({ prompt });
+    assert.match(res.text, /^Your question touches on /, prompt);
+    assert.ok(!res.text.startsWith("Action items"), prompt);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, prompt);
+  }
+
+  // Action-item requests still win: named action items with notes, an imperative to-do list,
+  // and any prompt whose system message asks for extraction.
+  const named = await demo.chat({
+    prompt: "What are the action items?\n- Ana will send the deck by Friday\n- Bo should call the vendor",
+  });
+  assert.match(named.text, /^Action items\n1\. Ana will send the deck by Friday\n2\. Bo should call the vendor/);
+  const todo = await demo.chat({ prompt: "Make a to-do list for the launch\n- Book the venue\n- Print posters" });
+  assert.match(todo.text, /^Action items\n1\. Book the venue\n2\. Print posters/);
+  const systemLed = await demo.chat({
+    system: "You extract action items from meeting notes.",
+    prompt: "How do we usually plan the week? We should review the backlog tomorrow.",
+  });
+  assert.match(systemLed.text, /^Action items\n/);
+  assert.ok(systemLed.text.includes("1. We should review the backlog tomorrow."));
+});
+
 test("chat never returns empty text, even for empty or missing input", async () => {
   for (const input of [{}, { prompt: "" }, { system: "", prompt: "   " }, { system: "Extract tasks.", prompt: "" }, null]) {
     const res = await demo.chat(input);
@@ -287,6 +316,50 @@ test("chat ignores generic respond/response wording in the system prompt", async
     "You write short, calm replies to customers.",
     "You respond to customer emails in a warm tone.",
     "Write a calm, short, friendly reply to the message.",
+  ]) {
+    const res = await demo.chat({ system, prompt: "The lamp arrived broken." });
+    assert.match(res.text, /^Draft reply\n/, system);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, system);
+  }
+});
+
+test("chat ignores reply and bullet-point rules that only set tone or format", async () => {
+  for (const system of [
+    "Reply in plain language.",
+    "Always reply concisely and clearly.",
+    "You are a helpful assistant. Reply in one paragraph.",
+    "You are a helpful assistant who replies in plain text.",
+    "Reply to the user's questions in a friendly tone.",
+  ]) {
+    const res = await demo.chat({ system, prompt: "What is a patch panel?" });
+    assert.match(res.text, /^Your question touches on /, system);
+    assert.ok(!res.text.startsWith("Draft reply"), system);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, system);
+  }
+
+  // "No bullet points" is a formatting rule, not a request for a summary.
+  for (const system of [
+    "Answer in a single paragraph, no bullet points.",
+    "Format the answer as prose without bullet points.",
+    "Keep it short — do not use bullet points or lists.",
+  ]) {
+    const res = await demo.chat({ system, prompt: "What is a patch panel?" });
+    assert.match(res.text, /^Your question touches on /, system);
+    assert.ok(!res.text.startsWith("Summary"), system);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, system);
+  }
+
+  // Asking for bullets in the system prompt still selects the summary branch, never the reply branch.
+  const bullets = await demo.chat({ system: "Reply with three bullet points.", prompt: "How do I back up the data directory?" });
+  assert.match(bullets.text, /^Summary\n/);
+  assert.equal(bullets.text.split("\n").filter((l) => l.startsWith("- ")).length, 3);
+
+  // Systems that describe reply drafting with the word "reply" still reach the reply branch.
+  for (const system of [
+    "You are a support assistant and reply to customer emails.",
+    "You draft email replies.",
+    "You reply to incoming messages in a warm tone.",
+    "You are the reply writer for our team.",
   ]) {
     const res = await demo.chat({ system, prompt: "The lamp arrived broken." });
     assert.match(res.text, /^Draft reply\n/, system);

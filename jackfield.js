@@ -1005,8 +1005,26 @@ const DEMO_NOTE_GENERAL =
 
 const WANTS_ACTIONS =
   /\b(action items?|action points?|task list|to-?do list|(?:extract|list|pull out|find|identify|collect|give me|create|make|turn)\b[^.\n]{0,48}\b(?:tasks?|todos?|to-dos?|action items?|next steps?))\b/i;
-const WANTS_REPLY_SYSTEM =
-  /\brepl(?:y|ies|ying)\b|\bwrite back\b|\b(?:draft|write|compose|craft|prepare)\s+(?:me\s+|us\s+)?(?:a\s+|an\s+|the\s+)?(?:\w+\s+){0,3}(?:responses?|emails?|messages?)\b|\bcreate\s+(?:me\s+)?(?:a\s+|an\s+|the\s+)?(?:\w+\s+){0,2}(?:reply|response)\b|\brespond(?:s|ing)?\s+to\s+(?:[\w-]+\s+){0,2}(?:emails?|messages?|replies?|customers?|clients?)\b/i;
+const ACTIONS_NAMED = /\b(?:action items?|action points?)\b/i;
+const REPLY_RECIPIENT =
+  "(?:[\\w'’-]+\\s+){0,2}(?:e-?mails?|messages?|letters?|repl(?:y|ies)|customers?|clients?|senders?|inquir(?:y|ies)|requests?|complaints?|reviews?|comments?|threads?|invitations?)";
+// A system prompt describes reply drafting when it talks about replies as an artifact
+// ("draft email replies", "write a calm reply", "reply to customer emails") — not when it only
+// tells the model how to answer ("Reply in plain language", "reply concisely", "reply to the user").
+const WANTS_REPLY_SYSTEM = new RegExp(
+  "\\b(?:" +
+    "replies\\b(?!\\s+(?:in|with|using|as|concisely|briefly|plainly|only)\\b)" +
+    `(?!\\s+to\\s+(?:the\\s+|each\\s+|every\\s+)?(?:user|users|question|questions)\\b)` +
+    `|(?:draft|write|compose|craft|create|make|prepare|type|send|put together)\\b[^.\\n]{0,40}\\breply\\b` +
+    `|repl(?:y|ying)\\s+to\\s+${REPLY_RECIPIENT}` +
+    "|reply\\s+(?:drafts?|writers?|writing|composer|generator|assistants?|templates?)\\b" +
+    "|write\\s+back\\b" +
+    `|(?:draft|write|compose|craft|prepare)\\s+(?:me\\s+|us\\s+)?(?:a\\s+|an\\s+|the\\s+)?(?:\\w+\\s+){0,3}(?:responses?|e-?mails?|messages?)\\b` +
+    `|create\\s+(?:me\\s+)?(?:a\\s+|an\\s+|the\\s+)?(?:\\w+\\s+){0,2}(?:reply|response)\\b` +
+    `|respond(?:s|ing)?\\s+to\\s+(?:[\\w-]+\\s+){0,2}(?:e-?mails?|messages?|replies?|customers?|clients?)\\b` +
+    ")",
+  "i"
+);
 // A prompt asks for a reply only when it actually names a reply, email or message
 // ("Reply to Sam: …", "Write a short, calm reply to …", "Help me draft an email to …").
 // Bare instruction verbs ("Write a haiku", "Give me ideas", "Help me understand") must fall
@@ -1028,7 +1046,17 @@ const REPLY_INSTRUCTION = new RegExp(
   "i"
 );
 const WANTS_SUMMARY_SYSTEM =
-  /\b(summari[sz]e|summari[sz]ing|summary|summaries|bullets?|key points|takeaways?|tl;?dr|condense|digest)\b/i;
+  /\b(summari[sz]e|summari[sz]ing|summary|summaries|key points|takeaways?|tl;?dr|condense|digest)\b/i;
+const MENTIONS_BULLETS_SYSTEM = /\bbullets?\b|\bbullet points?\b/i;
+const DECLINES_BULLETS_SYSTEM =
+  /\b(?:no|not|never|without|avoid|skip|omit|drop|don'?t|do not|doesn'?t|does not|instead of|rather than|free of|steer clear of)\b[^.\n]{0,28}\bbullets?\b|\bbullets?\b[^.\n]{0,24}\b(?:not|never|avoided|discouraged|optional)\b/i;
+
+// "Summarize into bullets" asks for a summary; "Answer in prose, no bullet points" does not.
+function systemWantsSummary(system) {
+  const s = cleanText(system);
+  if (WANTS_SUMMARY_SYSTEM.test(s)) return true;
+  return MENTIONS_BULLETS_SYSTEM.test(s) && !DECLINES_BULLETS_SYSTEM.test(s);
+}
 const SUMMARY_INSTRUCTION =
   /\b(summari[sz]e|summari[sz]ing|summary|tl;?dr|bullets?|key points|takeaways?|condense|digest|main points|brief me)\b/i;
 const PROMPT_SUMMARY_REQUEST =
@@ -1251,14 +1279,24 @@ function looksLikeQuestion(prompt) {
   return QUESTION_START.test(t) && countWords(t) <= 40;
 }
 
+// A prompt that asks for action items gets the action-items reply, but a question that only
+// mentions a "to-do list" or "task list" in passing ("How do I write a good to-do list?") is
+// asking for advice, not asking for tasks to be extracted from notes.
+function promptWantsActions(prompt) {
+  if (!WANTS_ACTIONS.test(prompt)) return false;
+  if (!looksLikeQuestion(prompt)) return true;
+  if (ACTIONS_NAMED.test(prompt)) return true;
+  return extractActionItems(prompt).length > 0;
+}
+
 function buildChatReply(system, prompt) {
   const sys = cleanText(system);
   const p = cleanText(prompt).replace(/\r/g, "");
   const promptTrim = p.trim();
 
-  if (WANTS_ACTIONS.test(sys) || WANTS_ACTIONS.test(promptTrim)) return actionItemsReply(p);
+  if (WANTS_ACTIONS.test(sys) || promptWantsActions(promptTrim)) return actionItemsReply(p);
   if (WANTS_REPLY_SYSTEM.test(sys) || REPLY_INSTRUCTION.test(promptTrim)) return replyDraft(p);
-  if (WANTS_SUMMARY_SYSTEM.test(sys) || PROMPT_SUMMARY_REQUEST.test(promptTrim)) return summaryReply(p);
+  if (systemWantsSummary(sys) || PROMPT_SUMMARY_REQUEST.test(promptTrim)) return summaryReply(p);
   if (looksLikeQuestion(promptTrim)) return questionReply(promptTrim);
   return genericReply(promptTrim);
 }
