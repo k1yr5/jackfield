@@ -8,7 +8,7 @@ it is part of the engineering contract (`docs/SPEC.md` §8) and is verified in r
 corresponding file lands; findings and gaps are tracked in the security review notes for each
 shift.
 
-Review status at the time of writing (code at `8792677` plus late `2f89775`/`1e35be4`, thirtieth review pass; deltas re-checked since `5a76e29`: `b368bc6`/`bc33a33`/`7af1297` late from the previous pass, then `744334e`/`1db1908`/`a2d457e`/`80f3d3a`/`3c16e33`/`3690546`/`8792677` in this pass and `2f89775`/`1e35be4` late during the push; before that `47be0c4`/`e01aaa6`/`a0a8636`/`5180c4f`/`b92d506` in the twenty-ninth, `06b7f5d`/`be70848`/`aff6e04`/`85197a1`/`8c90a4d` in the twenty-eighth, `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd`/`4fbadc7`/`9ff7593` in the twenty-seventh, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
+Review status at the time of writing (code at `53d9c3e`, thirty-first review pass; deltas re-checked since `8792677`: `e222bf0`/`9c0de09` docs and assets only, then `e8fa73f`/`5e63ade`/`c77f4eb`/`ee4bb3e`/`af90b38`/`f22f20c`/`857508c`/`53d9c3e` in this pass; before that at `8792677` plus late `2f89775`/`1e35be4`, thirtieth review pass; deltas re-checked since `5a76e29`: `b368bc6`/`bc33a33`/`7af1297` late from the previous pass, then `744334e`/`1db1908`/`a2d457e`/`80f3d3a`/`3c16e33`/`3690546`/`8792677` in this pass and `2f89775`/`1e35be4` late during the push; before that `47be0c4`/`e01aaa6`/`a0a8636`/`5180c4f`/`b92d506` in the twenty-ninth, `06b7f5d`/`be70848`/`aff6e04`/`85197a1`/`8c90a4d` in the twenty-eighth, `b18c732`/`e670791`/`cc5776b`/`a89b6ed`/`e731abd`/`4fbadc7`/`9ff7593` in the twenty-seventh, `5a36349`/`3054ed3`/`d0276cf` in the twenty-sixth, `80f11a0`/`28dd1f0`/`07c348b`/`e6ef5fe` in the twenty-fifth, `6b06fdc`/`5a33cd0`/`f20f6cf` in the twenty-fourth, `bf26753` earlier, `3abf574`/`f653c10` in the twenty-third, `1046a2f`/`f1820a7` in the twenty-second, `23a97e1` in the twenty-first, `d7d5d47` in the twentieth, `11db72d` in the nineteenth, `fac69a7` in the eighteenth, `274f01a` in the seventeenth, `eec24ae` in the sixteenth, `1c2e852` in the fifteenth, `a4b6d4d` in the fourteenth, `25afea8` in the thirteenth, `77c4c18` in the twelfth and at `68095d1`
 in the eleventh): every file in
 `src/` — `server.js`, `cli.js`, `artifacts.js`, `store.js`, `engines/http.js`,
 `engines/registry.js`, all five engine adapters (`ollama.js`, `openai.js`, `audio.js`,
@@ -715,6 +715,49 @@ only engine `fetch(` call (`redirect: "error"`, `MAX_TIMEOUT_MS` clamp `:46, 55`
 OK (17 modules, bundles in sync). Full `node --test tests`: 584 tests, 581 pass, 0 fail, 3
 skipped (POSIX-only on Windows), 0 todo. `docs/SECURITY.md` and root `SECURITY.md` re-read:
 unchanged and accurate. `SR-020` remains informational for 0.1.x; `SR-021` is fixed.
+
+Re-checked at `53d9c3e` (thirty-first pass; commits `8792677`..`53d9c3e`): **no open finding.**
+- `5e63ade` `src/store.js` (+ `src/server.js`, `tests/lifecycle.test.js`): the connection handle
+  becomes a closure variable (`openDb()`), `reopen()` opens it again after `close()` (no-op while
+  open, `false`/`true` return), `close()` is idempotent, and `_db` becomes a getter. `openDb()`
+  repeats the same `0700` directory / `0600` pre-create and best-effort `chmod` on the database
+  and its `-wal`/`-shm` sidecars as the initial open, plus the same PRAGMAs and schema. Every
+  store method still prepares its statement per call through the closure handle (no statement is
+  cached against a closed handle), SQL stays static with `?` bindings, and the `writeTransaction`
+  probe is unchanged. `src/server.js:989` calls `store.reopen()` at the top of `start()` (only
+  when it is a function), before any engine refresh or listen; a failed reopen throws before the
+  server binds. A second `start()` without `stop()` is still rejected. For `:memory:` the reopened
+  database is empty, which is inherent; file-backed data persists. Restarting the runtime is a
+  local operator action; no new HTTP route, header, file path or trust boundary.
+- `ee4bb3e` `src/runner.js` (+ `jackfield.js`, `tests/runner.test.js`): the TTS step's display
+  text uses `capText(text, 2000, "")` instead of `text.slice(0, 2000)` so a surrogate pair is never
+  split; same 2000-unit bound, plain text stored in the run record and rendered as text.
+- `f22f20c` `src/engines/ollama.js`, `src/engines/openai.js` (+ `jackfield.js`, tests): `chat()`
+  rejects a `system` value that is neither `undefined`, `null` nor a string with a fixed message
+  before anything is sent; omitted/null/blank still means "no system message". The runner always
+  passes a rendered string, so this only affects direct adapter callers; no new request or output.
+- `53d9c3e` `src/engines/audio.js` (+ `jackfield.js`, tests): `apiBase()` now strips a pasted
+  endpoint suffix (`/audio/transcriptions`, `/audio/speech`, `/models`) from the path portion only,
+  using the same anchored two-group regex as `ollama.js`/`openai.js` (`^(https?://[^/]*)(/...)?$`,
+  linear). A hostname ending in `models` is kept intact; credentials are still rejected, the
+  `^https?://` check and the `/v1` join are unchanged. `apiBase` is added to the exports for the
+  new test; no new target, header or body.
+- `c77f4eb` tests only (`tests/server.test.js` live setup with a loopback mock engine,
+  `tests/build.test.js` env-configured bundle startup). `e222bf0`/`9c0de09` documentation and
+  asset only; `e8fa73f` test log note; `af90b38`/`857508c` screenshots only.
+
+Re-verified unchanged on the tree (line numbers in `src/server.js` before `:988` are unchanged by
+the two-line addition there): token gate `src/server.js:901-951`, Host guard `:932-935`/`:884`,
+artifact allow-list + `ARTIFACT_CSP` (`:37`, `:841`), `JSON_LIMIT = 512 * 1024` (`:22`),
+`MAX_SSE_CLIENTS = 24` (`:19`), `MAX_RUNS_KEPT = 300` (`:26`), `maxConnections = 256` (`:977`);
+`src/engines/http.js:58` is the only engine `fetch(` call (`redirect: "error"`); discovery in
+`src/engines/registry.js:230-238` is still the fixed 8-entry `127.0.0.1` list; sink scan over
+`src/*.js`, `src/engines/*.js`, `src/ui/app.js` returns only `cli.js:9` (`spawn` require for
+`--open`, fixed argument vector, no shell), `app.js:325` (same-origin `fetch` wrapper) and the
+`audio.js:88` comment. `node scripts/build.mjs --check`: OK (17 modules, bundles in sync). Full
+`node --test tests`: 592 tests, 589 pass, 0 fail, 3 skipped (POSIX-only on Windows), 0 todo.
+`docs/SECURITY.md` and root `SECURITY.md` re-read: unchanged and accurate. `SR-020`/`SR-021`
+remain informational for 0.1.x.
 
 ## 1. What jackfield is (and is not)
 
