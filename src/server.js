@@ -314,7 +314,7 @@ function validateRunInputs(pipeline, rawInputs, store) {
     if (inp.type === "text") {
       if (empty) {
         if (inp.required) bad(`"${inp.label}" is required.`);
-        out[inp.key] = "";
+        out[inp.key] = typeof inp.default === "string" ? inp.default : "";
         continue;
       }
       if (typeof v !== "string") bad(`"${inp.label}" must be text.`);
@@ -348,7 +348,7 @@ function runSummary(run, store) {
     for (const inp of Object.values(run.inputs || {})) {
       if (typeof inp === "string" && /^art_[a-z0-9]+$/.test(inp)) {
         const a = store.getArtifact(inp);
-        inputPreview = a ? (a.kind + ": " + a.name).slice(0, 80) : "";
+        inputPreview = a ? String(a.name || "").slice(0, 80) : "";
         break;
       }
     }
@@ -642,6 +642,9 @@ function createJackfield(config = {}) {
         }
       }
       return sendJson(res, 200, { found, probed: result.probed, added });
+    }
+    if (pathname === "/api/engines/discover") {
+      return sendJson(res, 405, { error: "Method not allowed." }, { Allow: "POST" });
     }
     if (parts[1] === "engines" && parts.length === 3) {
       const id = decodeSegment(parts[2]);

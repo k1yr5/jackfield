@@ -4,8 +4,9 @@
 // Every test here maps to a check in research/jackfield/qa-api.md. Tests marked `skip` with a
 // TODO describe real divergences that are still open in src/ (fixing the product turns them on).
 // Shift 2026-12-28 (later pass): runner, input-type and 405 checks are live again; open items are
-// F-04 (/assets/app.js empty), F-06 (input `default` ignored on runs), F-07 (discover shadowed),
-// F-08 (inputPreview "upload: " prefix) and F-09 (lenient type coercion in the pipeline validator).
+// F-04 (/assets/app.js empty) and F-09 (lenient type coercion in the pipeline validator).
+// F-06 (input `default` on runs), F-07 (discover 405 + Allow) and F-08 (inputPreview artifact
+// name) are fixed in src/server.js and their regression tests are live again.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -311,11 +312,10 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
     await request(srv.port, "DELETE", "/api/pipelines/" + pid);
   });
 
-  // Regression (F-07, open): /api/engines/discover is shadowed by the /api/engines/:id route, so
-  // GET/PATCH/DELETE answer 404 instead of 405 + Allow: POST.
+  // Regression (F-07, fixed): /api/engines/discover answered 404 on GET/PATCH/DELETE instead of
+  // 405 + Allow: POST.
   await t.test(
     "methods on /api/engines/discover answer 405 with Allow: POST",
-    { skip: "TODO qa-api: GET/PATCH/DELETE /api/engines/discover return 404 instead of 405 + Allow: POST; see research/jackfield/qa-api.md F-07" },
     async () => {
       for (const method of ["GET", "PATCH", "DELETE"]) {
         const r = await request(srv.port, method, "/api/engines/discover", { headers: { "Content-Type": "application/json" }, body: "{}" });
@@ -697,11 +697,12 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
     await request(srv.port, "DELETE", "/api/pipelines/" + pidB);
   });
 
-  // Regression (F-06, open): inputs can declare a `default` (SPEC §8), but POST /api/runs ignores it
-  // when the input is omitted and stores "" instead. Fix in src/server.js validateRunInputs.
+  // Regression (F-06, fixed): inputs can declare a `default`, and POST /api/runs applies it
+  // when an optional text input is omitted or blank.
+  // Regression (F-06, fixed): inputs can declare a `default`; POST /api/runs applies it when an
+  // optional text input is omitted or blank.
   await t.test(
     "runs: omitted optional text input falls back to its declared default",
-    { skip: "TODO qa-api: input `default` is validated and stored but never applied when a run omits the input; see research/jackfield/qa-api.md F-06" },
     async () => {
       const cr = await postJson(srv.port, "/api/pipelines", { name: "QA default", inputs: [{ key: "tone", label: "Tone", type: "text", required: false, default: "calm" }], steps: [{ id: "tpl", type: "template", title: "T", template: "[{{inputs.tone}}]" }, { id: "out", type: "output", title: "O", value: "{{steps.tpl}}" }] });
       assert.equal(cr.status, 201, cr.text);
@@ -842,11 +843,10 @@ test("qa-api live bundle", { timeout: 120000 }, async (t) => {
     assert.equal((await request(srv.port, "GET", "/api/healthz")).status, 200, "server still healthy");
   });
 
-  // Regression (F-08, open): RunSummary.inputPreview for an uploaded input is "upload: <name>"
+  // Regression (F-08, fixed): RunSummary.inputPreview for an uploaded input is the artifact name
   // instead of the artifact name (SPEC §8: first text input or artifact name, <= 80 chars).
   await t.test(
     "runs: inputPreview for a file input is the artifact name",
-    { skip: "TODO qa-api: inputPreview for uploaded inputs is prefixed with 'upload: ' (low); see research/jackfield/qa-api.md F-08" },
     async () => {
       const up = await request(srv.port, "POST", "/api/uploads?name=" + encodeURIComponent("voice memo.wav"), { headers: { "Content-Type": "audio/wav" }, body: makeWav(800) });
       assert.equal(up.status, 201, up.text);
