@@ -1964,3 +1964,88 @@ test("chat small talk does not hijack real tasks, system instructions or notes t
   assert.match(systemActions.text, /^Action items\n/);
   assert.ok(systemActions.text.includes("No clear action items were found in the notes."));
 });
+
+// ---------------------------------------------------------------------------
+// chat: contracted factual questions, manner reply prompts, named recipients
+// ---------------------------------------------------------------------------
+
+test("chat keeps contracted what's and how's questions in the factual shape unless they ask for advice", async () => {
+  const capital = await demo.chat({ prompt: "What's the capital of France?" });
+  assert.match(capital.text, /^Your question touches on capital and france, /);
+  assert.ok(capital.text.includes("This reads as a factual prompt"));
+  assert.ok(capital.text.includes("explain capital step by step"));
+  assert.ok(!capital.text.includes("A useful way to approach it"));
+  assert.equal(capital.text.split(DEMO_NOTE).length - 1, 1);
+  assert.equal((await demo.chat({ prompt: "What's the capital of France?" })).text, capital.text);
+
+  const who = await demo.chat({ prompt: "Who's Ada Lovelace?" });
+  assert.match(who.text, /^Your question touches on ada and lovelace, /);
+  assert.ok(who.text.includes("This reads as a factual prompt"));
+
+  const where = await demo.chat({ prompt: "Where's the nearest pharmacy?" });
+  assert.ok(where.text.includes("This reads as a factual prompt"));
+  assert.match(where.text, /^Your question touches on nearest and pharmacy, /);
+
+  // Advice and comparison shapes are unchanged by the contracted forms.
+  for (const prompt of [
+    "What's a good way to keep patch cables tidy on a small bench?",
+    "What's the best way to learn sourdough baking?",
+  ]) {
+    const advice = await demo.chat({ prompt });
+    assert.ok(advice.text.includes("A useful way to approach it is to name the goal first"), prompt);
+    assert.ok(!advice.text.includes("This reads as a factual prompt"), prompt);
+    assert.equal(advice.text.split(DEMO_NOTE).length - 1, 1, prompt);
+  }
+  const diff = await demo.chat({ prompt: "What's the difference between a router and a modem?" });
+  assert.ok(diff.text.includes("judge router and modem against the same few criteria"));
+  const live = await demo.chat({ prompt: "What's the weather in Paris?" });
+  assert.ok(live.text.includes("This asks for live information"));
+});
+
+test("chat drafts a reply for prompt-level reply instructions with a manner phrase", async () => {
+  const friendly = await demo.chat({
+    prompt: "Reply in a friendly tone to this customer email: My order #4412 arrived with a cracked lid.",
+  });
+  assert.match(friendly.text, /^Draft reply\n/);
+  assert.ok(friendly.text.includes('"My order #4412 arrived with a cracked lid."'));
+  assert.ok(!friendly.text.includes("Reply in a friendly tone"));
+  const friendlyBody = friendly.text.split("\n\n")[1];
+  assert.equal((friendlyBody.match(/[.!?]["”']?(?=\s|$)/g) || []).length, 3);
+  assert.equal(friendly.text.split("built-in demo engine").length - 1, 1);
+  assert.equal(
+    (await demo.chat({ prompt: "Reply in a friendly tone to this customer email: My order #4412 arrived with a cracked lid." })).text,
+    friendly.text
+  );
+
+  const brief = await demo.chat({ prompt: "Reply briefly to this: The lamp arrived broken yesterday." });
+  assert.match(brief.text, /^Draft reply\n/);
+  assert.ok(brief.text.includes('"The lamp arrived broken yesterday."'));
+
+  const calm = await demo.chat({ prompt: "Can you respond calmly to this note? The invoice total is wrong." });
+  assert.match(calm.text, /^Draft reply\n/);
+  assert.ok(calm.text.includes('"The invoice total is wrong."'));
+
+  // A style-only instruction with nothing to reply to is still not a reply request.
+  for (const prompt of ["Reply in plain language", "Reply in a friendly tone"]) {
+    const res = await demo.chat({ prompt });
+    assert.ok(!res.text.startsWith("Draft reply"), prompt);
+    assert.ok(res.text.length > 20, prompt);
+    assert.equal(res.text.split("built-in demo engine").length - 1, 1, prompt);
+  }
+});
+
+test("chat reply drafts name the recipient when a participle clause follows the name", async () => {
+  const thanks = await demo.chat({ prompt: "Draft an email to Sam thanking him for the quick turnaround." });
+  assert.match(thanks.text, /^Draft reply\n/);
+  assert.ok(thanks.text.includes("Hi Sam, thank you for your note — I have read it and want to give it a proper answer."));
+  assert.ok(!/thanking/i.test(thanks.text));
+  assert.ok(!thanks.text.includes("Sam thanking"));
+  const body = thanks.text.split("\n\n")[1];
+  assert.equal(body.split(/(?<=[.!?])\s+/).filter(Boolean).length, 3);
+  assert.equal((await demo.chat({ prompt: "Draft an email to Sam thanking him for the quick turnaround." })).text, thanks.text);
+
+  const quote = await demo.chat({ prompt: "Write an email to Priya asking for the updated quote." });
+  assert.match(quote.text, /^Draft reply\n/);
+  assert.ok(quote.text.includes("Hi Priya, thank you for your note — "));
+  assert.ok(!/asking/i.test(quote.text));
+});

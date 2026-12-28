@@ -86,14 +86,17 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    "You reply to customer emails", "Write a calm reply to the message", "Turn this message into a
    polite reply", "Rewrite the customer's note as a short reply"), or the prompt itself
    asks for a reply, email or message ("Reply to Sam: …", "Write a short, calm reply to …",
-   "Please draft an email to …", "Help me write a reply to …"), it drafts a calm three-sentence
+   "Please draft an email to …", "Help me write a reply to …", "Reply in a friendly tone to this
+   customer email: …", "Reply briefly to this: …"), it drafts a calm three-sentence
    reply that quotes the first sentence of the message (closing it with punctuation if the
    source lacked it). Leading mail header lines (`Subject:`, `From:`, `To:`, `Date:` and
    similar) are skipped so the body is what gets quoted; when the prompt is only a subject
    line, its value is used as the gist. When the prompt is only an instruction, the reply
    reads the recipient and topic from it: "Write a reply to Dana about the launch delay" opens
    "Hi Dana, thank you for the note about the launch delay — …", "Reply to J. Smith about the
-   invoice." opens "Hi J. Smith, …", and a role recipient keeps its wording ("To my landlord,
+   invoice." opens "Hi J. Smith, …", a trailing participle clause is dropped so "Draft an email to
+   Sam thanking him for the quick turnaround." opens "Hi Sam, …", and a role recipient keeps its
+   wording ("To my landlord,
    thank you for the note about the broken heater — …", "To the team, thank you for your note
    — …"). A trailing request ("… and ask for a follow-up", ", please") is not part of the
    topic, and anything after "about"/"regarding" the recipient is never listed back as loose
@@ -155,12 +158,13 @@ The demo text engine inspects the system prompt and the prompt, in this order:
    between X and Y", "compare X vs Y", "how do X and Y differ", "which is better") judges both
    sides against the same criteria ("judge sqlite and postgresql against the same few criteria"),
    and a factual prompt ("Why is the sky blue?", "How does a heat pump work?", "When does the
-   workshop open?", "Explain why …", "Describe how …", "Walk me through …") says so and sketches
+   workshop open?", "What's the capital of France?", "Who's Ada Lovelace?", "Explain why …",
+   "Describe how …", "Walk me through …") says so and sketches
    an explanation instead of a goal-setting exercise. Advice questions ("How do I …", "Should
    I …", "What is a good way to …", "What is a good subject line …", "Where is a good place to
    …", "Is X worth it …", "Explain how to …") keep the goal-first structure, and so do
    questions framed around the asker with a generic action verb ("How do I start …",
-   "Where can I get …", "What is a simple way to plan my week?"). A plain third-person factual
+   "Where can I get …", "What is a simple way to plan my week?", "What's a good way to …"). A plain third-person factual
    question stays factual even when it names one of those verbs ("When did the internet start?",
    "How do plants get water?", "How do magnets make electricity?", "Why does my phone get
    hot?"). Comparison filler

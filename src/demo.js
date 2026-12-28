@@ -253,11 +253,17 @@ const REPLY_VERB = "(?:draft|write|compose|craft|create|make|prepare|type|send|p
 const REPLY_QUALIFIER =
   "(?:a|an|the|some|my|our|your|their|his|her|this|that|quick|short|brief|calm|polite|friendly|warm|kind|simple|clear|concise|thoughtful|careful|professional|formal|casual|new|good|nice|better),?";
 const REPLY_OBJECT = "(?:reply|response|e-?mail|message)";
+// A manner phrase between "reply" and "to" ("Reply in a friendly tone to this customer email: …",
+// "Reply briefly to this: …") still asks for a reply draft.
+const REPLY_MANNER =
+  "(?:\\s+(?:briefly|concisely|calmly|warmly|politely|kindly|directly|simply|plainly|promptly|courteously|professionally|respectfully|firmly" +
+  "|in\\s+(?:a|an|the)?\\s*(?:[\\w'’-]+\\s+){0,3}(?:tone|voice|style|way|manner|language)))";
 const REPLY_INSTRUCTION = new RegExp(
   "^" +
     REPLY_LEAD +
     "(?:" +
-    "(?:reply|respond)(?:\\s+all)?(?:\\s+(?:to|with)\\b|\\s*[:,-]|\\s*$)" +
+    "(?:reply|respond)(?:\\s+all)?" +
+      `(?:${REPLY_MANNER}\\s+(?:to|with)\\b|\\s+(?:to|with)\\b|\\s*[:,-]|\\s*$)` +
     "|write\\s+back\\b" +
     `|${REPLY_VERB}\\s+(?:${REPLY_QUALIFIER}\\s+){0,5}${REPLY_OBJECT}\\b` +
     ")",
@@ -537,7 +543,15 @@ function replyAddress(instruction) {
   let recipient = "";
   const addr = s.match(REPLY_ADDRESS);
   if (addr) {
-    const who = addr[1].replace(/[.,;:!?\s]+$/, "").trim();
+    // "Draft an email to Sam thanking him for the quick turnaround" names Sam; the trailing
+    // participle clause describes the message, not the recipient.
+    const who = addr[1]
+      .replace(
+        /\s+(?:thanking|asking|telling|inviting|apologi[sz]ing|confirming|declining|accepting|updating|reminding|letting|wishing|checking|following\s+up|to\s+thank|to\s+ask|to\s+confirm|to\s+apologi[sz]e)\b.*$/i,
+        ""
+      )
+      .replace(/[.,;:!?\s]+$/, "")
+      .trim();
     const bare = who.replace(/^(?:dr|mr|mrs|ms|prof)\.?\s+/i, "").replace(/^[A-Z]\.\s+/, "");
     if (
       /^(?:(?:Dr|Mr|Mrs|Ms|Prof)\.?\s+)?(?:[A-Z]\.\s+)?[A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+)?$/.test(who) &&
@@ -773,7 +787,7 @@ function questionShape(prompt) {
         "worth it|(?:is|would)\\s+(?:it|this|that)\\s+better\\s+(?:to|for))\\b"
     ).test(q);
   const factualLead =
-    /^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\s+)*(?:why|when|where|who|whom|whose|what\s+(?:is|are|was|were|does|causes|happens|makes)|how\s+(?:does|do|did|is|are)\b|is|are|does|do|did|explain|describe|tell\s+me\s+about|walk\s+me\s+through)\b/.test(
+    /^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\s+)*(?:why|when|where|who|whom|whose|what(?:'s|\s+(?:is|are|was|were|does|causes|happens|makes))|how(?:'s|\s+(?:does|do|did|is|are)\b)|is|are|does|do|did|explain|describe|tell\s+me\s+about|walk\s+me\s+through)\b/.test(
       q
     );
   // Generic action verbs ("start", "get", "make", "plan") only point to advice when the question
@@ -781,7 +795,7 @@ function questionShape(prompt) {
   // third-person factual question they name the topic itself ("When did the internet start?",
   // "How do plants get water?"), so those stay factual.
   const plainFactual =
-    /^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\s+)*(?:why|when|where|who|whom|whose|what\s+(?:is|are|was|were|does|causes|happens|makes)|how\s+(?:does|do|did|is|are)\s+(?!i\b|we\b|you\b)|explain|describe|tell\s+me\s+about|walk\s+me\s+through)\b/.test(
+    /^(?:(?:so|and|but|then|also|ok(?:ay)?|well)\s+)*(?:why|when|where|who|whom|whose|what(?:'s|\s+(?:is|are|was|were|does|causes|happens|makes))|how(?:'s|\s+(?:does|do|did|is|are)\s+(?!i\b|we\b|you\b))|explain|describe|tell\s+me\s+about|walk\s+me\s+through)\b/.test(
       q
     );
   const goalVerb =
