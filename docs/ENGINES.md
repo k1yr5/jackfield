@@ -24,6 +24,12 @@ All requests go through one small `fetch` layer with these shared rules:
   `comfyui` and `a1111` use the URL as given (minus trailing slashes).
 - **Reply size caps.** JSON replies larger than 16 MB and binary replies larger than 64 MB are
   rejected with a short error instead of being buffered without limit.
+- **Empty replies are errors.** For `ollama` and `openai`, an HTTP 200 with an empty body in
+  answer to a model-list or chat request is never treated as a model with nothing to say. It
+  fails with a message such as `Ollama at http://127.0.0.1:11434 sent an empty reply to the
+  chat request (expected a JSON object).` The same goes for a JSON reply in an unexpected shape
+  or one missing the text field (`message.content`, `choices[0].message.content`). An empty
+  string in that field is still a valid, empty answer.
 - **Timeouts.** Model-list checks time out after 4000 ms; generation calls after 60000 ms (the
   ComfyUI poll loop shares that 60 s budget). Setting `config.timeoutMs` on an engine (250 to
   600000) changes the generation timeout for `ollama`, `openai`, `stt` and `tts` engines, since
