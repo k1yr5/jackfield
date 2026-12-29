@@ -930,8 +930,12 @@ jobs:
 
           # 3. SHA256 pinning: the right digest installs and matches byte for byte; a wrong digest
           #    fails with a clear message and leaves the existing install untouched.
+          #    Both SHA256 installs below must fetch the same bundle that was just installed (the
+          #    commit under test when raw serves it, otherwise main), never whatever main happens
+          #    to hold: hashing a branch bundle and then downloading main made every non-main run
+          #    fail with a spurious SHA-256 mismatch.
           good_sha="$(sha256sum "$tmp/bin/jackfield" | awk '{print $1}')"
-          if ! DEST="$tmp/sha/jackfield" SHA256="$good_sha" sh scripts/install.sh >"$tmp/sha.out" 2>&1; then
+          if ! VERSION="$source_ref" DEST="$tmp/sha/jackfield" SHA256="$good_sha" sh scripts/install.sh >"$tmp/sha.out" 2>&1; then
             cat "$tmp/sha.out"
             echo "::error::installer rejected the correct SHA256 digest"
             exit 1
@@ -939,7 +943,7 @@ jobs:
           grep -qF 'SHA-256 verified.' "$tmp/sha.out"
           cmp "$tmp/bin/jackfield" "$tmp/sha/jackfield"
           bad_sha="$(printf '%064d' 0)"
-          if DEST="$tmp/sha/jackfield" SHA256="$bad_sha" sh scripts/install.sh >"$tmp/badsha.out" 2>&1; then
+          if VERSION="$source_ref" DEST="$tmp/sha/jackfield" SHA256="$bad_sha" sh scripts/install.sh >"$tmp/badsha.out" 2>&1; then
             echo "::error::installer installed a download whose SHA256 did not match"
             exit 1
           fi
