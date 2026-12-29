@@ -516,6 +516,30 @@ async function main() {
   console.log(`ok   GET /api/stream sent hello + ${runEventCount} run events for ${runId}, final status succeeded`);
   console.log(`ok   run ${runId} "${pipeline.name}" succeeded (${steps.length} steps, ${run.durationMs ?? "?"} ms, output=${run.output.kind})`);
 
+  // SPEC §8: a finished run cannot be cancelled (409 JSON {error}), and DELETE /api/runs/:id
+  // answers {ok:true} after which the run is gone (404 JSON on GET).
+  const cancelDone = await fetch(base + `/api/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" });
+  const cancelDoneBody = await cancelDone.text();
+  let cancelDoneJson = null;
+  try { cancelDoneJson = JSON.parse(cancelDoneBody); } catch { /* reported below */ }
+  if (cancelDone.status !== 409 || !cancelDoneJson || typeof cancelDoneJson.error !== "string") {
+    fail(`POST /api/runs/${runId}/cancel on a finished run -> ${cancelDone.status} ${cancelDoneBody.slice(0, 120)} (expected 409 JSON {error})`);
+    return 1;
+  }
+  const delRun = await api(`/api/runs/${encodeURIComponent(runId)}`, { method: "DELETE" }, 200);
+  if (delRun.ok !== true) {
+    fail(`DELETE /api/runs/${runId} -> ${JSON.stringify(delRun)} (expected {ok:true})`);
+    return 1;
+  }
+  const goneRun = await fetch(base + `/api/runs/${encodeURIComponent(runId)}`);
+  const goneRunType = (goneRun.headers.get("content-type") || "").toLowerCase();
+  await goneRun.text();
+  if (goneRun.status !== 404 || !goneRunType.includes("application/json")) {
+    fail(`GET /api/runs/${runId} after DELETE -> ${goneRun.status} ${goneRunType} (expected 404 JSON)`);
+    return 1;
+  }
+  console.log(`ok   cancel on finished run ${runId} 409, DELETE run 200 {ok:true} then GET 404 JSON`);
+
   await cleanup();
   console.log("smoke: PASS");
   return 0;
