@@ -281,6 +281,7 @@ textarea.code, input.code, .code-input { font-family: var(--font-mono); font-siz
 .ui-check { flex-direction: row; align-items: center; gap: 7px; min-height: 38px; align-self: end; cursor: pointer; }
 .ui-check input { width: 17px; height: 17px; accent-color: var(--orange); flex: none; }
 .ui-check .field-caption { font-family: var(--font-sans); font-size: 0.84rem; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--ink); }
+#editor-steps-heading { scroll-margin-top: 16px; }
 .editor-steps-panel { overflow: visible; }
 .step-palette { display: none; flex-wrap: wrap; gap: 7px; padding: 11px; border: 1.5px dashed var(--line-strong); border-radius: 10px; background: var(--surface); margin-bottom: 12px; }
 .step-palette.is-open { display: flex; }

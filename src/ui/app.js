@@ -3772,6 +3772,29 @@
         }
       });
     }
+    // The editor's "Steps" jump link reaches the step cards below the fold without writing
+    // "#editor-steps-heading" into the route hash; focus the heading and scroll to it.
+    var jumpSteps = document.getElementById("link-jump-steps");
+    if (jumpSteps) {
+      jumpSteps.addEventListener("click", function (ev) {
+        if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+        var heading = document.getElementById("editor-steps-heading");
+        if (!heading) return;
+        ev.preventDefault();
+        try {
+          heading.focus({ preventScroll: true });
+        } catch (e) {
+          heading.focus();
+        }
+        if (typeof heading.scrollIntoView === "function") {
+          try {
+            heading.scrollIntoView({ block: "start" });
+          } catch (e) {
+            /* ignore */
+          }
+        }
+      });
+    }
     window.addEventListener("hashchange", function () {
       handleRoute(false);
     });

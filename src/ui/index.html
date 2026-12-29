@@ -182,6 +182,7 @@
             <p id="editor-meta" class="meta">Draft — not saved yet</p>
           </div>
           <div class="view-actions editor-actions" role="group" aria-label="Pipeline actions">
+            <a href="#editor-steps-heading" id="link-jump-steps" class="btn">Steps</a>
             <button type="button" id="btn-save-pipeline" class="btn btn-primary" disabled>Save pipeline</button>
             <button type="button" id="btn-duplicate-pipeline" class="btn" disabled>Duplicate</button>
             <button type="button" id="btn-delete-pipeline" class="btn btn-danger" disabled>Delete</button>
@@ -226,7 +227,7 @@
             <section class="panel card editor-steps-panel" aria-labelledby="editor-steps-heading">
               <header class="panel-head">
                 <div>
-                  <h3 id="editor-steps-heading">Steps</h3>
+                  <h3 id="editor-steps-heading" tabindex="-1">Steps</h3>
                   <p class="hint">Steps run from top to bottom. Each one can use the inputs and the result of the step before it as <code>{{prev}}</code>.</p>
                 </div>
                 <button type="button" id="btn-add-step" class="btn btn-primary" aria-controls="step-palette" aria-expanded="false">Add step</button>
