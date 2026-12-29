@@ -1522,8 +1522,8 @@ jobs:
             echo "::error::compose container runs as '$user', expected node"
             exit 1
           fi
-          docker inspect --format '{{json .HostConfig.CapDrop}}' "$cid" | grep -q '"ALL"'
-          docker inspect --format '{{json .HostConfig.SecurityOpt}}' "$cid" | grep -q 'no-new-privileges'
+          docker inspect --format '{{json .HostConfig.CapDrop}}' "$cid" | grep -q '"ALL"' || { echo "::error::compose container does not drop ALL capabilities"; exit 1; }
+          docker inspect --format '{{json .HostConfig.SecurityOpt}}' "$cid" | grep -q 'no-new-privileges' || { echo "::error::compose container lacks no-new-privileges"; exit 1; }
           restart_policy="$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$cid")"
           if [ "$restart_policy" != "unless-stopped" ]; then
             echo "::error::compose container restart policy is '$restart_policy', expected unless-stopped"
@@ -1538,17 +1538,20 @@ jobs:
             echo "::error::compose container root filesystem is not read-only"
             exit 1
           fi
-          docker inspect --format '{{range $path, $opts := .HostConfig.Tmpfs}}{{println $path $opts}}{{end}}' "$cid" | grep -qx '/tmp'
-          # The /tmp tmpfs is explicitly size-bounded (compose: /tmp:size=64m,mode=1777).
+          # The /tmp tmpfs is explicitly size-bounded (compose: /tmp:size=64m,mode=1777). The
+          # inspect probe prints "<path> <options>" lines, e.g. "/tmp size=64m,mode=1777".
           tmpfs_opts="$(docker inspect --format '{{range $path, $opts := .HostConfig.Tmpfs}}{{println $path $opts}}{{end}}' "$cid")"
           if ! printf '%s\n' "$tmpfs_opts" | grep -q '^/tmp .*size=64m'; then
-            echo "::error::compose /tmp tmpfs is not size-bounded to 64m: $tmpfs_opts"
+            echo "::error::compose /tmp tmpfs is missing or not size-bounded to 64m: $tmpfs_opts"
             exit 1
           fi
           docker inspect --format '{{range .Mounts}}{{.Type}} {{.Destination}}{{"\n"}}{{end}}' "$cid" | grep -qx 'volume /data'
           # The read-only root filesystem is real for the node user: /tmp is writable, but its own
           # home directory (writable in the bare image) is not.
-          docker exec "$cid" sh -c 'touch /tmp/jackfield-probe && rm /tmp/jackfield-probe && ! touch /home/node/jackfield-probe 2>/dev/null'
+          if ! docker exec "$cid" sh -c 'touch /tmp/jackfield-probe && rm /tmp/jackfield-probe && ! touch /home/node/jackfield-probe 2>/dev/null'; then
+            echo "::error::compose container: expected /tmp to be writable and /home/node not writable under the read-only root filesystem"
+            exit 1
+          fi
           status="$(docker inspect --format '{{.State.Health.Status}}' "$cid")"
           if [ "$status" != "healthy" ]; then
             echo "::error::compose container health is '$status'"
