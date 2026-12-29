@@ -1474,9 +1474,12 @@ jobs:
           # bring the container back with the same token and the same /data volume, so the
           # pipeline created above is served again without any manual step. The kill happens
           # inside the container on purpose: `docker kill` counts as a manual stop, which an
-          # unless-stopped container is supposed to stay down for. SIGKILL to PID 1 is always
-          # delivered and cannot be caught, so this reproduces a crash (exit code 137).
-          docker exec "$cid" kill -KILL 1 || true
+          # unless-stopped container is supposed to stay down for. The service runs with
+          # `init: true`, so PID 1 is the init process and node is its child; Linux ignores
+          # SIGKILL sent to PID 1 from inside its own PID namespace, so the signal goes to the
+          # node process whose parent is PID 1. SIGKILL cannot be caught, so this reproduces a
+          # crash (the init process exits with 137 and Docker restarts the container).
+          docker exec "$cid" sh -c 'for d in /proc/[0-9]*; do [ "$(cat "$d/comm" 2>/dev/null)" = node ] || continue; grep -q "^PPid:[[:space:]]*1$" "$d/status" && kill -KILL "${d#/proc/}"; done' || true
           restarted=0
           for _ in $(seq 1 40); do
             count="$(docker inspect --format '{{.RestartCount}}' "$cid" 2>/dev/null || echo 0)"
