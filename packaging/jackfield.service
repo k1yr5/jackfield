@@ -78,6 +78,10 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
+# Only this service's own processes are visible under /proc; other local users' processes and
+# their command lines (including tokens passed as flags to other services) stay hidden. Needs
+# systemd 247 or newer; older releases ignore the setting with a warning and still start.
+ProtectProc=invisible
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictNamespaces=yes
 RestrictRealtime=yes
