@@ -7262,7 +7262,7 @@ const crypto = require("node:crypto");
 
 const { VERSION } = require("./cli.js");
 const { createStore } = require("./store.js");
-const { createArtifacts, MAX_UPLOAD_BYTES } = require("./artifacts.js");
+const { createArtifacts, contentDisposition, MAX_UPLOAD_BYTES } = require("./artifacts.js");
 const registry = require("./engines/registry.js");
 const { starters } = require("./starters.js");
 
@@ -8083,10 +8083,15 @@ function createJackfield(config = {}) {
       const found = artifacts.read(id);
       if (!found) throw new HttpError(404, "No artifact with that id.");
       const a = found;
-      const ascii = String(a.name || a.id).replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_") || a.id;
       const mime = servedArtifactMime(a.mime);
       const canInline = ARTIFACT_MIMES.has(mime);
       const disp = canInline && url.searchParams.get("download") !== "1" ? "inline" : "attachment";
+      // ASCII names keep the short `filename="..."` form; names with other characters also
+      // carry the RFC 5987 `filename*` copy so browsers keep the real name on download.
+      const rawName = String(a.name || a.id);
+      const disposition = /[^\x20-\x7e]/.test(rawName)
+        ? contentDisposition(rawName, { download: disp === "attachment" })
+        : `${disp}; filename="${rawName.replace(/["\\]/g, "_") || a.id}"`;
       return send(res, 200, found.buffer, {
         ...SECURITY_HEADERS,
         "Content-Security-Policy": ARTIFACT_CSP,
@@ -8094,7 +8099,7 @@ function createJackfield(config = {}) {
         "Content-Type": mime,
         "Content-Length": found.buffer.length,
         "Cache-Control": "private, max-age=3600",
-        "Content-Disposition": `${disp}; filename="${ascii}"`,
+        "Content-Disposition": disposition,
       });
     }
 

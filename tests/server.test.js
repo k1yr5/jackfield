@@ -996,12 +996,13 @@ describe("jackfield server (demo mode)", { skip }, () => {
       assert.equal(served.status, 200);
       const disposition = served.headers.get("content-disposition") || "";
       assert.ok(served.buf.equals(wav), "artifact bytes should round-trip unchanged");
-      assert.match(disposition, /^inline; filename="[\x20-\x7e]+"$/, `disposition must be a single clean ASCII filename, got ${JSON.stringify(disposition)}`);
-      const headerName = disposition.slice('inline; filename="'.length, -1);
-      assert.equal(headerName, ascii, "header filename should be the ASCII-safe form of the stored name");
-      assert.ok(Array.from(headerName).length <= 80);
+      // ASCII names keep the short form; names with other characters also carry filename* (RFC 5987).
+      const nonAscii = /[^\x20-\x7e]/.test(file);
+      const star = nonAscii ? `; filename*=UTF-8''${encodeURIComponent(file)}` : "";
+      assert.equal(disposition, `inline; filename="${ascii}"${star}`, `unexpected disposition for ${JSON.stringify(file)}`);
+      assert.ok(Array.from(ascii).length <= 80);
       const download = await get(srv.base, `/api/artifacts/${art.id}?download=1`);
-      assert.equal(download.headers.get("content-disposition"), `attachment; filename="${ascii}"`);
+      assert.equal(download.headers.get("content-disposition"), `attachment; filename="${ascii}"${star}`);
     }
   });
 
