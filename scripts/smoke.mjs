@@ -540,6 +540,60 @@ async function main() {
   }
   console.log(`ok   cancel on finished run ${runId} 409, DELETE run 200 {ok:true} then GET 404 JSON`);
 
+  // SPEC §8: a TTS starter emits a real audio artifact, and DELETE /api/runs/:id also removes
+  // the run's artifact rows and files (the artifact URL answers 404 JSON afterwards).
+  const voicePipeline = (state.pipelines || []).find((p) => p && Array.isArray(p.steps) && p.steps.some((s) => s && s.type === "tts") && Array.isArray(p.inputs) && p.inputs.every((inp) => inp && inp.type === "text") && p.inputs.some((inp) => inp.required !== false));
+  if (voicePipeline) {
+    const voiceInputs = {};
+    for (const inp of voicePipeline.inputs) {
+      if (inp.default !== undefined && inp.default !== null && String(inp.default).length) voiceInputs[inp.key] = String(inp.default);
+      else if (inp.required !== false) voiceInputs[inp.key] = `Smoke audio input for ${inp.label || inp.key}.`;
+    }
+    const voiceStarted = await api("/api/runs", { method: "POST", body: JSON.stringify({ pipelineId: voicePipeline.id, inputs: voiceInputs }) }, 202);
+    const voiceRunId = voiceStarted.run && voiceStarted.run.id;
+    if (!voiceRunId) {
+      fail("POST /api/runs on the audio starter did not return a run id");
+      return 1;
+    }
+    let voiceRun = voiceStarted.run;
+    const voiceDeadline = Date.now() + 25000;
+    while (Date.now() < voiceDeadline) {
+      if (["succeeded", "failed", "cancelled"].includes(voiceRun.status)) break;
+      await sleep(150);
+      voiceRun = (await api(`/api/runs/${encodeURIComponent(voiceRunId)}`, undefined, 200)).run;
+    }
+    const ttsStep = (voiceRun.steps || []).find((s) => s && s.type === "tts");
+    const artifactId = ttsStep && ttsStep.output && ttsStep.output.artifactId;
+    const voiceOutputOk = voiceRun.output && (voiceRun.output.kind === "audio" ? voiceRun.output.artifactId === artifactId : voiceRun.output.kind === "text" && String(voiceRun.output.text || "").length > 0);
+    if (voiceRun.status !== "succeeded" || !ttsStep || ttsStep.status !== "done" || ttsStep.output?.kind !== "audio" || ttsStep.output?.mime !== "audio/wav" || !/^art_[0-9a-f]+$/.test(artifactId || "") || !voiceOutputOk) {
+      fail(`run ${voiceRunId} (${voicePipeline.name}) -> ${voiceRun.status}, tts step ${JSON.stringify(ttsStep && ttsStep.output)}, output ${JSON.stringify(voiceRun.output)} ${voiceRun.error || ""} (expected succeeded with a done tts step carrying an audio/wav artifact)`);
+      return 1;
+    }
+    const artRes = await fetch(base + `/api/artifacts/${artifactId}`);
+    const artBuf = Buffer.from(await artRes.arrayBuffer());
+    const artDisp = artRes.headers.get("content-disposition") || "";
+    const artType = (artRes.headers.get("content-type") || "").toLowerCase();
+    if (artRes.status !== 200 || !artType.startsWith("audio/wav") || artBuf.length <= 44 || artBuf.subarray(0, 4).toString("latin1") !== "RIFF" || !/^inline;\s*filename="[^"]+\.wav"/i.test(artDisp)) {
+      fail(`GET /api/artifacts/${artifactId} -> ${artRes.status} ${artType} ${artBuf.length} bytes, magic ${artBuf.subarray(0, 4).toString("latin1")}, disposition ${artDisp} (expected 200 audio/wav RIFF inline .wav)`);
+      return 1;
+    }
+    const delVoice = await api(`/api/runs/${encodeURIComponent(voiceRunId)}`, { method: "DELETE" }, 200);
+    if (delVoice.ok !== true) {
+      fail(`DELETE /api/runs/${voiceRunId} -> ${JSON.stringify(delVoice)} (expected {ok:true})`);
+      return 1;
+    }
+    const goneArt = await fetch(base + `/api/artifacts/${artifactId}`);
+    const goneArtType = (goneArt.headers.get("content-type") || "").toLowerCase();
+    await goneArt.text();
+    if (goneArt.status !== 404 || !goneArtType.includes("application/json")) {
+      fail(`GET /api/artifacts/${artifactId} after DELETE of run ${voiceRunId} -> ${goneArt.status} ${goneArtType} (expected 404 JSON: run artifacts are removed with the run)`);
+      return 1;
+    }
+    console.log(`ok   audio run ${voiceRunId} "${voicePipeline.name}" succeeded -> ${artifactId} (${artBuf.length} bytes audio/wav RIFF), DELETE run removes it (artifact 404 JSON)`);
+  } else {
+    console.log("skip no builtin starter with a tts step found");
+  }
+
   await cleanup();
   console.log("smoke: PASS");
   return 0;
