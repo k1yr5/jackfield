@@ -243,6 +243,85 @@ async function main() {
   }
   console.log(`ok   PUT /api/healthz 405 Allow: ${notAllowedAllow}`);
 
+  // SPEC §8: uploads take a raw body with the file's own content type and artifacts come back
+  // as the same bytes with the download headers; unsupported types are refused with 415 JSON.
+  const wav = Buffer.alloc(52);
+  wav.write("RIFF", 0, "ascii");
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8, "ascii");
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24);
+  wav.writeUInt32LE(16000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36, "ascii");
+  wav.writeUInt32LE(wav.length - 44, 40);
+  const uploadRes = await fetch(base + "/api/uploads?name=" + encodeURIComponent("smoke clip.wav"), {
+    method: "POST",
+    headers: { "Content-Type": "audio/wav" },
+    body: wav,
+  });
+  const uploadBody = await uploadRes.text();
+  let uploaded = null;
+  try { uploaded = JSON.parse(uploadBody).artifact; } catch { /* reported below */ }
+  if (uploadRes.status !== 201 || !uploaded || !/^art_[0-9a-f]+$/.test(uploaded.id || "") || uploaded.kind !== "upload" || uploaded.mime !== "audio/wav" || uploaded.name !== "smoke clip.wav" || uploaded.bytes !== wav.length || !/^[0-9a-f]{64}$/.test(uploaded.sha256 || "") || uploaded.url !== `/api/artifacts/${uploaded.id}`) {
+    fail(`POST /api/uploads -> ${uploadRes.status} ${uploadBody.slice(0, 200)} (expected 201 upload artifact for "smoke clip.wav")`);
+    return 1;
+  }
+  const served = await fetch(base + uploaded.url);
+  const servedBytes = Buffer.from(await served.arrayBuffer());
+  const servedHeaders = served.headers;
+  if (served.status !== 200 || !servedBytes.equals(wav)) {
+    fail(`GET ${uploaded.url} -> ${served.status} (${servedBytes.length} bytes, expected the ${wav.length} uploaded bytes)`);
+    return 1;
+  }
+  if ((servedHeaders.get("content-type") || "").toLowerCase() !== "audio/wav" || servedHeaders.get("content-length") !== String(wav.length)) {
+    fail(`GET ${uploaded.url} headers content-type="${servedHeaders.get("content-type")}" content-length="${servedHeaders.get("content-length")}"`);
+    return 1;
+  }
+  const cache = (servedHeaders.get("cache-control") || "").toLowerCase();
+  const inlineDisp = servedHeaders.get("content-disposition") || "";
+  if (cache !== "private, max-age=3600" || inlineDisp !== 'inline; filename="smoke clip.wav"') {
+    fail(`GET ${uploaded.url} headers cache-control="${cache}" content-disposition="${inlineDisp}"`);
+    return 1;
+  }
+  const dlRes = await fetch(base + uploaded.url + "?download=1");
+  await dlRes.arrayBuffer();
+  const dlDisp = dlRes.headers.get("content-disposition") || "";
+  if (dlRes.status !== 200 || dlDisp !== 'attachment; filename="smoke clip.wav"') {
+    fail(`GET ${uploaded.url}?download=1 -> ${dlRes.status} content-disposition="${dlDisp}" (expected attachment)`);
+    return 1;
+  }
+  const badUpload = await fetch(base + "/api/uploads?name=smoke.html", { method: "POST", headers: { "Content-Type": "text/html" }, body: "<script>alert(1)</script>" });
+  const badUploadBody = await badUpload.text();
+  let badUploadJson = null;
+  try { badUploadJson = JSON.parse(badUploadBody); } catch { /* not JSON */ }
+  if (badUpload.status !== 415 || !badUploadJson || typeof badUploadJson.error !== "string") {
+    fail(`POST /api/uploads (text/html) -> ${badUpload.status} ${badUploadBody.slice(0, 120)} (expected 415 JSON {error})`);
+    return 1;
+  }
+  const missingArtifact = await fetch(base + "/api/artifacts/art_smokedoesnotexist");
+  const missingArtifactType = (missingArtifact.headers.get("content-type") || "").toLowerCase();
+  await missingArtifact.text();
+  if (missingArtifact.status !== 404 || !missingArtifactType.includes("application/json")) {
+    fail(`GET /api/artifacts/art_smokedoesnotexist -> ${missingArtifact.status} ${missingArtifactType} (expected 404 JSON)`);
+    return 1;
+  }
+  console.log(`ok   upload -> ${uploaded.id} (${wav.length} bytes audio/wav), inline/download headers and 415/404 replies`);
+
+  // SPEC §8: POST /api/runs refuses an unknown pipeline with 404 and a missing required input
+  // with 400 whose message names the input label; neither may create a run.
+  const unknownRun = await fetch(base + "/api/runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pipelineId: "pip_smokedoesnotexist", inputs: {} }) });
+  const unknownRunBody = await unknownRun.text();
+  let unknownRunJson = null;
+  try { unknownRunJson = JSON.parse(unknownRunBody); } catch { /* not JSON */ }
+  if (unknownRun.status !== 404 || !unknownRunJson || typeof unknownRunJson.error !== "string") {
+    fail(`POST /api/runs (unknown pipeline) -> ${unknownRun.status} ${unknownRunBody.slice(0, 120)} (expected 404 JSON {error})`);
+    return 1;
+  }
+
   // SPEC §8: GET /api/stream is SSE - `event: hello` on connect, then one `run` event per
   // run change. Open the stream before the run starts so the final event cannot be missed.
   const sseAbort = new AbortController();
@@ -300,6 +379,18 @@ async function main() {
   if (!pipeline) {
     fail("no text-input starter pipeline found in /api/state");
     return 1;
+  }
+  // A required input with no default must be refused by name before any run row is created.
+  const requiredInput = pipeline.inputs.find((inp) => inp && inp.required !== false && !(inp.default !== undefined && inp.default !== null && String(inp.default).length));
+  if (requiredInput) {
+    const missingInput = await fetch(base + "/api/runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pipelineId: pipeline.id, inputs: {} }) });
+    const missingInputBody = await missingInput.text();
+    let missingInputJson = null;
+    try { missingInputJson = JSON.parse(missingInputBody); } catch { /* not JSON */ }
+    if (missingInput.status !== 400 || !missingInputJson || typeof missingInputJson.error !== "string" || !missingInputJson.error.includes(requiredInput.label || requiredInput.key)) {
+      fail(`POST /api/runs (missing "${requiredInput.label || requiredInput.key}") -> ${missingInput.status} ${missingInputBody.slice(0, 160)} (expected 400 naming the input)`);
+      return 1;
+    }
   }
   const inputs = {};
   for (const inp of pipeline.inputs) {
