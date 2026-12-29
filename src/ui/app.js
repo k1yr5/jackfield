@@ -2383,7 +2383,8 @@
           runCacheOrder.push(run.id);
           upsertRunSummary(summarizeRun(run));
           if (editor.key === key && currentRoute && currentRoute.name === "editor") renderRunStatus();
-          toast("Run started.", "ok");
+          // No run-start toast here: the route change to the run detail clears it in the
+          // same turn, so the run page itself (QUEUED, then live step status) is the feedback.
           location.hash = "#/runs/" + encodeURIComponent(run.id);
         } else {
           toast("The server did not return a run.", "error");
