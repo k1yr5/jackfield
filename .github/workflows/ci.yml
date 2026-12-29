@@ -790,6 +790,30 @@ jobs:
           test -z "$(find "$tmp/gnu" -name '*.tmp.*' -print)"
           echo "installer: wget fallback (GNU --https-only, BusyBox plain, failed download) OK"
 
+      - name: Verify the systemd unit with systemd-analyze
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The regex checks above only prove the hardening keys are spelled as intended. Parse the
+          # shipped unit with systemd's own verifier as well, so an unknown directive, a bad value
+          # or a wrong path fails here instead of on a user's server. verify checks that the paths
+          # the unit names exist (ExecStart binary, WorkingDirectory, the jackfield user and its
+          # data directory), so first stage the same layout the unit header documents.
+          if ! command -v systemd-analyze >/dev/null 2>&1; then
+            echo "::error::systemd-analyze is missing on this runner; cannot verify packaging/jackfield.service"
+            exit 1
+          fi
+          systemd-analyze --version | head -n 1
+          sudo useradd --system --user-group --home-dir /var/lib/jackfield --shell /usr/sbin/nologin jackfield
+          sudo install -d -m 0755 /opt/jackfield
+          sudo install -m 0755 jackfield.js /opt/jackfield/jackfield.js
+          sudo install -d -o jackfield -g jackfield -m 0750 /var/lib/jackfield
+          sudo ln -sf "$(command -v node)" /usr/bin/node
+          # verify exits non-zero on any error in this unit (parse failure, missing executable,
+          # unknown user, bad directive value); clean runs print nothing.
+          systemd-analyze verify packaging/jackfield.service
+          echo "systemd unit: systemd-analyze verify OK"
+
   installer:
     name: Installer end-to-end
     runs-on: ubuntu-latest
