@@ -1538,14 +1538,34 @@ jobs:
             echo "::error::compose container root filesystem is not read-only"
             exit 1
           fi
-          # The /tmp tmpfs is explicitly size-bounded (compose: /tmp:size=64m,mode=1777). The
-          # inspect probe prints "<path> <options>" lines, e.g. "/tmp size=64m,mode=1777".
-          tmpfs_opts="$(docker inspect --format '{{range $path, $opts := .HostConfig.Tmpfs}}{{println $path $opts}}{{end}}' "$cid")"
-          if ! printf '%s\n' "$tmpfs_opts" | grep -q '^/tmp .*size=64m'; then
-            echo "::error::compose /tmp tmpfs is missing or not size-bounded to 64m: $tmpfs_opts"
-            exit 1
-          fi
-          docker inspect --format '{{range .Mounts}}{{.Type}} {{.Destination}}{{"\n"}}{{end}}' "$cid" | grep -qx 'volume /data'
+          # /tmp must be a size-bounded tmpfs (compose: /tmp:size=64m,mode=1777). Docker reports a
+          # tmpfs either in HostConfig.Tmpfs (docker run --tmpfs: "/tmp" -> "size=64m,mode=1777")
+          # or, with newer Compose versions that turn `tmpfs:` into a mount, as a tmpfs entry in
+          # Mounts. Accept both shapes, report exactly what was found when neither carries the cap
+          # (a silent grep failure hid the reason in the past), and require the explicit 64m size
+          # so the memory-backed /tmp can never grow without bound.
+          docker inspect "$cid" >compose-inspect.json
+          cat >tmpfs-check.cjs <<'NODE'
+          const c = JSON.parse(require('fs').readFileSync('compose-inspect.json', 'utf8'))[0];
+          const map = (c.HostConfig && c.HostConfig.Tmpfs) || {};
+          const hasHost = Object.prototype.hasOwnProperty.call(map, '/tmp');
+          const fromHost = hasHost ? String(map['/tmp'] || '') : '';
+          const mounts = (c.Mounts || []).filter((m) => m && m.Type === 'tmpfs' && m.Destination === '/tmp');
+          const fromMounts = mounts.map((m) => m.Options || '').join(' ');
+          const where = hasHost ? 'HostConfig.Tmpfs' : mounts.length > 0 ? 'Mounts' : 'missing';
+          const opts = (fromHost + ' ' + fromMounts).split(/[,\s]+/).filter(Boolean);
+          if (where === 'missing') {
+            console.log('tmpfs-check: compose stack has no tmpfs at /tmp (checked HostConfig.Tmpfs and Mounts)');
+            process.exit(1);
+          }
+          if (!opts.some((o) => o === 'size=64m' || o === 'size=67108864')) {
+            console.log(`tmpfs-check: compose /tmp tmpfs (${where}) is not size-bounded to 64m: '${opts.join(',')}'`);
+            process.exit(1);
+          }
+          console.log(`compose: /tmp tmpfs reported via ${where}, 64m size cap present (${opts.join(',')})`);
+          NODE
+          node tmpfs-check.cjs
+          docker inspect --format '{{range .Mounts}}{{.Type}} {{.Destination}}{{"\n"}}{{end}}' "$cid" | grep -qx 'volume /data' || { echo "::error::compose container has no volume mounted at /data"; exit 1; }
           # The read-only root filesystem is real for the node user: /tmp is writable, but its own
           # home directory (writable in the bare image) is not.
           if ! docker exec "$cid" sh -c 'touch /tmp/jackfield-probe && rm /tmp/jackfield-probe && ! touch /home/node/jackfield-probe 2>/dev/null'; then
