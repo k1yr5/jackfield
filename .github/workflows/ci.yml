@@ -53,6 +53,15 @@ jobs:
           set -euo pipefail
           sh -n scripts/install.sh
           test -x scripts/install.sh
+          # ShellCheck is preinstalled on GitHub-hosted Ubuntu runners: catch quoting, portability
+          # and redirection mistakes that `sh -n` cannot see. The installer is kept warning-clean
+          # (severity=style), so any new finding fails here instead of shipping to users.
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck --shell=sh --severity=style scripts/install.sh
+            echo "installer: shellcheck clean (POSIX sh, severity style)"
+          else
+            echo "::warning::shellcheck is not installed on this runner; skipping scripts/install.sh lint"
+          fi
           docker compose -f docker-compose.yml config --quiet
           grep -q '^USER node$' Dockerfile
           grep -q '^VOLUME /data$' Dockerfile
