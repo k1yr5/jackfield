@@ -243,6 +243,59 @@ async function main() {
   }
   console.log(`ok   PUT /api/healthz 405 Allow: ${notAllowedAllow}`);
 
+  // SPEC §8: GET /api/stream is SSE - `event: hello` on connect, then one `run` event per
+  // run change. Open the stream before the run starts so the final event cannot be missed.
+  const sseAbort = new AbortController();
+  const sseRes = await fetch(base + "/api/stream", { signal: sseAbort.signal, headers: { Accept: "text/event-stream" } });
+  const sseType = (sseRes.headers.get("content-type") || "").toLowerCase();
+  if (sseRes.status !== 200 || !sseType.includes("text/event-stream")) {
+    await sseRes.body?.cancel().catch(() => {});
+    fail(`GET /api/stream -> ${sseRes.status} ${sseType || "(no content-type)"} (expected 200 text/event-stream)`);
+    return 1;
+  }
+  const sseReader = sseRes.body.getReader();
+  const sseDecoder = new TextDecoder();
+  const sseEvents = [];
+  let sseBuffer = "";
+  const ssePump = (async () => {
+    try {
+      for (;;) {
+        const { value, done } = await sseReader.read();
+        if (done) break;
+        sseBuffer += sseDecoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+        let cut;
+        while ((cut = sseBuffer.indexOf("\n\n")) !== -1) {
+          const block = sseBuffer.slice(0, cut);
+          sseBuffer = sseBuffer.slice(cut + 2);
+          const event = (block.match(/^event: ?(.*)$/m) || [])[1] || "message";
+          const data = block.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+          sseEvents.push({ event, data });
+        }
+      }
+    } catch {
+      // Aborted by the caller once the assertions below are done.
+    }
+  })();
+  async function waitForSse(predicate, timeoutMs, what) {
+    const until = Date.now() + timeoutMs;
+    while (Date.now() < until) {
+      const hit = sseEvents.find(predicate);
+      if (hit) return hit;
+      await sleep(25);
+    }
+    fail(`GET /api/stream did not deliver ${what} within ${timeoutMs} ms (saw: ${sseEvents.map((e) => e.event).join(", ") || "nothing"})`);
+    return null;
+  }
+  const helloEvent = await waitForSse((e) => e.event === "hello", 3000, "event: hello");
+  if (!helloEvent) return 1;
+  let hello = null;
+  try { hello = JSON.parse(helloEvent.data); } catch { /* reported below */ }
+  if (!hello || typeof hello.version !== "string" || hello.mode !== "demo") {
+    fail(`event: hello carried unexpected data: ${helloEvent.data.slice(0, 200)} (expected {version, mode:"demo"})`);
+    return 1;
+  }
+  console.log(`ok   GET /api/stream event: hello version=${hello.version} mode=${hello.mode}`);
+
   const pipeline = pickTextPipeline(state.pipelines);
   if (!pipeline) {
     fail("no text-input starter pipeline found in /api/state");
@@ -288,6 +341,23 @@ async function main() {
     fail(`run ${runId} is missing from GET /api/runs?pipelineId=${pipeline.id}`);
     return 1;
   }
+  const finalEvent = await waitForSse((e) => {
+    if (e.event !== "run") return false;
+    try { const data = JSON.parse(e.data); return data && data.id === runId && data.status === "succeeded"; } catch { return false; }
+  }, 5000, `a run event for ${runId} with status "succeeded"`);
+  if (!finalEvent) return 1;
+  const finalData = JSON.parse(finalEvent.data);
+  if (!finalData.output || finalData.output.kind !== run.output.kind || (finalData.steps || []).length !== steps.length) {
+    fail(`final SSE run event for ${runId} does not match GET /api/runs/:id (output=${JSON.stringify(finalData.output)} steps=${(finalData.steps || []).length})`);
+    return 1;
+  }
+  const runEventCount = sseEvents.filter((e) => {
+    if (e.event !== "run") return false;
+    try { return JSON.parse(e.data).id === runId; } catch { return false; }
+  }).length;
+  sseAbort.abort();
+  await Promise.race([ssePump, sleep(1000)]);
+  console.log(`ok   GET /api/stream sent hello + ${runEventCount} run events for ${runId}, final status succeeded`);
   console.log(`ok   run ${runId} "${pipeline.name}" succeeded (${steps.length} steps, ${run.durationMs ?? "?"} ms, output=${run.output.kind})`);
 
   await cleanup();
