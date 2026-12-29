@@ -718,7 +718,9 @@
     }
     if (pendingPrefill && !(route.name === "editor" && route.id === pendingPrefill.pipelineId)) pendingPrefill = null;
     if (focusRunFor && !(route.name === "editor" && route.id === focusRunFor)) focusRunFor = null;
+    var leavingEditor = currentRoute && currentRoute.name === "editor" && route.name !== "editor";
     currentRoute = route;
+    if (leavingEditor) resetRunStatus();
     if (!initial) {
       try {
         window.scrollTo(0, 0);
@@ -2260,6 +2262,10 @@
     );
   }
 
+  function resetRunStatus() {
+    if (els.runStatus) clear(els.runStatus);
+  }
+
   function renderRunStatus(errorMessage) {
     if (!els.runStatus) return;
     clear(els.runStatus);
@@ -2353,7 +2359,7 @@
           runCache[run.id] = run;
           runCacheOrder.push(run.id);
           upsertRunSummary(summarizeRun(run));
-          if (editor.key === key) renderRunStatus();
+          if (editor.key === key && currentRoute && currentRoute.name === "editor") renderRunStatus();
           toast("Run started.", "ok");
           location.hash = "#/runs/" + encodeURIComponent(run.id);
         } else {
@@ -2364,7 +2370,7 @@
         editor.pending.run = false;
         if (editor.key === key) {
           updateEditorButtons();
-          renderRunStatus(err.message);
+          if (currentRoute && currentRoute.name === "editor") renderRunStatus(err.message);
         }
         toast(err.message, "error");
       }
