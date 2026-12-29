@@ -53,7 +53,11 @@ EXPOSE 4340
 # - No JACKFIELD_TOKEN: the CLI creates a token at startup, so an unauthenticated /api/healthz
 #   answers 401. A 401 proves the HTTP server is up and answering; a stopped server fails both
 #   probes.
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+# --timeout is 10s on purpose: every probe request gives up after 2.5s and the cookie fallback
+# makes up to three sequential requests (probe with header, cookie exchange, probe with cookie),
+# so a 3s Docker timeout would kill the script before its own timeouts finished. 10s covers the
+# worst case (~7.5s) and still fits comfortably inside the 30s interval.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
   CMD ["node", "-e", "const http=require('http');const token=process.env.JACKFIELD_TOKEN||'';const done=ok=>process.exit(ok?0:1);const healthy=body=>{try{const d=JSON.parse(body);return Boolean(d&&d.ok===true&&d.name==='jackfield')}catch{return false}};const request=(path,headers,cb)=>{let req;try{req=http.get({host:'127.0.0.1',port:4340,path,headers},res=>{let body='';res.setEncoding('utf8');res.on('data',c=>{body+=c});res.on('end',()=>cb(res,body))})}catch{cb(null,'');return}req.setTimeout(2500,()=>{req.destroy();process.exit(1)});req.on('error',()=>process.exit(1))};const login=()=>request('/?token='+encodeURIComponent(token),{},res=>{const raw=res&&res.headers&&res.headers['set-cookie'];const pair=raw&&raw.map(c=>c.split(';')[0]).find(c=>c.startsWith('jf_token='));if(!pair){done(false);return}request('/api/healthz',{Cookie:pair},(r,b)=>done(Boolean(r&&r.statusCode===200&&healthy(b))))});if(!token){request('/api/healthz',{},res=>done(Boolean(res&&res.statusCode===401)))}else{request('/api/healthz',{'X-Jackfield-Token':token},(res,body)=>{if(res&&res.statusCode===200&&healthy(body))done(true);else login()})}"]
 
 # The base image ships a docker-entrypoint wrapper meant for root-to-node privilege dropping.

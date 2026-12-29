@@ -93,6 +93,8 @@ jobs:
           need(compose, /^\s+-\s+no-new-privileges:true\s*$/m, 'compose: no-new-privileges');
           need(compose, /^\s+cap_drop:\s*\n\s+-\s+ALL\s*$/m, 'compose: cap_drop ALL');
           need(compose, /^\s+restart:\s+unless-stopped\s*$/m, 'compose: restart unless-stopped');
+          need(compose, /^\s+init:\s+true\s*$/m, 'compose: init: true');
+          need(compose, /^\s+stop_grace_period:\s+10s\s*$/m, 'compose: stop_grace_period 10s');
           need(compose, /^\s+read_only:\s+true\s*$/m, 'compose: read-only root filesystem');
           need(compose, /^\s+logging:\s*$/m, 'compose: logging block');
           need(compose, /^\s+driver:\s+json-file\s*$/m, 'compose: json-file log driver');
@@ -163,6 +165,15 @@ jobs:
             } catch (err) {
               problems.push(`Dockerfile: HEALTHCHECK probe is not valid JSON/JavaScript (${err.message})`);
             }
+          }
+
+          // Docker's own healthcheck timeout must leave room for the probe's worst case: each
+          // request gives up after 2.5s and the cookie fallback makes three sequential requests
+          // (header probe, cookie exchange, cookie probe), so anything under 8s lets Docker kill
+          // the script before its own timeouts can report a verdict.
+          const hcTimeout = (dockerfile.match(/^HEALTHCHECK\b[^\n]*--timeout=(\d+)s\b/m) || [])[1];
+          if (!hcTimeout || Number(hcTimeout) < 8) {
+            problems.push('Dockerfile: HEALTHCHECK --timeout must be at least 8s so the three-request cookie fallback (2.5s each) can finish before Docker kills the probe');
           }
 
           // Cross-directive consistency in the unit: a changed --data directory or install path
@@ -1353,6 +1364,15 @@ jobs:
           fi
           docker inspect --format '{{json .HostConfig.CapDrop}}' "$cid" | grep -q '"ALL"'
           docker inspect --format '{{json .HostConfig.SecurityOpt}}' "$cid" | grep -q 'no-new-privileges'
+          restart_policy="$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$cid")"
+          if [ "$restart_policy" != "unless-stopped" ]; then
+            echo "::error::compose container restart policy is '$restart_policy', expected unless-stopped"
+            exit 1
+          fi
+          if [ "$(docker inspect --format '{{.HostConfig.Init}}' "$cid")" != "true" ]; then
+            echo "::error::compose container is not running with an init process (init: true)"
+            exit 1
+          fi
           # Read-only root filesystem with a tmpfs at /tmp; /data is the only persistent writable path.
           if [ "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$cid")" != "true" ]; then
             echo "::error::compose container root filesystem is not read-only"
@@ -1450,4 +1470,34 @@ jobs:
             docker compose -p "$project" logs || true
             exit 1
           fi
+          # Restart policy: killing the container (unlike `docker stop`) must make Docker bring it
+          # back as the same container with the same token and the same /data volume, so the
+          # pipeline created above is served again without any manual step.
+          docker kill "$cid" >/dev/null
+          restarted=0
+          for _ in $(seq 1 40); do
+            count="$(docker inspect --format '{{.RestartCount}}' "$cid" 2>/dev/null || echo 0)"
+            code="$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/healthz" 2>/dev/null || true)"
+            if [ "${count:-0}" -ge 1 ] && [ "$code" = "401" ]; then
+              restarted=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$restarted" -ne 1 ]; then
+            echo "::error::compose container did not come back after docker kill (restart count ${count:-?}, last HTTP $code)"
+            docker inspect --format '{{json .State}}' "$cid" || true
+            docker compose -p "$project" logs || true
+            exit 1
+          fi
+          code="$(curl -sS -o compose-restarted.json -w '%{http_code}' -H "X-Jackfield-Token: $token" \
+            "$base/api/pipelines/$compose_pipeline_id" 2>/dev/null || true)"
+          if [ "$code" != "200" ] \
+            || ! jq -e '.pipeline.name == "CI compose run probe"' compose-restarted.json >/dev/null 2>&1; then
+            echo "::error::pipeline $compose_pipeline_id was not served after the container restarted (HTTP $code)"
+            cat compose-restarted.json 2>/dev/null || true
+            docker compose -p "$project" logs || true
+            exit 1
+          fi
+          echo "compose: restart unless-stopped brought the container back after docker kill (restart count $count) and pipeline $compose_pipeline_id is still served"
           echo "compose: healthy on 127.0.0.1:4340, 401 without token, 200 with X-Jackfield-Token from .env, user node, cap_drop ALL, no-new-privileges, volume at /data, upload $upload_id stored and read back, run $run_id succeeded"
