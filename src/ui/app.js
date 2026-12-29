@@ -75,6 +75,7 @@
   var focusRunFor = null;
   var loadSeq = 0;
   var toastTimer = null;
+  var toastCarryHash = null;
 
   var editor = {
     key: null,
@@ -370,6 +371,15 @@
 
   // ------------------------------------------------------------------ UI helpers
 
+  function clearToast() {
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = null;
+    if (els.toast) {
+      els.toast.textContent = "";
+      els.toast.className = "toast";
+    }
+  }
+
   function toast(message, kind) {
     if (!els.toast) return;
     if (toastTimer) clearTimeout(toastTimer);
@@ -386,6 +396,12 @@
         els.toast.className = "toast";
       }
     }, kind === "error" || kind === "warn" ? 6500 : 4000);
+  }
+
+  // Confirmation toasts that accompany a route change (created, duplicated, deleted).
+  function toastForRoute(hash, message, kind) {
+    toastCarryHash = hash;
+    toast(message, kind);
   }
 
   function setBtnBusy(btn, busy, busyLabel) {
@@ -716,6 +732,9 @@
       location.replace("#/desk");
       return;
     }
+    var keepToast = !!toastTimer && toastCarryHash !== null && toastCarryHash === location.hash;
+    toastCarryHash = null;
+    if (toastTimer && !keepToast) clearToast();
     if (pendingPrefill && !(route.name === "editor" && route.id === pendingPrefill.pipelineId)) pendingPrefill = null;
     if (focusRunFor && !(route.name === "editor" && route.id === focusRunFor)) focusRunFor = null;
     var leavingEditor = currentRoute && currentRoute.name === "editor" && route.name !== "editor";
@@ -1136,7 +1155,7 @@
           toast("The server did not return the new pipeline.", "error");
           return;
         }
-        toast('Created "' + p.name + '".', "ok");
+        toastForRoute("#/pipelines/" + encodeURIComponent(p.id), 'Created "' + p.name + '".', "ok");
         loadState({ silent: true, quiet: true });
         location.hash = "#/pipelines/" + encodeURIComponent(p.id);
       },
@@ -2590,7 +2609,7 @@
           toast("The server did not return the copy.", "error");
           return;
         }
-        toast('Duplicated as "' + copy.name + '".', "ok");
+        toastForRoute("#/pipelines/" + encodeURIComponent(copy.id), 'Duplicated as "' + copy.name + '".', "ok");
         loadState({ silent: true, quiet: true });
         location.hash = "#/pipelines/" + encodeURIComponent(copy.id);
       },
@@ -2612,7 +2631,7 @@
     updateEditorButtons();
     apiSend("DELETE", "/api/pipelines/" + encodeURIComponent(id)).then(
       function () {
-        toast('Deleted "' + name + '".', "ok");
+        toastForRoute("#/pipelines", 'Deleted "' + name + '".', "ok");
         if (editor.key === key) {
           editor.key = null;
           editor.id = null;
