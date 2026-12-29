@@ -512,7 +512,20 @@ describe("single-file bundle jackfield.js", { skip }, () => {
     });
     try {
       const { url } = await waitForUrl(state);
-      await sleep(300);
+      // The banner can print a moment before the socket accepts connections; wait until it answers.
+      const ready = await waitFor(
+        async () => {
+          try {
+            const probe = await fetch(`${url}/api/healthz`);
+            await probe.arrayBuffer();
+            return probe.status;
+          } catch {
+            return null;
+          }
+        },
+        { timeout: 10000, interval: 100, label: "remote-bind server to accept connections" }
+      );
+      assert.equal(ready, 401, "unauthenticated API call must be 401 in token mode");
       const match = state.out.match(/\?token=([A-Za-z0-9_-]+)/);
       assert.ok(match, `banner should print the one-time URL with ?token= for a non-loopback bind: ${state.out}`);
       const token = match[1];

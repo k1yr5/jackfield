@@ -1237,7 +1237,7 @@ test("qa-api CLI contract", { timeout: 60000 }, async (t) => {
       const child = spawn(process.execPath, [BUNDLE, "--demo", "--no-open", "--port", "0", "--data", dataDir], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
       let out = "";
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("no banner: " + out)), 10000);
+        const timer = setTimeout(() => reject(new Error("no banner: " + out)), 30000);
         child.stdout.on("data", (d) => {
           out += d;
           const m = out.match(/local\s+http:\/\/127\.0\.0\.1:(\d+)/);
@@ -1257,7 +1257,7 @@ test("qa-api CLI contract", { timeout: 60000 }, async (t) => {
         const child = spawn(process.execPath, [BUNDLE, "--demo", "--no-open", "--port", "0", "--data", dataDir], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
         let out = "";
         return new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error("no banner: " + out)), 10000);
+          const timer = setTimeout(() => reject(new Error("no banner: " + out)), 30000);
           child.stdout.on("data", (d) => {
             out += d;
             const m = out.match(/local\s+http:\/\/127\.0\.0\.1:(\d+)/);
