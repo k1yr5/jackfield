@@ -7,6 +7,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -185,6 +186,49 @@ async function main() {
     }
     console.log(`ok   GET ${pathname} (${body.length} bytes)`);
   }
+
+  // The served UI must be the bytes of the current generated bundle (src/ui/bundle.js), so a
+  // stale jackfield.js cannot pass smoke with an old page or stylesheet.
+  const bundle = createRequire(import.meta.url)(path.join(ROOT, "src", "ui", "bundle.js"));
+  const expectedBodies = [
+    ["/", bundle.html],
+    ["/assets/app.js", bundle.js],
+    ["/assets/app.css", bundle.css],
+    ["/assets/icon.svg", bundle.icon],
+  ];
+  for (const [pathname, expected] of expectedBodies) {
+    const { body } = await get(pathname);
+    if (body !== String(expected)) {
+      fail(`GET ${pathname} (${Buffer.byteLength(body)} bytes) differs from src/ui/bundle.js (${Buffer.byteLength(String(expected))} bytes) - rebuild jackfield.js`);
+      return 1;
+    }
+  }
+  console.log("ok   served page and assets match src/ui/bundle.js");
+
+  // SPEC §8: favicon is 204, unknown /api/* is 404 JSON {error}, unknown pages are 404 text/plain.
+  const fav = await fetch(base + "/favicon.ico", { redirect: "manual" });
+  await fav.text();
+  if (fav.status !== 204) {
+    fail(`GET /favicon.ico -> ${fav.status} (expected 204)`);
+    return 1;
+  }
+  const missingApi = await fetch(base + "/api/smoke-does-not-exist");
+  const missingApiType = (missingApi.headers.get("content-type") || "").toLowerCase();
+  const missingApiBody = await missingApi.text();
+  let missingApiJson = null;
+  try { missingApiJson = JSON.parse(missingApiBody); } catch { /* not JSON */ }
+  if (missingApi.status !== 404 || !missingApiType.includes("application/json") || !missingApiJson || typeof missingApiJson.error !== "string") {
+    fail(`GET /api/smoke-does-not-exist -> ${missingApi.status} ${missingApiType} ${missingApiBody.slice(0, 120)} (expected 404 JSON {error})`);
+    return 1;
+  }
+  const missingPage = await fetch(base + "/smoke-does-not-exist");
+  const missingPageType = (missingPage.headers.get("content-type") || "").toLowerCase();
+  await missingPage.text();
+  if (missingPage.status !== 404 || !missingPageType.includes("text/plain")) {
+    fail(`GET /smoke-does-not-exist -> ${missingPage.status} ${missingPageType} (expected 404 text/plain)`);
+    return 1;
+  }
+  console.log("ok   /favicon.ico 204, unknown API 404 JSON, unknown page 404 text/plain");
 
   const pipeline = pickTextPipeline(state.pipelines);
   if (!pipeline) {
