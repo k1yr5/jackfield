@@ -3325,7 +3325,7 @@
         renderDiscoverResult(data);
         var found = data && Array.isArray(data.found) ? data.found : [];
         if (data && data.notice) {
-          toast(String(data.notice), undefined);
+          toast(String(data.notice), "warn");
         } else if (!found.length) {
           toast("No local engines answered on the usual ports.", undefined);
         } else {
