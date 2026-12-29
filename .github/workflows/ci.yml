@@ -837,6 +837,9 @@ jobs:
       # needs nothing beyond curl, sha256sum and a POSIX shell.
       - name: Install the published bundle for real and run it
         shell: bash
+        env:
+          # The commit under test: a pull request's head commit, or this push's commit.
+          SOURCE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           tmp="$(mktemp -d)"
@@ -854,18 +857,54 @@ jobs:
 
           # 1. Plain install to an explicit destination: executable 0755, bundle verified by its
           #    own --version output, and no temp files left next to the installed copy.
-          if ! DEST="$tmp/bin/jackfield" sh scripts/install.sh >"$tmp/install.out" 2>&1; then
+          #    The installer is pointed at the commit under test when raw.githubusercontent.com
+          #    serves it (VERSION accepts a commit SHA like any other ref), so a pull request
+          #    exercises its own jackfield.js and installer together instead of whatever is on main.
+          #    Fresh pushes can lag a few seconds behind raw and fork commits are not served from
+          #    this repository at all, so retry briefly and fall back to main with a warning.
+          source_ref="${SOURCE_REF:-main}"
+          [ -n "$source_ref" ] || source_ref=main
+          commit_bundle=0
+          installed=0
+          if [ "$source_ref" != "main" ]; then
+            commit_bundle=1
+            for _ in 1 2 3 4 5 6; do
+              if VERSION="$source_ref" DEST="$tmp/bin/jackfield" sh scripts/install.sh >"$tmp/install.out" 2>&1; then
+                installed=1
+                break
+              fi
+              sleep 5
+            done
+            if [ "$installed" -ne 1 ]; then
+              echo "::warning::raw.githubusercontent.com is not serving $source_ref/jackfield.js (fresh push or fork commit); testing the bundle on main instead"
+              source_ref=main
+              commit_bundle=0
+            fi
+          fi
+          if [ "$installed" -ne 1 ]; then
+            if VERSION="$source_ref" DEST="$tmp/bin/jackfield" sh scripts/install.sh >"$tmp/install.out" 2>&1; then
+              installed=1
+            fi
+          fi
+          if [ "$installed" -ne 1 ]; then
             cat "$tmp/install.out"
             echo "::error::scripts/install.sh failed against the real download"
             exit 1
           fi
           cat "$tmp/install.out"
-          grep -qF 'Downloading https://raw.githubusercontent.com/k1yr5/jackfield/main/jackfield.js' "$tmp/install.out"
+          grep -qF 'Downloading https://raw.githubusercontent.com/k1yr5/jackfield/' "$tmp/install.out"
+          grep -qF "/$source_ref/jackfield.js" "$tmp/install.out"
           grep -qF "Verified bundle: $expected_version" "$tmp/install.out"
           grep -qF 'Next steps:' "$tmp/install.out"
           test -x "$tmp/bin/jackfield"
           test "$(stat -c '%a' "$tmp/bin/jackfield")" = "755"
           test -z "$(find "$tmp/bin" -name '*.tmp.*' -print)"
+          if [ "$commit_bundle" -eq 1 ]; then
+            # The bundle the installer serves for this commit is byte-identical to the one in the
+            # checkout: a stale or mismatched jackfield.js on the branch fails here.
+            cmp "$tmp/bin/jackfield" jackfield.js
+            echo "installed bundle is byte-identical to this commit's jackfield.js (source $source_ref)"
+          fi
 
           # 2. The installed file runs on its own (#!/usr/bin/env node) with no checkout around it.
           installed_version="$(cd "$tmp" && "$tmp/bin/jackfield" --version)"
