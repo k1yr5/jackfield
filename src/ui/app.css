@@ -113,7 +113,7 @@ code, pre, .mono { font-family: var(--font-mono); }
 .view-head h2 { font-size: clamp(1.4rem, 2.4vw, 1.9rem); margin-bottom: 4px; }
 .meta { color: var(--faint); font-family: var(--font-mono); font-size: 0.76rem; }
 .crumbs { margin-bottom: 8px; font-size: 0.84rem; font-weight: 650; }
-.crumbs a { text-decoration: none; color: var(--muted); }
+.crumbs a { text-decoration: none; color: var(--muted); padding: 4px 3px; margin: -4px -3px; }
 .crumbs a:hover { color: var(--ink); }
 .view-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
@@ -145,8 +145,9 @@ code, pre, .mono { font-family: var(--font-mono); }
 .panel { padding: 18px 20px 20px; margin-bottom: 16px; }
 .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; margin-bottom: 12px; flex-wrap: wrap; }
 .panel-head h2, .panel-head h3 { font-size: 1.08rem; letter-spacing: -0.015em; }
-.panel-link { font-size: 0.82rem; font-weight: 700; color: var(--muted); text-decoration: none; border-bottom: 1.5px dotted var(--line-strong); padding-bottom: 1px; white-space: nowrap; }
+.panel-link { font-size: 0.82rem; font-weight: 700; color: var(--muted); text-decoration: none; border-bottom: 1.5px dotted var(--line-strong); padding: 2px 4px; margin: -2px -4px -1px; white-space: nowrap; }
 .panel-link:hover { color: var(--orange-deep); border-color: var(--orange-deep); }
+.run-actions .hint a { padding: 4px 3px; margin: -4px -3px; }
 .hint { color: var(--muted); font-size: 0.82rem; margin-top: 3px; line-height: 1.45; }
 .hint code, .empty code, .lead code { background: var(--grey-soft); border-radius: 4px; padding: 1px 5px; font-size: 0.82em; }
 .placeholder { color: var(--faint); font-size: 0.9rem; padding: 8px 0; }
