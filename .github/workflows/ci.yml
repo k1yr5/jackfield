@@ -226,6 +226,8 @@ jobs:
           need(unit, /^ProtectProc=invisible$/m, 'unit: ProtectProc=invisible');
           need(unit, /^PrivateDevices=yes$/m, 'unit: PrivateDevices=yes');
           need(unit, /^SystemCallArchitectures=native$/m, 'unit: SystemCallArchitectures=native');
+          need(unit, /^SystemCallFilter=@system-service$/m, 'unit: SystemCallFilter=@system-service');
+          need(unit, /^SystemCallErrorNumber=EPERM$/m, 'unit: SystemCallErrorNumber=EPERM');
           // ProtectProc= needs systemd 247 or newer; the unit targets current LTS distributions
           // (Node 24 era). Older systemd ignores it with a warning, so the comment says so.
           need(unitRaw, /ProtectProc=invisible/, 'unit: ProtectProc documented');
