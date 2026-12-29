@@ -3230,7 +3230,7 @@
         var status = data && data.status ? data.status : fresh && fresh.status ? fresh.status : null;
         replaceEngineLocally(engine.id, fresh, status);
         var online = Boolean(status && status.online);
-        toast(name + (online ? " is online." : " is offline" + (status && status.error ? ": " + status.error : ".")), online ? "ok" : "error");
+        toast(name + (online ? " is online." : " is offline" + (status && status.error ? ": " + status.error : ".")), online ? "ok" : "warn");
         renderChrome();
         if (currentRoute && currentRoute.name === "engines") renderEngines();
         else if (currentRoute && currentRoute.name === "desk") renderDesk();
