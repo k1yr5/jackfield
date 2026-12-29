@@ -1470,10 +1470,13 @@ jobs:
             docker compose -p "$project" logs || true
             exit 1
           fi
-          # Restart policy: killing the container (unlike `docker stop`) must make Docker bring it
-          # back as the same container with the same token and the same /data volume, so the
-          # pipeline created above is served again without any manual step.
-          docker kill "$cid" >/dev/null
+          # Restart policy: when the process inside the container dies unexpectedly, Docker must
+          # bring the container back with the same token and the same /data volume, so the
+          # pipeline created above is served again without any manual step. The kill happens
+          # inside the container on purpose: `docker kill` counts as a manual stop, which an
+          # unless-stopped container is supposed to stay down for. SIGKILL to PID 1 is always
+          # delivered and cannot be caught, so this reproduces a crash (exit code 137).
+          docker exec "$cid" kill -KILL 1 || true
           restarted=0
           for _ in $(seq 1 40); do
             count="$(docker inspect --format '{{.RestartCount}}' "$cid" 2>/dev/null || echo 0)"
@@ -1485,7 +1488,7 @@ jobs:
             sleep 0.5
           done
           if [ "$restarted" -ne 1 ]; then
-            echo "::error::compose container did not come back after docker kill (restart count ${count:-?}, last HTTP $code)"
+            echo "::error::compose container did not come back after its main process was killed (restart count ${count:-?}, last HTTP $code)"
             docker inspect --format '{{json .State}}' "$cid" || true
             docker compose -p "$project" logs || true
             exit 1
@@ -1499,5 +1502,5 @@ jobs:
             docker compose -p "$project" logs || true
             exit 1
           fi
-          echo "compose: restart unless-stopped brought the container back after docker kill (restart count $count) and pipeline $compose_pipeline_id is still served"
+          echo "compose: restart unless-stopped brought the container back after its main process was killed (restart count $count) and pipeline $compose_pipeline_id is still served"
           echo "compose: healthy on 127.0.0.1:4340, 401 without token, 200 with X-Jackfield-Token from .env, user node, cap_drop ALL, no-new-privileges, volume at /data, upload $upload_id stored and read back, run $run_id succeeded"
