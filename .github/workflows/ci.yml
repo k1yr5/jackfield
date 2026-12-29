@@ -1240,6 +1240,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # BuildKit's Dockerfile checks run before the real build: JSON args for CMD/ENTRYPOINT,
+      # no legacy ENV/LABEL syntax, no secret-looking ENV/ARG names, absolute WORKDIR, no empty
+      # continuations and so on. Any finding fails here with the rule name and Dockerfile line.
+      - name: Lint Dockerfile with BuildKit checks
+        run: docker build --check .
+
       - name: Build image
         run: docker build --pull --tag jackfield:ci .
 
