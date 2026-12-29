@@ -71,11 +71,38 @@ jobs:
           const problems = [];
           let checked = 0;
           let stepName = '';
+          // Extract the action reference from a "uses:" line, ignoring a trailing "# vX" comment.
+          // Matching the whole line with (\S+)$ used to skip every annotated line, so a tag such as
+          // "uses: actions/checkout@v4 # v4" passed unchecked; the comment is stripped first now.
+          const usesRef = (line) => {
+            const m = line.match(/^\s*(?:-\s+)?uses:\s*(.*?)\s*$/);
+            return m ? m[1].replace(/\s+#.*$/, '') : null;
+          };
+          const isPinned = (ref) => /@[0-9a-f]{40}$/.test(ref);
+          // Self-check the pin rule itself, so a future regex edit cannot quietly stop flagging
+          // movable tags, local actions or Docker references while the real file happens to pass.
+          const pinSamples = [
+            [`      - uses: actions/checkout@${'a'.repeat(40)} # v7.0.1`, true],
+            [`        uses: actions/setup-node@${'b'.repeat(40)}`, true],
+            ['      - uses: actions/checkout@v4 # v4', false],
+            ['      - uses: actions/checkout@v4', false],
+            ['      - uses: actions/checkout@main # pinned? no', false],
+            ['      - uses: ./.github/actions/local', false],
+            ['      - uses: docker://alpine:3', false],
+            ['        name: uses: actions/checkout@v4', null],
+          ];
+          for (const [sample, want] of pinSamples) {
+            const ref = usesRef(sample);
+            const got = ref === null ? null : isPinned(ref);
+            if (got !== want) {
+              problems.push(`pin self-check: ${JSON.stringify(sample.trim())} should be ${want === null ? 'ignored' : want ? 'pinned' : 'flagged'}`);
+            }
+          }
           for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
-            const uses = line.match(/^\s*(?:-\s+)?uses:\s*(\S+)\s*$/);
-            if (uses && !/@[0-9a-f]{40}$/.test(uses[1])) {
-              problems.push(`line ${i + 1}: action ${uses[1]} is not pinned to a full commit SHA`);
+            const uses = usesRef(line);
+            if (uses !== null && !isPinned(uses)) {
+              problems.push(`line ${i + 1}: action ${uses || '(empty)'} is not pinned to a full commit SHA`);
             }
             const named = line.match(/^\s*(?:-\s+)?name:\s*(.+?)\s*$/);
             if (named) stepName = named[1].replace(/^['"]|['"]$/g, '');
