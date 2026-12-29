@@ -675,7 +675,9 @@ test("transcribe: empty file, missing file, missing model and unreachable engine
 test("transcribe: honours timeoutMs", async () => {
   await withServer(
     (req, res) => {
-      delayedReply(res, 600, () => {
+      // The slow transcript lands after 2.5 s; the 80 ms budget must reject long before it.
+      // The 2 s ceiling leaves room for a busy event loop while still failing if the timeout is ignored.
+      delayedReply(res, 2500, () => {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ text: "too late" }));
       });
@@ -691,7 +693,8 @@ test("transcribe: honours timeoutMs", async () => {
         }),
         (err) => err instanceof Error && /did not answer within 80 ms/.test(err.message)
       );
-      assert.ok(Date.now() - started < 550, "rejects before the slow transcript arrives");
+      const elapsed = Date.now() - started;
+      assert.ok(elapsed < 2000, "rejects before the slow transcript arrives, took " + elapsed + " ms");
     }
   );
 });

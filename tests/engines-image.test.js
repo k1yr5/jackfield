@@ -353,7 +353,9 @@ describe("a1111.generate", () => {
 
   test("times out a slow txt2img request with a small timeoutMs", async (t) => {
     const { engine } = await startMock(t, async (req, res) => {
-      await delay(800);
+      // The slow image lands after 2.5 s; the 70 ms budget must reject long before it.
+      // The 2 s ceiling leaves room for a busy event loop while still failing if the timeout is ignored.
+      await delay(2500);
       sendJson(res, 200, { images: [PNG.toString("base64")] });
     });
     const started = Date.now();
@@ -362,7 +364,7 @@ describe("a1111.generate", () => {
       /AUTOMATIC1111 timed out after 70 ms/
     );
     const elapsed = Date.now() - started;
-    assert.ok(elapsed < 600, "timed out promptly, took " + elapsed + " ms");
+    assert.ok(elapsed < 2000, "timed out promptly, took " + elapsed + " ms");
   });
 
   test("refuses redirects from txt2img instead of re-posting to the target", async (t) => {
