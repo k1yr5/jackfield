@@ -415,7 +415,7 @@ textarea.code, input.code, .code-input { font-family: var(--font-mono); font-siz
 /* ---------- API view ---------- */
 .api-content .panel p { color: var(--muted); font-size: 0.92rem; margin-bottom: 8px; }
 .api-content .panel p:last-child { margin-bottom: 0; }
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; background: linear-gradient(to right, var(--white) 30%, rgba(255, 255, 255, 0)) left center / 36px 100% no-repeat local, linear-gradient(to left, var(--white) 30%, rgba(255, 255, 255, 0)) right center / 36px 100% no-repeat local, radial-gradient(farthest-side at 0 50%, rgba(28, 27, 24, 0.2), rgba(28, 27, 24, 0)) left center / 12px 100% no-repeat scroll, radial-gradient(farthest-side at 100% 50%, rgba(28, 27, 24, 0.2), rgba(28, 27, 24, 0)) right center / 12px 100% no-repeat scroll; }
 .api-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; min-width: 560px; }
 .api-table caption { text-align: left; color: var(--muted); font-size: 0.8rem; padding-bottom: 8px; }
 .api-table th { text-align: left; font-family: var(--font-mono); font-size: 0.64rem; font-weight: 700; letter-spacing: 0.11em; text-transform: uppercase; color: var(--faint); padding: 6px 10px 8px; border-bottom: 2px solid var(--ink); white-space: nowrap; }
