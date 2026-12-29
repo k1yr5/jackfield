@@ -176,6 +176,7 @@ jobs:
           need(dockerfile, /^USER node$/m, 'Dockerfile: USER node');
           need(dockerfile, /^VOLUME \/data$/m, 'Dockerfile: VOLUME /data');
           need(dockerfile, /^EXPOSE 4340$/m, 'Dockerfile: EXPOSE 4340');
+          need(dockerfile, /^RUN rm -rf \/usr\/local\/lib\/node_modules\/npm\b/m, 'Dockerfile: package managers (npm, npx, corepack) removed from the runtime image');
           need(dockerfile, /JACKFIELD_DATA=\/data/, 'Dockerfile: JACKFIELD_DATA=/data');
           need(dockerfile, /JACKFIELD_HOST=0\.0\.0\.0/, 'Dockerfile: JACKFIELD_HOST=0.0.0.0');
           need(dockerfile, /JACKFIELD_PORT=4340/, 'Dockerfile: JACKFIELD_PORT=4340');
@@ -311,8 +312,11 @@ jobs:
             problems.push('compose: JACKFIELD_TOKEN must not carry a literal default value');
           }
           need(compose, /^\s+read_only:\s+true$/m, 'compose: read_only stays on with the tmpfs /tmp and /data volume');
-          if (/^\s+read_only:\s+true\s*$/m.test(compose) && !/^\s+tmpfs:\s*\n\s+-\s+\/tmp\s*$/m.test(compose)) {
-            problems.push('compose: read_only root filesystem needs the /tmp tmpfs');
+          // /tmp is a memory-backed filesystem: keep it size-bounded so nothing running in the
+          // container can fill the host's RAM through it, and keep the documented item form.
+          need(compose, /^\s+tmpfs:\s*\n\s+-\s+\/tmp:size=64m,mode=1777\s*$/m, 'compose: bounded /tmp tmpfs (size=64m,mode=1777)');
+          if (/^\s+read_only:\s+true\s*$/m.test(compose) && !/^\s+tmpfs:\s*\n\s+-\s+\/tmp:size=\d+[kmg]?,/m.test(compose)) {
+            problems.push('compose: read_only root filesystem needs a size-bounded /tmp tmpfs (for example /tmp:size=64m,mode=1777)');
           }
 
           if (problems.length > 0) {
@@ -963,6 +967,37 @@ jobs:
             test -d /data && test "$(stat -c "%U %a" /data)" = "node 700"
           '
 
+          # The runtime image carries no package managers: npm, npx, corepack and the other shims
+          # bundled with the base image are removed, so the container can only run `node`.
+          docker run --rm --network none --entrypoint sh jackfield:ci -c '
+            set -eu
+            command -v node >/dev/null
+            for tool in npm npx corepack yarn yarnpkg pnpm; do
+              if command -v "$tool" >/dev/null 2>&1; then
+                echo "unexpected $tool in the runtime image" >&2
+                exit 1
+              fi
+            done
+          '
+
+          # Under the documented hardened run (read-only root filesystem, bounded tmpfs /tmp, /data
+          # volume) the merged filesystem behaves as promised for the unprivileged node user: /tmp
+          # and /data are writable, while the home directory (writable in the bare base image) and
+          # /app are not.
+          docker run --rm --network none --read-only --tmpfs /tmp:size=16m,mode=1777 --entrypoint sh jackfield:ci -c '
+            set -eu
+            touch /tmp/jackfield-probe && rm /tmp/jackfield-probe
+            touch /data/jackfield-probe && rm /data/jackfield-probe
+            if touch /home/node/jackfield-probe 2>/dev/null; then
+              echo "root filesystem is writable for the node user" >&2
+              exit 1
+            fi
+            if touch /app/jackfield-probe 2>/dev/null; then
+              echo "/app is writable for the node user" >&2
+              exit 1
+            fi
+          '
+
           # Every file copied into /app is byte-identical to the build context: the image ships
           # the current single-file bundle, not a stale copy from an earlier build or layer.
           for f in jackfield.js package.json LICENSE README.md; do
@@ -1503,8 +1538,17 @@ jobs:
             echo "::error::compose container root filesystem is not read-only"
             exit 1
           fi
-          docker inspect --format '{{range $path, $opts := .HostConfig.Tmpfs}}{{println $path}}{{end}}' "$cid" | grep -qx '/tmp'
+          docker inspect --format '{{range $path, $opts := .HostConfig.Tmpfs}}{{println $path $opts}}{{end}}' "$cid" | grep -qx '/tmp'
+          # The /tmp tmpfs is explicitly size-bounded (compose: /tmp:size=64m,mode=1777).
+          tmpfs_opts="$(docker inspect --format '{{range $path, $opts := .HostConfig.Tmpfs}}{{println $path $opts}}{{end}}' "$cid")"
+          if ! printf '%s\n' "$tmpfs_opts" | grep -q '^/tmp .*size=64m'; then
+            echo "::error::compose /tmp tmpfs is not size-bounded to 64m: $tmpfs_opts"
+            exit 1
+          fi
           docker inspect --format '{{range .Mounts}}{{.Type}} {{.Destination}}{{"\n"}}{{end}}' "$cid" | grep -qx 'volume /data'
+          # The read-only root filesystem is real for the node user: /tmp is writable, but its own
+          # home directory (writable in the bare image) is not.
+          docker exec "$cid" sh -c 'touch /tmp/jackfield-probe && rm /tmp/jackfield-probe && ! touch /home/node/jackfield-probe 2>/dev/null'
           status="$(docker inspect --format '{{.State.Health.Status}}' "$cid")"
           if [ "$status" != "healthy" ]; then
             echo "::error::compose container health is '$status'"

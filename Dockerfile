@@ -28,6 +28,16 @@ WORKDIR /app
 # Single-file runtime: no dependencies, no package installs, no build step.
 COPY package.json jackfield.js LICENSE README.md ./
 
+# Nothing is installed or built inside the image at run time, so the package managers bundled with
+# the base image (npm, npx, corepack) are removed from the filesystem: the container only ever runs
+# `node jackfield.js`, and a process that somehow got code execution finds no package manager to
+# fetch or run more code with. (They live in the base image layer, so this does not make the image
+# smaller; it only takes the tools out of the merged filesystem the container sees.)
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+    /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+    /usr/local/bin/yarn /usr/local/bin/yarnpkg /usr/local/bin/pnpm \
+    /root/.npm /root/.cache
+
 # SQLite database and artifacts live here. Create it owned by the unprivileged "node" user with
 # mode 0700 so a fresh named volume is writable only by that user; /data is the only path the
 # process writes to. With a host bind mount instead of a named volume (-v "$PWD/data:/data"),

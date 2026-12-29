@@ -31,10 +31,12 @@ services:
     security_opt:
       - no-new-privileges:true
     # The whole root filesystem is read-only; only the jackfield-data volume at /data and a
-    # small in-memory /tmp are writable. Nothing in the image is ever modified at run time.
+    # bounded in-memory /tmp (64 MB, sticky world-writable as tmpfs expects) are writable. Nothing
+    # in the image is ever modified at run time. The size cap keeps a runaway temporary file from
+    # eating the host's memory.
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:size=64m,mode=1777
     cap_drop:
       - ALL
     restart: unless-stopped
