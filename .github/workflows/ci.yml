@@ -774,6 +774,203 @@ jobs:
           test -z "$(find "$tmp/gnu" -name '*.tmp.*' -print)"
           echo "installer: wget fallback (GNU --https-only, BusyBox plain, failed download) OK"
 
+  installer:
+    name: Installer end-to-end
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      # The build job exercises scripts/install.sh against a stub downloader. This job runs it for
+      # real: the published single-file bundle is fetched over HTTPS from raw.githubusercontent.com,
+      # verified, installed, and then started in demo mode from the installed path alone. On a push
+      # to main the bundle is this very commit; on a pull request it is the PR's installer against
+      # the bundle currently published on main. JSON checks use node (already on PATH) so this job
+      # needs nothing beyond curl, sha256sum and a POSIX shell.
+      - name: Install the published bundle for real and run it
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          pid=""
+          cleanup() {
+            if [ -n "$pid" ]; then
+              kill "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+            fi
+            rm -rf "$tmp"
+          }
+          trap cleanup EXIT
+
+          expected_version="jackfield $(node -p "require('./package.json').version")"
+
+          # 1. Plain install to an explicit destination: executable 0755, bundle verified by its
+          #    own --version output, and no temp files left next to the installed copy.
+          if ! DEST="$tmp/bin/jackfield" sh scripts/install.sh >"$tmp/install.out" 2>&1; then
+            cat "$tmp/install.out"
+            echo "::error::scripts/install.sh failed against the real download"
+            exit 1
+          fi
+          cat "$tmp/install.out"
+          grep -qF 'Downloading https://raw.githubusercontent.com/k1yr5/jackfield/main/jackfield.js' "$tmp/install.out"
+          grep -qF "Verified bundle: $expected_version" "$tmp/install.out"
+          grep -qF 'Next steps:' "$tmp/install.out"
+          test -x "$tmp/bin/jackfield"
+          test "$(stat -c '%a' "$tmp/bin/jackfield")" = "755"
+          test -z "$(find "$tmp/bin" -name '*.tmp.*' -print)"
+
+          # 2. The installed file runs on its own (#!/usr/bin/env node) with no checkout around it.
+          installed_version="$(cd "$tmp" && "$tmp/bin/jackfield" --version)"
+          if [ "$installed_version" != "$expected_version" ]; then
+            echo "::error::installed binary printed '$installed_version', expected '$expected_version'"
+            exit 1
+          fi
+          echo "installed: $installed_version at $tmp/bin/jackfield"
+
+          # 3. SHA256 pinning: the right digest installs and matches byte for byte; a wrong digest
+          #    fails with a clear message and leaves the existing install untouched.
+          good_sha="$(sha256sum "$tmp/bin/jackfield" | awk '{print $1}')"
+          if ! DEST="$tmp/sha/jackfield" SHA256="$good_sha" sh scripts/install.sh >"$tmp/sha.out" 2>&1; then
+            cat "$tmp/sha.out"
+            echo "::error::installer rejected the correct SHA256 digest"
+            exit 1
+          fi
+          grep -qF 'SHA-256 verified.' "$tmp/sha.out"
+          cmp "$tmp/bin/jackfield" "$tmp/sha/jackfield"
+          bad_sha="$(printf '%064d' 0)"
+          if DEST="$tmp/sha/jackfield" SHA256="$bad_sha" sh scripts/install.sh >"$tmp/badsha.out" 2>&1; then
+            echo "::error::installer installed a download whose SHA256 did not match"
+            exit 1
+          fi
+          grep -qF 'SHA-256 mismatch' "$tmp/badsha.out"
+          cmp "$tmp/bin/jackfield" "$tmp/sha/jackfield"
+          echo "installer: correct SHA256 accepted, wrong SHA256 rejected with the existing install untouched"
+
+          # 4. Start the installed copy in demo mode from an empty working directory and follow the
+          #    first-run path: health, demo state, UI assets, then a real pipeline run to an image.
+          mkdir -p "$tmp/run"
+          cd "$tmp/run"
+          "$tmp/bin/jackfield" --demo --no-open --port 14341 --data ./data >server.log 2>&1 &
+          pid=$!
+          base=http://127.0.0.1:14341
+          want_version="${expected_version#jackfield }"
+          ready=0
+          for _ in $(seq 1 60); do
+            if curl -fsS "$base/api/healthz" -o health.json 2>/dev/null \
+              && node -e 'const fs=require("fs");try{const h=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.exit(h.ok===true&&h.name==="jackfield"&&h.version===process.argv[2]?0:1)}catch{process.exit(1)}' health.json "$want_version"; then
+              ready=1
+              break
+            fi
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "::error::installed jackfield exited before becoming ready; server log:"
+              cat server.log
+              exit 1
+            fi
+            sleep 0.5
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "::error::installed jackfield did not become ready on $base; server log:"
+            cat server.log || true
+            exit 1
+          fi
+          cat health.json
+          echo
+
+          curl -fsS "$base/api/state" -o state.json
+          node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(!(s.meta&&s.meta.mode==="demo"&&s.meta.demo===true)){console.error("installed copy is not in demo mode");process.exit(1)}' state.json
+          code="$(curl -sS -o app.js -w '%{http_code}' "$base/assets/app.js")"
+          if [ "$code" != "200" ]; then
+            echo "::error::GET /assets/app.js from the installed copy returned $code"
+            exit 1
+          fi
+
+          cat >pipeline.json <<'JSON'
+          {
+            "name": "Installer smoke poster",
+            "description": "Minimal image pipeline run from the installed bundle",
+            "inputs": [],
+            "steps": [
+              {
+                "id": "poster",
+                "type": "image",
+                "title": "Demo poster",
+                "prompt": "a warm patch-panel workbench with looping signal cables",
+                "negative": "",
+                "width": 192,
+                "height": 192,
+                "steps": 6,
+                "seed": 11
+              }
+            ]
+          }
+          JSON
+          code="$(curl -sS -o pipeline.out -w '%{http_code}' -X POST "$base/api/pipelines" \
+            -H 'Content-Type: application/json' --data-binary @pipeline.json)"
+          if [ "$code" != "201" ]; then
+            echo "::error::POST /api/pipelines on the installed copy returned $code"
+            cat pipeline.out
+            exit 1
+          fi
+          pipeline_id="$(node -p 'JSON.parse(require("fs").readFileSync("pipeline.out","utf8")).pipeline.id')"
+          test -n "$pipeline_id"
+
+          node -e 'require("fs").writeFileSync("run-request.json",JSON.stringify({pipelineId:process.argv[1],inputs:{}}))' "$pipeline_id"
+          code="$(curl -sS -o run.out -w '%{http_code}' -X POST "$base/api/runs" \
+            -H 'Content-Type: application/json' --data-binary @run-request.json)"
+          if [ "$code" != "202" ]; then
+            echo "::error::POST /api/runs on the installed copy returned $code"
+            cat run.out
+            exit 1
+          fi
+          run_id="$(node -p 'JSON.parse(require("fs").readFileSync("run.out","utf8")).run.id')"
+          test -n "$run_id"
+
+          status=""
+          artifact_id=""
+          deadline=$((SECONDS + 30))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            curl -fsS "$base/api/runs/$run_id" -o run-state.json
+            node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).run;const o=r.output||{};require("fs").writeFileSync(process.argv[2],(r.status||"")+" "+(o.kind==="image"&&o.artifactId?o.artifactId:""))' run-state.json run-status.txt
+            read -r status artifact_id <run-status.txt || true
+            case "$status" in
+              succeeded) break ;;
+              failed|cancelled)
+                echo "::error::run $run_id from the installed copy ended as $status"
+                cat run-state.json
+                exit 1
+                ;;
+            esac
+            sleep 0.5
+          done
+          if [ "$status" != "succeeded" ] || [ -z "$artifact_id" ]; then
+            echo "::error::run $run_id from the installed copy did not succeed with an image artifact within 30s (last status: $status)"
+            cat run-state.json 2>/dev/null || true
+            exit 1
+          fi
+          curl -fsS -D artifact.headers -o artifact.bin "$base/api/artifacts/$artifact_id"
+          if ! grep -qi '^content-type: image/' artifact.headers; then
+            echo "::error::artifact from the installed copy is not an image:"
+            cat artifact.headers
+            exit 1
+          fi
+          bytes="$(wc -c <artifact.bin | tr -d ' ')"
+          if [ "$bytes" -le 0 ]; then
+            echo "::error::artifact from the installed copy is empty"
+            exit 1
+          fi
+          kill "$pid" 2>/dev/null || true
+          wait "$pid" 2>/dev/null || true
+          pid=""
+          echo "installer e2e: installed $installed_version, SHA256 pinning enforced, healthz/demo/assets OK, run $run_id produced image artifact $artifact_id ($bytes bytes)"
+
   smoke:
     name: Single-file smoke test
     runs-on: ubuntu-latest
