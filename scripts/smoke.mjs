@@ -2,8 +2,9 @@
 // Smoke test for the single-file jackfield.js build (docs/SPEC.md §4, §8, §10).
 // Usage: node scripts/smoke.mjs [--port 18180]
 // Runs `jackfield.js --help`, starts a demo server against a throwaway data dir, checks the
-// core routes and assets, submits a text-input starter pipeline, polls it to succeeded, kills
-// the server and removes the data dir. Zero dependencies; exits 1 on the first failure.
+// core routes and assets, submits a text-input starter pipeline (then the TTS and image
+// starters with their artifacts), polls them to succeeded, kills the server and removes the
+// data dir. Zero dependencies; exits 1 on the first failure.
 
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -601,6 +602,61 @@ async function main() {
     console.log(`ok   audio run ${voiceRunId} "${voicePipeline.name}" succeeded -> ${artifactId} (${artBuf.length} bytes audio/wav RIFF), DELETE run removes it (artifact 404 JSON)`);
   } else {
     console.log("skip no builtin starter with a tts step found");
+  }
+
+  // SPEC §8: an image starter stores its generated picture as an artifact served inline with an
+  // image content type, and DELETE /api/runs/:id removes that artifact with the run.
+  const imagePipeline = (state.pipelines || []).find((p) => p && Array.isArray(p.steps) && p.steps.some((s) => s && s.type === "image") && Array.isArray(p.inputs) && p.inputs.every((inp) => inp && inp.type === "text") && p.inputs.some((inp) => inp.required !== false));
+  if (imagePipeline) {
+    const imageInputs = {};
+    for (const inp of imagePipeline.inputs) {
+      if (inp.default !== undefined && inp.default !== null && String(inp.default).length) imageInputs[inp.key] = String(inp.default);
+      else if (inp.required !== false) imageInputs[inp.key] = `Smoke image input for ${inp.label || inp.key}.`;
+    }
+    const imageStarted = await api("/api/runs", { method: "POST", body: JSON.stringify({ pipelineId: imagePipeline.id, inputs: imageInputs }) }, 202);
+    const imageRunId = imageStarted.run && imageStarted.run.id;
+    if (!imageRunId) {
+      fail("POST /api/runs on the image starter did not return a run id");
+      return 1;
+    }
+    let imageRun = imageStarted.run;
+    const imageDeadline = Date.now() + 25000;
+    while (Date.now() < imageDeadline) {
+      if (["succeeded", "failed", "cancelled"].includes(imageRun.status)) break;
+      await sleep(150);
+      imageRun = (await api(`/api/runs/${encodeURIComponent(imageRunId)}`, undefined, 200)).run;
+    }
+    const imageStep = (imageRun.steps || []).find((s) => s && s.type === "image");
+    const imageArtifactId = imageStep && imageStep.output && imageStep.output.artifactId;
+    const imageOutputOk = imageRun.output && (imageRun.output.kind === "image" ? imageRun.output.artifactId === imageArtifactId : imageRun.output.kind === "text" && String(imageRun.output.text || "").length > 0);
+    if (imageRun.status !== "succeeded" || !imageStep || imageStep.status !== "done" || imageStep.output?.kind !== "image" || imageStep.output?.mime !== "image/svg+xml" || !/^art_[0-9a-f]+$/.test(imageArtifactId || "") || !imageOutputOk) {
+      fail(`run ${imageRunId} (${imagePipeline.name}) -> ${imageRun.status}, image step ${JSON.stringify(imageStep && imageStep.output)}, output ${JSON.stringify(imageRun.output)} ${imageRun.error || ""} (expected succeeded with a done image step carrying an image/svg+xml artifact)`);
+      return 1;
+    }
+    const imgRes = await fetch(base + `/api/artifacts/${imageArtifactId}`);
+    const imgBuf = Buffer.from(await imgRes.arrayBuffer());
+    const imgText = imgBuf.toString("utf8");
+    const imgDisp = imgRes.headers.get("content-disposition") || "";
+    const imgType = (imgRes.headers.get("content-type") || "").toLowerCase();
+    if (imgRes.status !== 200 || !imgType.startsWith("image/svg+xml") || !/^\s*<svg[\s>]/i.test(imgText) || /<script\b/i.test(imgText) || !/^inline;\s*filename="[^"]+\.svg"/i.test(imgDisp)) {
+      fail(`GET /api/artifacts/${imageArtifactId} -> ${imgRes.status} ${imgType} ${imgBuf.length} bytes, disposition ${imgDisp} (expected 200 image/svg+xml inline .svg without <script>)`);
+      return 1;
+    }
+    const delImage = await api(`/api/runs/${encodeURIComponent(imageRunId)}`, { method: "DELETE" }, 200);
+    if (delImage.ok !== true) {
+      fail(`DELETE /api/runs/${imageRunId} -> ${JSON.stringify(delImage)} (expected {ok:true})`);
+      return 1;
+    }
+    const goneImg = await fetch(base + `/api/artifacts/${imageArtifactId}`);
+    const goneImgType = (goneImg.headers.get("content-type") || "").toLowerCase();
+    await goneImg.text();
+    if (goneImg.status !== 404 || !goneImgType.includes("application/json")) {
+      fail(`GET /api/artifacts/${imageArtifactId} after DELETE of run ${imageRunId} -> ${goneImg.status} ${goneImgType} (expected 404 JSON: run artifacts are removed with the run)`);
+      return 1;
+    }
+    console.log(`ok   image run ${imageRunId} "${imagePipeline.name}" succeeded -> ${imageArtifactId} (${imgBuf.length} bytes image/svg+xml), DELETE run removes it (artifact 404 JSON)`);
+  } else {
+    console.log("skip no builtin starter with an image step found");
   }
 
   await cleanup();
