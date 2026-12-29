@@ -329,6 +329,36 @@ async function main() {
     fail(`GET ${uploaded.url}?download=1 -> ${dlRes.status} content-disposition="${dlDisp}" (expected attachment)`);
     return 1;
   }
+  // Names with characters outside printable ASCII keep an ASCII fallback plus an RFC 5987
+  // filename* copy on the served artifact, so browsers save the real name.
+  const uniName = "caf\u00e9 memo.wav";
+  const uniRes = await fetch(base + "/api/uploads?name=" + encodeURIComponent(uniName), {
+    method: "POST",
+    headers: { "Content-Type": "audio/wav" },
+    body: wav,
+  });
+  const uniBody = await uniRes.text();
+  let uniArt = null;
+  try { uniArt = JSON.parse(uniBody).artifact; } catch { /* reported below */ }
+  if (uniRes.status !== 201 || !uniArt || uniArt.name !== uniName || !/^art_[0-9a-f]+$/.test(uniArt.id || "")) {
+    fail(`POST /api/uploads (unicode name) -> ${uniRes.status} ${uniBody.slice(0, 200)} (expected 201 artifact named ${JSON.stringify(uniName)})`);
+    return 1;
+  }
+  const uniStar = `; filename*=UTF-8''caf%C3%A9%20memo.wav`;
+  const uniInline = await fetch(base + uniArt.url);
+  await uniInline.arrayBuffer();
+  const uniInlineDisp = uniInline.headers.get("content-disposition") || "";
+  if (uniInline.status !== 200 || uniInlineDisp !== `inline; filename="caf_ memo.wav"${uniStar}`) {
+    fail(`GET ${uniArt.url} (unicode name) -> ${uniInline.status} content-disposition="${uniInlineDisp}"`);
+    return 1;
+  }
+  const uniDl = await fetch(base + uniArt.url + "?download=1");
+  await uniDl.arrayBuffer();
+  const uniDlDisp = uniDl.headers.get("content-disposition") || "";
+  if (uniDl.status !== 200 || uniDlDisp !== `attachment; filename="caf_ memo.wav"${uniStar}`) {
+    fail(`GET ${uniArt.url}?download=1 (unicode name) -> ${uniDl.status} content-disposition="${uniDlDisp}"`);
+    return 1;
+  }
   const badUpload = await fetch(base + "/api/uploads?name=smoke.html", { method: "POST", headers: { "Content-Type": "text/html" }, body: "<script>alert(1)</script>" });
   const badUploadBody = await badUpload.text();
   let badUploadJson = null;
@@ -344,7 +374,7 @@ async function main() {
     fail(`GET /api/artifacts/art_smokedoesnotexist -> ${missingArtifact.status} ${missingArtifactType} (expected 404 JSON)`);
     return 1;
   }
-  console.log(`ok   upload -> ${uploaded.id} (${wav.length} bytes audio/wav), inline/download headers and 415/404 replies`);
+  console.log(`ok   upload -> ${uploaded.id} (${wav.length} bytes audio/wav), inline/download headers and 415/404 replies, unicode ${uniArt.id} with filename* inline/attachment`);
 
   // SPEC §8: POST /api/runs refuses an unknown pipeline with 404 and a missing required input
   // with 400 whose message names the input label; neither may create a run.
