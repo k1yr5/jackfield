@@ -116,6 +116,15 @@ async function main() {
   }
   console.log(`ok   --version ${verLine}`);
 
+  for (const bad of [["--bogus"], ["--port", "abc"], ["--port", "70000"], ["--port"]]) {
+    const r = spawnSync(process.execPath, [ENTRY, ...bad], { cwd: ROOT, encoding: "utf8", timeout: 10000 });
+    if (r.status !== 2 || (r.stdout || "").trim() !== "" || (r.stderr || "").trim() === "") {
+      fail(`node jackfield.js ${bad.join(" ")} -> exit ${r.status}, stdout ${JSON.stringify((r.stdout || "").trim().slice(0, 80))}, stderr ${JSON.stringify((r.stderr || "").trim().slice(0, 80))} (expected exit 2, empty stdout, non-empty stderr)`);
+      return 1;
+    }
+  }
+  console.log("ok   bad CLI arguments exit 2 with empty stdout and a stderr message");
+
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "jackfield-smoke-"));
   child = spawn(process.execPath, [ENTRY, "--demo", "--no-open", "--port", String(port), "--data", dataDir], {
     cwd: ROOT,
