@@ -549,16 +549,30 @@ jobs:
           test -x "$tmp/hyphen space/-odd name"
           grep -qF "  './-odd name' --demo" "$tmp/hyphen-space.log"
 
-          # "=" is quoted too: a bare relative name like jack=field would otherwise be read by the
-          # shell as a variable assignment followed by a command called "--demo" (or "--help").
+          # "=" is quoted too so the shell never reads it as an assignment; the "./" prefix comes
+          # from the installer, because a bare relative name (quoted or not) would be searched on
+          # PATH rather than run from the directory the file was installed into.
           mkdir -p "$tmp/equals"
           (cd "$tmp/equals" && PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 DEST='jack=field' sh "$inst" >"$tmp/equals.log")
           test -x "$tmp/equals/jack=field"
-          grep -qF "  'jack=field' --demo" "$tmp/equals.log"
-          grep -qF "  'jack=field' --help" "$tmp/equals.log"
-          grep -qF "  'jack=field'              start on http://127.0.0.1:4340" "$tmp/equals.log"
+          grep -qF "  './jack=field' --demo" "$tmp/equals.log"
+          grep -qF "  './jack=field' --help" "$tmp/equals.log"
+          grep -qF "  './jack=field'              start on http://127.0.0.1:4340" "$tmp/equals.log"
           if grep -qF '  jack=field' "$tmp/equals.log"; then
             echo "::error::installer printed an unquoted path containing '='"
+            exit 1
+          fi
+
+          # A plain relative file name without any slash is run as ./jackfield, not "jackfield"
+          # (which is not on PATH after installing into the current directory).
+          mkdir -p "$tmp/plain"
+          (cd "$tmp/plain" && PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 DEST=jackfield sh "$inst" >"$tmp/plain.log")
+          test -x "$tmp/plain/jackfield"
+          grep -qF '  ./jackfield --demo        try the built-in simulated engines' "$tmp/plain.log"
+          grep -qF '  ./jackfield              start on http://127.0.0.1:4340' "$tmp/plain.log"
+          grep -qF '  ./jackfield --help        all options' "$tmp/plain.log"
+          if grep -qF '  jackfield ' "$tmp/plain.log"; then
+            echo "::error::installer printed a bare relative command name without a ./ prefix"
             exit 1
           fi
           # An absolute path with "=" is not a shell assignment, but quoting it consistently keeps

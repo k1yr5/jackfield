@@ -61,8 +61,9 @@ fail() {
 # around it. Single quotes keep every other character literal, including "$", backticks and "!"
 # (double quotes would let an interactive bash expand "!" from history when the hint is pasted).
 # "=" is never left bare: a relative command name such as jack=field would otherwise be read as a
-# variable assignment followed by a command called "--demo". A relative path starting with "-"
-# gets a "./" prefix so the shell never mistakes the command name for an option.
+# variable assignment followed by a command called "--demo". Relative targets were already given
+# a "./" prefix above; the "-" case stays here as a safeguard so the shell never mistakes the
+# command name for an option.
 quote_target() {
 	case "$1" in
 		-*) set -- "./$1" ;;
@@ -189,10 +190,13 @@ esac
 if [ -e "$target" ] && [ ! -f "$target" ]; then
 	fail "destination '$target' exists and is not a regular file; refusing to overwrite it."
 fi
-# A relative destination starting with "-" is normalized to "./-..." once, here, so it can never be
-# mistaken for an option by dirname, mktemp, the downloader, chmod or mv further down.
+# Any relative destination (with or without a "/" in it) is normalized to "./..." once, here, so
+# it can never be mistaken for an option by dirname, mktemp, the downloader, chmod or mv further
+# down. The same prefix is what the next-steps commands show: a bare relative name such as
+# jack=field or jackfield would otherwise be looked up on PATH instead of run from this directory.
 case "$target" in
-	-*) target="./$target" ;;
+	*/*) ;;
+	*) target="./$target" ;;
 esac
 
 target_dir="$(dirname "$target")"
