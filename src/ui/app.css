@@ -519,6 +519,22 @@ textarea.code, input.code, .code-input { font-family: var(--font-mono); font-siz
   .input-row-grid > .ui-field:nth-child(1), .input-row-grid > .ui-field:nth-child(2), .input-row-grid > .ui-field:nth-child(3), .input-row-grid > .ui-field:nth-child(4), .input-row-grid > .ui-field:nth-child(5), .input-row-grid > .ui-field.field-wide { grid-column: 1 / -1; }
 }
 
+/* Wide editor: keep the header and cards tight, put Name/Description and the input
+   row's placeholder/default side by side, so the Steps card peeks above the fold at 900px tall */
+@media (min-width: 1121px) {
+  .editor-head { margin-bottom: 10px; }
+  .editor-head .crumbs, .editor-head .eyebrow, .editor-head #editor-title { margin-bottom: 0; }
+  #view-editor .panel { padding: 12px 16px; margin-bottom: 10px; }
+  #view-editor .panel-head { margin-bottom: 6px; }
+  #view-editor .editor-main > section:last-child { margin-bottom: 0; }
+  #view-editor .editor-main > section:first-child .field-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 8px 12px; }
+  #view-editor .editor-main > section:first-child .field-wide { grid-column: auto; }
+  #view-editor .input-row { padding: 8px 10px; gap: 6px; }
+  #view-editor .input-row-grid { grid-template-columns: minmax(90px, 1fr) minmax(130px, 1.4fr) minmax(90px, 0.8fr) auto; gap: 6px 8px; }
+  #view-editor .input-row-grid > :nth-child(5) { grid-column: 1 / span 2; }
+  #view-editor .input-row-grid > .field-wide { grid-column: 3 / span 2; }
+}
+
 /* grid children must be allowed to shrink below their min-content (nowrap run previews) or single-column layouts overflow small screens */
 .desk-grid > *, .runs-layout > *, .engines-layout > *, .editor-layout > * { min-width: 0; }
 
