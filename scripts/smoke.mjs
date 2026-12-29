@@ -230,6 +230,19 @@ async function main() {
   }
   console.log("ok   /favicon.ico 204, unknown API 404 JSON, unknown page 404 text/plain");
 
+  // SPEC §8: non-GET on a known route is 405 JSON with an Allow header naming the valid methods.
+  const notAllowed = await fetch(base + "/api/healthz", { method: "PUT" });
+  const notAllowedType = (notAllowed.headers.get("content-type") || "").toLowerCase();
+  const notAllowedAllow = notAllowed.headers.get("allow") || "";
+  const notAllowedBody = await notAllowed.text();
+  let notAllowedJson = null;
+  try { notAllowedJson = JSON.parse(notAllowedBody); } catch { /* not JSON */ }
+  if (notAllowed.status !== 405 || !notAllowedType.includes("application/json") || !/\bGET\b/.test(notAllowedAllow) || !notAllowedJson || typeof notAllowedJson.error !== "string") {
+    fail(`PUT /api/healthz -> ${notAllowed.status} ${notAllowedType} Allow="${notAllowedAllow}" ${notAllowedBody.slice(0, 120)} (expected 405 JSON {error} + Allow)`);
+    return 1;
+  }
+  console.log(`ok   PUT /api/healthz 405 Allow: ${notAllowedAllow}`);
+
   const pipeline = pickTextPipeline(state.pipelines);
   if (!pipeline) {
     fail("no text-input starter pipeline found in /api/state");
@@ -265,7 +278,17 @@ async function main() {
     fail(`run ${runId} (${pipeline.name}) succeeded with an empty text output`);
     return 1;
   }
-  console.log(`ok   run ${runId} "${pipeline.name}" succeeded (${(run.steps || []).length} steps, ${run.durationMs ?? "?"} ms, output=${run.output.kind})`);
+  const steps = Array.isArray(run.steps) ? run.steps : [];
+  if (steps.length !== (pipeline.steps || []).length || steps.some((s) => !s || s.status !== "done")) {
+    fail(`run ${runId} (${pipeline.name}) step records do not match the pipeline: ${JSON.stringify(steps.map((s) => s && s.status))}`);
+    return 1;
+  }
+  const history = await api(`/api/runs?pipelineId=${encodeURIComponent(pipeline.id)}`, undefined, 200);
+  if (!Array.isArray(history.runs) || !history.runs.some((r) => r && r.id === runId && r.status === "succeeded")) {
+    fail(`run ${runId} is missing from GET /api/runs?pipelineId=${pipeline.id}`);
+    return 1;
+  }
+  console.log(`ok   run ${runId} "${pipeline.name}" succeeded (${steps.length} steps, ${run.durationMs ?? "?"} ms, output=${run.output.kind})`);
 
   await cleanup();
   console.log("smoke: PASS");
