@@ -1415,6 +1415,17 @@ jobs:
           fi
           echo "container: healthcheck probe branches verified (no token accepts 401, valid token requires 200 ok, wrong token fails)"
 
+          # A stopped or unreachable server must never count as up: the same probe inside a
+          # container with no network (nothing listening on 127.0.0.1:4340) gets connection
+          # refused and must exit non-zero, both without a token and with one configured.
+          for probe_token in "" "unused-token"; do
+            if docker run --rm --network none --env JACKFIELD_TOKEN="$probe_token" --entrypoint node jackfield:ci -e "$hc_js"; then
+              echo "::error::HEALTHCHECK probe passed although nothing is listening on port 4340 (JACKFIELD_TOKEN='$probe_token')"
+              exit 1
+            fi
+          done
+          echo "container: healthcheck probe fails when the server is unreachable (with and without JACKFIELD_TOKEN)"
+
           # A graceful stop: the CLI traps SIGTERM, closes the server and exits 0. As PID 1 the
           # bundle must handle that signal itself, otherwise `docker stop` waits out the whole
           # grace period and reports exit code 137 instead.
