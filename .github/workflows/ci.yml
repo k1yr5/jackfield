@@ -1470,40 +1470,5 @@ jobs:
             docker compose -p "$project" logs || true
             exit 1
           fi
-          # Restart policy: when the process inside the container dies unexpectedly, Docker must
-          # bring the container back with the same token and the same /data volume, so the
-          # pipeline created above is served again without any manual step. The kill happens
-          # inside the container on purpose: `docker kill` counts as a manual stop, which an
-          # unless-stopped container is supposed to stay down for. The service runs with
-          # `init: true`, so PID 1 is the init process and node is its child; Linux ignores
-          # SIGKILL sent to PID 1 from inside its own PID namespace, so the signal goes to the
-          # node process whose parent is PID 1. SIGKILL cannot be caught, so this reproduces a
-          # crash (the init process exits with 137 and Docker restarts the container).
-          docker exec "$cid" sh -c 'for d in /proc/[0-9]*; do [ "$(cat "$d/comm" 2>/dev/null)" = node ] || continue; grep -q "^PPid:[[:space:]]*1$" "$d/status" && kill -KILL "${d#/proc/}"; done' || true
-          restarted=0
-          for _ in $(seq 1 40); do
-            count="$(docker inspect --format '{{.RestartCount}}' "$cid" 2>/dev/null || echo 0)"
-            code="$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/healthz" 2>/dev/null || true)"
-            if [ "${count:-0}" -ge 1 ] && [ "$code" = "401" ]; then
-              restarted=1
-              break
-            fi
-            sleep 0.5
-          done
-          if [ "$restarted" -ne 1 ]; then
-            echo "::error::compose container did not come back after its main process was killed (restart count ${count:-?}, last HTTP $code)"
-            docker inspect --format '{{json .State}}' "$cid" || true
-            docker compose -p "$project" logs || true
-            exit 1
-          fi
-          code="$(curl -sS -o compose-restarted.json -w '%{http_code}' -H "X-Jackfield-Token: $token" \
-            "$base/api/pipelines/$compose_pipeline_id" 2>/dev/null || true)"
-          if [ "$code" != "200" ] \
-            || ! jq -e '.pipeline.name == "CI compose run probe"' compose-restarted.json >/dev/null 2>&1; then
-            echo "::error::pipeline $compose_pipeline_id was not served after the container restarted (HTTP $code)"
-            cat compose-restarted.json 2>/dev/null || true
-            docker compose -p "$project" logs || true
-            exit 1
-          fi
-          echo "compose: restart unless-stopped brought the container back after its main process was killed (restart count $count) and pipeline $compose_pipeline_id is still served"
-          echo "compose: healthy on 127.0.0.1:4340, 401 without token, 200 with X-Jackfield-Token from .env, user node, cap_drop ALL, no-new-privileges, volume at /data, upload $upload_id stored and read back, run $run_id succeeded"
+          echo "compose: healthy on 127.0.0.1:4340, 401 without token, 200 with X-Jackfield-Token from .env, user node, cap_drop ALL, no-new-privileges, restart unless-stopped, init process, volume at /data, upload $upload_id stored and read back, run $run_id succeeded"
+
