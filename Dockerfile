@@ -30,7 +30,8 @@ COPY package.json jackfield.js LICENSE README.md ./
 
 # SQLite database and artifacts live here. Create it owned by the unprivileged "node" user with
 # mode 0700 so a fresh named volume is writable only by that user; /data is the only path the
-# process writes to.
+# process writes to. With a host bind mount instead of a named volume (-v "$PWD/data:/data"),
+# make the host directory writable by uid 1000 (the node user): chown 1000:1000 data
 RUN mkdir -p /data && chown node:node /data && chmod 700 /data
 VOLUME /data
 

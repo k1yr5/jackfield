@@ -943,7 +943,22 @@ jobs:
           test "$hc" != "null"
           printf '%s' "$hc" | grep -q '/api/healthz'
           printf '%s' "$hc" | grep -q 'X-Jackfield-Token'
-          echo "image: user node, /data volume, port 4340, runtime env, CMD, HEALTHCHECK, and a minimal /app verified"
+          # The runtime stays on the Node 24 line, and there is no entrypoint wrapper: node runs
+          # as PID 1 under the unprivileged node user and receives SIGTERM (docker stop) directly.
+          run_node="$(docker run --rm --network none --entrypoint node jackfield:ci -v)"
+          case "$run_node" in
+            v24.*) ;;
+            *)
+              echo "::error::image runs node '$run_node', expected the v24 line"
+              exit 1
+              ;;
+          esac
+          entrypoint="$(docker image inspect --format '{{json .Config.Entrypoint}}' jackfield:ci)"
+          if [ "$entrypoint" != "null" ] && [ "$entrypoint" != "[]" ]; then
+            echo "::error::image defines an entrypoint ($entrypoint); the bundle must run directly as PID 1"
+            exit 1
+          fi
+          echo "image: user node, /data volume, port 4340, runtime env, CMD, HEALTHCHECK, minimal /app, node $run_node as PID 1 verified"
 
       - name: Run with a one-time token (no JACKFIELD_TOKEN)
         shell: bash
