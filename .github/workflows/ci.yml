@@ -516,19 +516,20 @@ jobs:
           fi
 
           # Next-step commands stay copy-pasteable when the install path has spaces or shell
-          # metacharacters: such paths are double-quoted and $, `, " and \ are escaped.
+          # metacharacters: such paths are single-quoted, and an embedded single quote is written
+          # as the usual close-escape-reopen sequence '\'' so every other character stays literal.
           PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 DEST="$tmp/with space/jackfield.js" \
             sh scripts/install.sh >"$tmp/space.log"
           test -x "$tmp/with space/jackfield.js"
-          grep -qF "  \"$tmp/with space/jackfield.js\" --demo" "$tmp/space.log"
-          grep -qF "  \"$tmp/with space/jackfield.js\" --help" "$tmp/space.log"
+          grep -qF "  '$tmp/with space/jackfield.js' --demo" "$tmp/space.log"
+          grep -qF "  '$tmp/with space/jackfield.js' --help" "$tmp/space.log"
           if grep -qF "  $tmp/with space/jackfield.js --demo" "$tmp/space.log"; then
             echo "::error::installer printed an unquoted path with a space"
             exit 1
           fi
           PATH="$stub_path" FAKE_NODE_VERSION=v22.10.0 DEST="$tmp/odd \$dir/jackfield" \
             sh scripts/install.sh >"$tmp/odd.log"
-          grep -qF "  node --experimental-sqlite \"$tmp/odd \\\$dir/jackfield\" --demo" "$tmp/odd.log"
+          grep -qF "  node --experimental-sqlite '$tmp/odd \$dir/jackfield' --demo" "$tmp/odd.log"
           grep -qF 'https://github.com/k1yr5/jackfield/blob/main/packaging/jackfield.service' "$tmp/odd.log"
 
           # A relative destination whose name starts with "-" is printed as "./-..." so the
@@ -546,16 +547,16 @@ jobs:
           mkdir -p "$tmp/hyphen space"
           (cd "$tmp/hyphen space" && PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 DEST='-odd name' sh "$inst" >"$tmp/hyphen-space.log")
           test -x "$tmp/hyphen space/-odd name"
-          grep -qF '  "./-odd name" --demo' "$tmp/hyphen-space.log"
+          grep -qF "  './-odd name' --demo" "$tmp/hyphen-space.log"
 
           # "=" is quoted too: a bare relative name like jack=field would otherwise be read by the
           # shell as a variable assignment followed by a command called "--demo" (or "--help").
           mkdir -p "$tmp/equals"
           (cd "$tmp/equals" && PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 DEST='jack=field' sh "$inst" >"$tmp/equals.log")
           test -x "$tmp/equals/jack=field"
-          grep -qF '  "jack=field" --demo' "$tmp/equals.log"
-          grep -qF '  "jack=field" --help' "$tmp/equals.log"
-          grep -qF '  "jack=field"              start on http://127.0.0.1:4340' "$tmp/equals.log"
+          grep -qF "  'jack=field' --demo" "$tmp/equals.log"
+          grep -qF "  'jack=field' --help" "$tmp/equals.log"
+          grep -qF "  'jack=field'              start on http://127.0.0.1:4340" "$tmp/equals.log"
           if grep -qF '  jack=field' "$tmp/equals.log"; then
             echo "::error::installer printed an unquoted path containing '='"
             exit 1
@@ -564,7 +565,22 @@ jobs:
           # the next-step commands uniform and still copy-pasteable.
           PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 DEST="$tmp/with=equals/jackfield" sh "$inst" >"$tmp/with-equals.log"
           test -x "$tmp/with=equals/jackfield"
-          grep -qF "  \"$tmp/with=equals/jackfield\" --demo" "$tmp/with-equals.log"
+          grep -qF "  '$tmp/with=equals/jackfield' --demo" "$tmp/with-equals.log"
+
+          # A path containing "!" and a single quote: single quotes stop an interactive bash from
+          # expanding "!dir" from history, and the embedded quote is closed, escaped and reopened.
+          # The quoted path is pasted into an interactive bash reading commands from stdin (history
+          # expansion on, empty history), the way a user would paste the hint. A double-quoted
+          # path fails there with "event not found"; this one runs.
+          PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 DEST="$tmp/bang!dir/o'brien/jackfield" \
+            sh "$inst" >"$tmp/bang.log"
+          test -x "$tmp/bang!dir/o'brien/jackfield"
+          bang_target="'$tmp/bang!dir/o'\\''brien/jackfield'"
+          grep -qF "  $bang_target --demo        try the built-in simulated engines" "$tmp/bang.log"
+          grep -qF "  $bang_target --help        all options" "$tmp/bang.log"
+          printf "PATH='%s' node %s --demo\n" "$bin" "$bang_target" \
+            | FAKE_NODE_LOG="$tmp/bang-node.log" bash -H -i >/dev/null 2>&1
+          grep -q -- ' --demo$' "$tmp/bang-node.log"
 
           # Optional SHA256: the right digest (any case) installs; a wrong digest, bad format
           # and failed or empty downloads are refused without touching an existing install.

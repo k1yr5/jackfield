@@ -56,18 +56,20 @@ fail() {
 }
 
 # Print a path for the copy-paste commands in the next steps. Ordinary paths stay bare; anything
-# with whitespace, quotes, a dollar sign, "=" or another shell metacharacter is wrapped in double
-# quotes with backslash, double quote, dollar and backtick escaped. "=" is never left bare: a
-# relative command name such as jack=field would otherwise be read as a variable assignment followed
-# by a command called "--demo". A relative path starting with "-" gets a "./" prefix so the shell
-# never mistakes the command name for an option.
+# with whitespace, quotes, a dollar sign, "=" or another shell metacharacter is wrapped in single
+# quotes, with each single quote written as '\'' so the quoted word stays closed and reopens
+# around it. Single quotes keep every other character literal, including "$", backticks and "!"
+# (double quotes would let an interactive bash expand "!" from history when the hint is pasted).
+# "=" is never left bare: a relative command name such as jack=field would otherwise be read as a
+# variable assignment followed by a command called "--demo". A relative path starting with "-"
+# gets a "./" prefix so the shell never mistakes the command name for an option.
 quote_target() {
 	case "$1" in
 		-*) set -- "./$1" ;;
 	esac
 	case "$1" in
 		'' | *[!A-Za-z0-9._/@:+-]*)
-			printf '"%s"' "$(printf '%s' "$1" | sed -e 's/[\\"$`]/\\&/g')"
+			printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 			;;
 		*)
 			printf '%s' "$1"
