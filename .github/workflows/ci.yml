@@ -947,6 +947,19 @@ jobs:
             exit 1
           fi
           echo "container: healthcheck probe branches verified (no token accepts 401, valid token requires 200 ok, wrong token fails)"
+
+          # A graceful stop: the CLI traps SIGTERM, closes the server and exits 0. As PID 1 the
+          # bundle must handle that signal itself, otherwise `docker stop` waits out the whole
+          # grace period and reports exit code 137 instead.
+          stop_started=$SECONDS
+          docker stop --time 10 "$name" >/dev/null
+          stop_code="$(docker inspect --format '{{.State.ExitCode}}' "$name")"
+          if [ "$stop_code" != "0" ]; then
+            echo "::error::docker stop did not shut the container down cleanly (exit code $stop_code); logs:"
+            docker logs "$name" || true
+            exit 1
+          fi
+          echo "container: docker stop exited 0 after $((SECONDS - stop_started))s"
           docker rm --force "$name" >/dev/null
 
       - name: Run with JACKFIELD_TOKEN
