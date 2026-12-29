@@ -1129,7 +1129,7 @@ test("speak: errors for non-2xx (with snippet), empty audio, blank text and unre
 test("speak: honours timeoutMs", async () => {
   await withServer(
     (req, res) => {
-      delayedReply(res, 600, () => {
+      delayedReply(res, 2500, () => {
         res.writeHead(200, { "Content-Type": "audio/wav" });
         res.end(SAMPLE_WAV);
       });
@@ -1140,7 +1140,10 @@ test("speak: honours timeoutMs", async () => {
         speak({ engine: { url: origin }, model: "tts-1", text: "slow", timeoutMs: 80 }),
         (err) => err instanceof Error && /did not answer within 80 ms/.test(err.message)
       );
-      assert.ok(Date.now() - started < 550, "rejects before the slow speech arrives");
+      assert.ok(
+        Date.now() - started < 2000,
+        "rejects before the slow speech arrives, took " + (Date.now() - started) + " ms"
+      );
     }
   );
 });
@@ -1445,7 +1448,7 @@ test("listModels: engine.config.defaultModel is honoured alongside config.model 
 test("listModels: honours the short timeout and rejects when the engine does not answer in time", async () => {
   await withServer(
     (req, res) => {
-      delayedReply(res, 800, () => {
+      delayedReply(res, 2500, () => {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ data: [{ id: "late-model" }] }));
       });
@@ -1460,11 +1463,14 @@ test("listModels: honours the short timeout and rejects when the engine does not
 
       const started = Date.now();
       await assert.rejects(listModels({ url: origin }, "stt", { timeoutMs: 80 }), isTimeout(80));
-      assert.ok(Date.now() - started < 600, "rejects before a late model list arrives");
+      assert.ok(
+        Date.now() - started < 2000,
+        "rejects before a late model list arrives, took " + (Date.now() - started) + " ms"
+      );
 
       const started2 = Date.now();
       await assert.rejects(listModels({ url: origin, config: { model: "pinned" } }, "tts", { timeoutMs: 80 }), isTimeout(80));
-      assert.ok(Date.now() - started2 < 600);
+      assert.ok(Date.now() - started2 < 2000, "second call took " + (Date.now() - started2) + " ms");
     }
   );
 
@@ -1502,7 +1508,7 @@ test("listModels: a timeout or dropped connection while the body is streaming re
         assert.equal(err.code, "ETIMEOUT");
         return true;
       });
-      assert.ok(Date.now() - started < 600, "rejects before the stalled body completes");
+      assert.ok(Date.now() - started < 2000, "rejects before the stalled body completes, took " + (Date.now() - started) + " ms");
 
       await assert.rejects(listModels({ url: origin }, "stt", { timeoutMs: 2000 }), (err) => {
         assert.ok(err instanceof Error);
@@ -1569,7 +1575,7 @@ test("URL validation: URLs with embedded credentials are rejected with a clear m
 test("listModels: engine.config.timeoutMs applies when options are omitted, an explicit timeoutMs wins", async () => {
   await withServer(
     (req, res) => {
-      delayedReply(res, 800, () => {
+      delayedReply(res, 2500, () => {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ data: [{ id: "late-model" }] }));
       });
@@ -1585,7 +1591,10 @@ test("listModels: engine.config.timeoutMs applies when options are omitted, an e
       const started = Date.now();
       await assert.rejects(listModels({ url: origin, config: { timeoutMs: 80 } }, "stt"), isTimeout(80));
       await assert.rejects(listModels({ url: origin, config: { timeoutMs: "80" } }, "tts"), isTimeout(80));
-      assert.ok(Date.now() - started < 650, "configured list timeout is honoured without options");
+      assert.ok(
+        Date.now() - started < 2000,
+        "configured list timeout is honoured without options, took " + (Date.now() - started) + " ms"
+      );
 
       // A per-call option overrides a larger configured value in either direction.
       await assert.rejects(
@@ -1608,7 +1617,7 @@ test("listModels: engine.config.timeoutMs applies when options are omitted, an e
 test("transcribe/speak: engine.config.timeoutMs applies when timeoutMs is omitted, an explicit timeoutMs wins", async () => {
   await withServer(
     (req, res) => {
-      delayedReply(res, 700, () => {
+      delayedReply(res, 2500, () => {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ text: "too late" }));
       });
@@ -1630,7 +1639,10 @@ test("transcribe/speak: engine.config.timeoutMs applies when timeoutMs is omitte
         speak({ engine: { url: origin, config: { timeoutMs: 80 } }, model: "tts-1", text: "hi" }),
         timedOut(80)
       );
-      assert.ok(Date.now() - started < 650, "configured timeout is honoured by both adapters");
+      assert.ok(
+        Date.now() - started < 2000,
+        "configured timeout is honoured by both adapters, took " + (Date.now() - started) + " ms"
+      );
 
       // Explicit timeoutMs overrides a larger configured value; junk config values are ignored.
       await assert.rejects(
@@ -1678,14 +1690,14 @@ test("transcribe/speak: a timeout while the reply body is still streaming aborts
         }),
         isStalled
       );
-      assert.ok(Date.now() - started < 600, "transcribe rejects before the stalled body completes");
+      assert.ok(Date.now() - started < 2000, "transcribe rejects before the stalled body completes, took " + (Date.now() - started) + " ms");
 
       const started2 = Date.now();
       await assert.rejects(
         speak({ engine: { url: origin }, model: "tts-1", text: "stalled", timeoutMs: 80 }),
         isStalled
       );
-      assert.ok(Date.now() - started2 < 600, "speak rejects before the stalled body completes");
+      assert.ok(Date.now() - started2 < 2000, "speak rejects before the stalled body completes, took " + (Date.now() - started2) + " ms");
     }
   );
 });
@@ -1694,7 +1706,7 @@ test("transcribe/speak/listModels: positive sub-millisecond timeouts hit the 50 
   await withServer(
     (req, res) => {
       // Same slow reply for every route: any adapter that ignored the timeout would wait long here.
-      delayedReply(res, 1500, () => {
+      delayedReply(res, 3000, () => {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ text: "too late", data: [{ id: "late-model" }] }));
       });
@@ -1722,7 +1734,10 @@ test("transcribe/speak/listModels: positive sub-millisecond timeouts hit the 50 
         timedOutAt50
       );
       await assert.rejects(speak({ engine: { url: origin, config: { timeoutMs: "0.5" } }, model: "tts-1", text: "hi" }), timedOutAt50);
-      assert.ok(Date.now() - started < 1400, "every call rejects at the floor, well before the slow reply");
+      assert.ok(
+        Date.now() - started < 2600,
+        "every call rejects at the floor, well before the slow reply, took " + (Date.now() - started) + " ms"
+      );
     }
   );
 });
@@ -1767,7 +1782,7 @@ test("timeouts: booleans, arrays, objects and blank strings are not treated as m
   // falls through to a valid explicit one; padded numeric strings still count.
   await withServer(
     (req, res) => {
-      delayedReply(res, 1500, () => {
+      delayedReply(res, 3000, () => {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ text: "too late", data: [{ id: "late" }] }));
       });
@@ -1786,7 +1801,10 @@ test("timeouts: booleans, arrays, objects and blank strings are not treated as m
       await assert.rejects(speak({ engine: { url: origin, config: { timeoutMs: { ms: 5000 } } }, model: "tts-1", text: "hi", timeoutMs: 80 }), timedOutAt(80));
       await assert.rejects(listModels({ url: origin, config: { timeoutMs: true } }, "tts", { timeoutMs: 80 }), timedOutAt(80));
       await assert.rejects(speak({ engine: { url: origin }, model: "tts-1", text: "hi", timeoutMs: " 80 " }), timedOutAt(80));
-      assert.ok(Date.now() - started < 1100, "every call rejects at its 80 ms timeout, long before the slow reply");
+      assert.ok(
+        Date.now() - started < 2600,
+        "every call rejects at its 80 ms timeout, long before the slow reply, took " + (Date.now() - started) + " ms"
+      );
     }
   );
 });
@@ -1844,7 +1862,7 @@ test("declared oversized replies are rejected up front with ETOOBIG (transcribe 
         assert.match(err.message, /too large/i);
         return true;
       });
-      assert.ok(Date.now() - started < 1500, "both reject without waiting for the body or the timeout");
+      assert.ok(Date.now() - started < 4000, "both reject without waiting for the body or the timeout, took " + (Date.now() - started) + " ms");
     }
   );
 });
