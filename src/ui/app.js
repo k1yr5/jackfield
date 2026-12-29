@@ -2288,6 +2288,11 @@
   function renderRunStatus(errorMessage) {
     if (!els.runStatus) return;
     clear(els.runStatus);
+    if (errorMessage) {
+      // A fresh validation or submit error stands on its own: never sit under a previous run summary.
+      els.runStatus.appendChild(mk("p", { class: "form-error", text: String(errorMessage), attrs: { role: "alert" } }));
+      return;
+    }
     var run = editor.lastRun;
     var hasRun = Boolean(run && run.id);
     if (hasRun) {
@@ -2308,7 +2313,6 @@
     var dirtyNote = editor.dirty && editor.pipeline && !editor.draft;
     if (!hasRun && !dirtyNote) els.runStatus.appendChild(mk("p", { class: "placeholder", text: "Nothing has run from here yet." }));
     if (dirtyNote) els.runStatus.appendChild(mk("p", { class: "hint run-dirty-note", text: "Unsaved changes — save the pipeline before running." }));
-    if (errorMessage) els.runStatus.appendChild(mk("p", { class: "form-error", text: String(errorMessage), attrs: { role: "alert" } }));
   }
 
   function onRunSubmit(ev) {
