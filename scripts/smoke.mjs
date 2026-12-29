@@ -108,6 +108,14 @@ async function main() {
   }
   console.log("ok   --help exit 0");
 
+  const ver = spawnSync(process.execPath, [ENTRY, "--version"], { cwd: ROOT, encoding: "utf8", timeout: 10000 });
+  const verLine = (ver.stdout || "").trim();
+  if (ver.status !== 0 || !/^jackfield \d+\.\d+\.\d+/.test(verLine)) {
+    fail(`node jackfield.js --version exited ${ver.status} with ${JSON.stringify(verLine.slice(0, 120))}`);
+    return 1;
+  }
+  console.log(`ok   --version ${verLine}`);
+
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "jackfield-smoke-"));
   child = spawn(process.execPath, [ENTRY, "--demo", "--no-open", "--port", String(port), "--data", dataDir], {
     cwd: ROOT,
@@ -185,6 +193,33 @@ async function main() {
       }
     }
     console.log(`ok   GET ${pathname} (${body.length} bytes)`);
+  }
+
+  // Hardening headers (SPEC §8: same security headers + CSP on every served page/asset).
+  {
+    const { res } = await get("/");
+    const h = (name) => res.headers.get(name) || "";
+    const expected = [
+      ["x-content-type-options", "nosniff"],
+      ["referrer-policy", "no-referrer"],
+      ["x-frame-options", "DENY"],
+    ];
+    for (const [name, value] of expected) {
+      if (h(name).toLowerCase() !== value.toLowerCase()) {
+        fail(`GET / header ${name} is "${h(name)}" (expected "${value}")`);
+        return 1;
+      }
+    }
+    const csp = h("content-security-policy");
+    if (!csp.includes("default-src 'self'") || !csp.includes("frame-ancestors 'none'")) {
+      fail(`GET / Content-Security-Policy is missing default-src 'self' / frame-ancestors 'none': "${csp}"`);
+      return 1;
+    }
+    if (!h("permissions-policy")) {
+      fail("GET / is missing Permissions-Policy");
+      return 1;
+    }
+    console.log("ok   security headers + CSP on GET /");
   }
 
   // The served UI must be the bytes of the current generated bundle (src/ui/bundle.js), so a
