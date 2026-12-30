@@ -507,6 +507,30 @@ async function main() {
     fail(`run ${runId} is missing from GET /api/runs?pipelineId=${pipeline.id}`);
     return 1;
   }
+  // SPEC §8: newest first, limit default 30 / max 100, limit must be a number, pipelineId filter is exact.
+  if (history.runs.some((r) => !r || r.pipelineId !== pipeline.id)) {
+    fail(`GET /api/runs?pipelineId=${pipeline.id} returned a run of another pipeline`);
+    return 1;
+  }
+  const limited = await api("/api/runs?limit=1", undefined, 200);
+  if (!Array.isArray(limited.runs) || limited.runs.length !== 1 || limited.runs[0].id !== runId) {
+    fail(`GET /api/runs?limit=1 -> ${JSON.stringify((limited.runs || []).map((r) => r && r.id))} (expected only newest run ${runId})`);
+    return 1;
+  }
+  const capped = await api("/api/runs?limit=500", undefined, 200);
+  if (!Array.isArray(capped.runs) || capped.runs.length > 100) {
+    fail(`GET /api/runs?limit=500 returned ${(capped.runs || []).length} runs (expected at most 100)`);
+    return 1;
+  }
+  const badLimit = await fetch(base + "/api/runs?limit=abc");
+  const badLimitType = badLimit.headers.get("content-type") || "";
+  let badLimitJson = null;
+  try { badLimitJson = await badLimit.json(); } catch { /* not JSON */ }
+  if (badLimit.status !== 400 || !badLimitType.includes("application/json") || !badLimitJson || typeof badLimitJson.error !== "string" || !badLimitJson.error) {
+    fail(`GET /api/runs?limit=abc -> ${badLimit.status} ${badLimitType} (expected 400 JSON {error})`);
+    return 1;
+  }
+  console.log(`ok   GET /api/runs filter: pipelineId exact (${history.runs.length} run(s)), limit=1 newest ${runId}, limit=500 capped at ${capped.runs.length}, limit=abc 400 JSON`);
   const finalEvent = await waitForSse((e) => {
     if (e.event !== "run") return false;
     try { const data = JSON.parse(e.data); return data && data.id === runId && data.status === "succeeded"; } catch { return false; }
