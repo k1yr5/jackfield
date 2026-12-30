@@ -501,6 +501,44 @@ async function main() {
     }
   }
   console.log("ok   GET/cancel/DELETE unknown run -> 404 JSON {error}");
+  // SPEC ��8: JSON request bodies are capped at 512 KB. Exactly 524288 bytes is still parsed
+  // (and then fails pipeline validation with 400 JSON), 524289 bytes is refused with 413 JSON
+  // before parsing; neither may create a pipeline.
+  {
+    const { body: stateBefore } = await get("/api/state");
+    const pipelinesBefore = ((JSON.parse(stateBefore) || {}).pipelines || []).length;
+    const boundary = (n) => '{"name":"' + "x".repeat(n - 11) + '"}';
+    const atLimitBody = boundary(524288);
+    if (Buffer.byteLength(atLimitBody) !== 524288) {
+      fail(`body boundary fixture is ${Buffer.byteLength(atLimitBody)} bytes (expected 524288)`);
+      return 1;
+    }
+    const sendJsonBody = async (payload) => {
+      const res = await fetch(base + "/api/pipelines", { method: "POST", headers: { "Content-Type": "application/json" }, body: payload });
+      const type = res.headers.get("content-type") || "";
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch { /* not JSON */ }
+      return { status: res.status, type, json, text };
+    };
+    const atLimit = await sendJsonBody(atLimitBody);
+    if (atLimit.status !== 400 || !atLimit.type.includes("application/json") || !atLimit.json || typeof atLimit.json.error !== "string" || !atLimit.json.error) {
+      fail(`POST /api/pipelines 524288-byte JSON body -> ${atLimit.status} ${atLimit.text.slice(0, 160)} (expected 400 JSON {error})`);
+      return 1;
+    }
+    const pastLimit = await sendJsonBody(boundary(524289));
+    if (pastLimit.status !== 413 || !pastLimit.type.includes("application/json") || !pastLimit.json || typeof pastLimit.json.error !== "string" || !/too large/i.test(pastLimit.json.error)) {
+      fail(`POST /api/pipelines 524289-byte JSON body -> ${pastLimit.status} ${pastLimit.text.slice(0, 160)} (expected 413 JSON {error} mentioning too large)`);
+      return 1;
+    }
+    const { body: stateAfter } = await get("/api/state");
+    const pipelinesAfter = ((JSON.parse(stateAfter) || {}).pipelines || []).length;
+    if (pipelinesAfter !== pipelinesBefore) {
+      fail(`JSON body boundary probes changed the pipeline count: ${pipelinesBefore} -> ${pipelinesAfter}`);
+      return 1;
+    }
+    console.log(`ok   JSON body limit: 524288 bytes parsed -> 400 JSON {error}, 524289 bytes -> 413 JSON {error}, pipelines unchanged (${pipelinesBefore})`);
+  }
   const inputs = {};
   for (const inp of pipeline.inputs) {
     if (inp.default !== undefined && inp.default !== null && String(inp.default).length) inputs[inp.key] = String(inp.default);
