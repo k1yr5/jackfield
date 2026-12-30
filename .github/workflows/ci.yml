@@ -331,7 +331,14 @@ jobs:
         run: |
           set -euo pipefail
           tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
+          root_default_installed=0
+          cleanup() {
+            if [ "$root_default_installed" -eq 1 ]; then
+              sudo rm -f /usr/local/bin/jackfield
+            fi
+            rm -rf "$tmp"
+          }
+          trap cleanup EXIT
           bin="$tmp/bin"
           mkdir -p "$bin"
 
@@ -705,7 +712,27 @@ jobs:
             test ! -e "$tmp/badversion"
             test ! -e "$tmp/badversion-curl.log"
           done
-          echo "installer: install, directory DEST, SHA256 verify/reject, failed download, Node gate OK"
+
+          # Root-style default destination: when /usr/local/bin is writable (as it is for root),
+          # DEST unset installs /usr/local/bin/jackfield with mode 0755 and the next steps name
+          # that absolute command. The runner user cannot write /usr/local/bin, so run this one
+          # under sudo and remove the installed file again (also from the EXIT trap on failure).
+          if [ ! -e /usr/local/bin/jackfield ]; then
+            sudo env PATH="$stub_path" FAKE_NODE_VERSION=v22.13.0 sh "$inst" >"$tmp/root-default.log"
+            root_default_installed=1
+            sudo test -x /usr/local/bin/jackfield
+            root_mode="$(sudo stat -c '%a' /usr/local/bin/jackfield)"
+            test "$root_mode" = "755"
+            sudo cmp -s "$tmp/out/jackfield" /usr/local/bin/jackfield
+            grep -qF 'Installed jackfield (main) to /usr/local/bin/jackfield' "$tmp/root-default.log"
+            grep -qF '  /usr/local/bin/jackfield --demo        try the built-in simulated engines' "$tmp/root-default.log"
+            grep -qF '  /usr/local/bin/jackfield --help        all options' "$tmp/root-default.log"
+            sudo rm -f /usr/local/bin/jackfield
+            root_default_installed=0
+          else
+            echo "note: /usr/local/bin/jackfield already exists; skipping the root default destination check"
+          fi
+          echo "installer: install, directory DEST, root default /usr/local/bin/jackfield, SHA256 verify/reject, failed download, Node gate OK"
 
       - name: Exercise the installer wget fallback (no curl on PATH)
         shell: bash
