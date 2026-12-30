@@ -20,6 +20,10 @@ services:
   jackfield:
     build: .
     image: jackfield:local
+    # Inside the container jackfield always listens on 4340: the image CMD pins `--port 4340`,
+    # which wins over the JACKFIELD_PORT environment variable. To publish it on a different host
+    # port change only the left-hand side here (for example "127.0.0.1:8080:4340"); setting
+    # JACKFIELD_PORT alone has no effect without also overriding `command:`.
     ports:
       - "127.0.0.1:4340:4340"
     environment:

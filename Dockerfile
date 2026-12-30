@@ -51,6 +51,12 @@ ENV JACKFIELD_DATA=/data \
     JACKFIELD_HOST=0.0.0.0 \
     JACKFIELD_PORT=4340
 
+# Those variables are only the CLI's defaults: the flags in CMD below win over them. Overriding
+# JACKFIELD_HOST, JACKFIELD_PORT or JACKFIELD_DATA alone therefore does NOT move the listener or
+# the data directory — change the matching flag too (for example with `command:` in a Compose
+# override or a derived image). The HEALTHCHECK probes 127.0.0.1:4340, so a CMD that selects a
+# different --port also needs its own healthcheck.
+
 EXPOSE 4340
 
 # The container binds 0.0.0.0, so authentication is always enforced.
@@ -74,5 +80,10 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
 # The base image ships a docker-entrypoint wrapper meant for root-to-node privilege dropping.
 # This image is already USER node, so drop the wrapper and exec the bundle directly as PID 1.
 ENTRYPOINT []
+
+# The bundle traps SIGTERM itself (it closes the server and exits 0). Naming SIGTERM explicitly
+# keeps `docker stop` / `docker compose down` a graceful shutdown even if the base image's
+# default stop signal ever changes.
+STOPSIGNAL SIGTERM
 
 CMD ["node", "jackfield.js", "--host", "0.0.0.0", "--port", "4340", "--no-open", "--data", "/data"]

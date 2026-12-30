@@ -169,6 +169,7 @@ jobs:
           const problems = [];
           const need = (text, re, label) => { if (!re.test(text)) problems.push(label); };
 
+          const dockerfileRaw = read('Dockerfile');
           const dockerfile = active('Dockerfile');
           need(dockerfile, /^FROM node:24-alpine$/m, 'Dockerfile: FROM node:24-alpine');
           need(dockerfile, /^WORKDIR \/app$/m, 'Dockerfile: WORKDIR /app');
@@ -185,6 +186,13 @@ jobs:
           need(dockerfile, /X-Jackfield-Token/, 'Dockerfile: HEALTHCHECK token header');
           need(dockerfile, /401/, 'Dockerfile: HEALTHCHECK accepts 401 without a token');
           need(dockerfile, /^CMD \["node", "jackfield\.js", "--host", "0\.0\.0\.0", "--port", "4340", "--no-open", "--data", "\/data"\]$/m, 'Dockerfile: CMD');
+          // docker stop / compose down must stay a graceful SIGTERM shutdown, named explicitly.
+          need(dockerfile, /^STOPSIGNAL SIGTERM$/m, 'Dockerfile: STOPSIGNAL SIGTERM');
+          // The CMD flags win over the JACKFIELD_HOST/PORT/DATA variables, and the HEALTHCHECK
+          // follows only port 4340. A user overriding those variables alone would silently get
+          // the old listener and data directory, so the Dockerfile must say so next to the ENV.
+          need(dockerfileRaw, /flags in CMD[^\n]*win over/i, 'Dockerfile: documents that the CMD flags win over the JACKFIELD_* env vars');
+          need(dockerfileRaw, /HEALTHCHECK probes 127\.0\.0\.1:4340/, 'Dockerfile: notes that the HEALTHCHECK follows the CMD --port, not JACKFIELD_PORT');
 
           const composeRaw = read('docker-compose.yml');
           const compose = active('docker-compose.yml');
@@ -205,6 +213,7 @@ jobs:
           need(compose, /^\s+max-file:\s+"?3"?\s*$/m, 'compose: log max-file 3');
           need(composeRaw, /^\s+#\s+-\s+"?host\.docker\.internal:host-gateway"?\s*$/m, 'compose: documented extra_hosts example');
           need(composeRaw, /host\.docker\.internal/, 'compose: host engine URL example');
+          need(composeRaw, /wins over the JACKFIELD_PORT environment variable/, 'compose: documents that the container port is pinned to 4340 by the image CMD');
 
           // The build context allowlist and the ignored .env: nothing else reaches the builder,
           // and a real token can never be committed from the Compose directory.
@@ -1526,6 +1535,35 @@ jobs:
           printf '%s' "$hc" | grep -q 'X-Jackfield-Token'
           # The runtime stays on the Node 24 line, and there is no entrypoint wrapper: node runs
           # as PID 1 under the unprivileged node user and receives SIGTERM (docker stop) directly.
+          # The stop signal is named explicitly in the Dockerfile so a base image default change
+          # cannot turn `docker stop` into a SIGKILL-style wait; the graceful stop itself is
+          # exercised at the end of the next step.
+          stopsignal="$(docker image inspect --format '{{.Config.StopSignal}}' jackfield:ci)"
+          if [ "$stopsignal" != "SIGTERM" ]; then
+            echo "::error::image stop signal is '$stopsignal', expected SIGTERM"
+            exit 1
+          fi
+          # HEALTHCHECK timings: every 30s, 10s timeout (the probe's own worst case is ~7.5s),
+          # 10s start period and 3 retries. docker inspect reports durations as nanoseconds; a
+          # string duration ("30s") is accepted too in case the CLI formats it that way.
+          docker image inspect --format '{{json .Config.Healthcheck}}' jackfield:ci >hc.json
+          node -e '
+            const fs = require("fs");
+            const hc = JSON.parse(fs.readFileSync("hc.json", "utf8"));
+            const seconds = { "10s": 10, "30s": 30, "1m0s": 60 };
+            const toSeconds = (v) => (typeof v === "number" ? v / 1e9 : seconds[String(v)]);
+            const want = { Interval: 30, Timeout: 10, StartPeriod: 10 };
+            for (const [key, value] of Object.entries(want)) {
+              if (toSeconds(hc[key]) !== value) {
+                console.error(`HEALTHCHECK ${key} is ${JSON.stringify(hc[key])}, expected ${value}s`);
+                process.exit(1);
+              }
+            }
+            if (hc.Retries !== 3) {
+              console.error(`HEALTHCHECK Retries is ${JSON.stringify(hc.Retries)}, expected 3`);
+              process.exit(1);
+            }
+          '
           run_node="$(docker run --rm --network none --entrypoint node jackfield:ci -v)"
           case "$run_node" in
             v24.*) ;;
@@ -1539,7 +1577,7 @@ jobs:
             echo "::error::image defines an entrypoint ($entrypoint); the bundle must run directly as PID 1"
             exit 1
           fi
-          echo "image: user node, /data volume, port 4340, runtime env, CMD, HEALTHCHECK, minimal /app, node $run_node as PID 1 verified"
+          echo "image: user node, /data volume, port 4340, runtime env, CMD, HEALTHCHECK (30s/10s/10s/3), STOPSIGNAL SIGTERM, minimal /app, node $run_node as PID 1 verified"
 
       - name: Run with a one-time token (no JACKFIELD_TOKEN)
         shell: bash
