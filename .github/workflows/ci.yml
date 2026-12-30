@@ -1234,6 +1234,170 @@ jobs:
 
           echo "smoke: OK (healthz, demo state, assets, pipeline $pipeline_id, run $run_id, image artifact $artifact_id, $bytes bytes)"
 
+  minimum-node:
+    name: Minimum Node.js 22.5
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22.5
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.5.0
+
+      # The installer accepts Node.js 22.5 and newer, and the systemd unit and next-step hints say
+      # that 22.5-22.12 needs --experimental-sqlite. Every other job runs on Node 24, so nothing
+      # else pins that floor. Here the copied bundle must start on 22.5.0 with the flag, stop with
+      # a clear error without it, and complete a run that writes to its SQLite store.
+      - name: Run the copied jackfield.js on Node 22.5.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version | grep -qx 'v22\.5\.0' || { echo "::error::expected Node v22.5.0, got $(node --version)"; exit 1; }
+          work="$(mktemp -d)"
+          expected_version="$(node -p "require('./package.json').version")"
+          cp jackfield.js "$work/jackfield.js"
+          cd "$work"
+
+          got_version="$(node --experimental-sqlite jackfield.js --version)"
+          if [ "$got_version" != "jackfield $expected_version" ]; then
+            echo "::error::standalone --version on Node 22.5.0 printed '$got_version', expected 'jackfield $expected_version'"
+            exit 1
+          fi
+          echo "standalone version on $(node --version): $got_version"
+
+          # node:sqlite only loads with --experimental-sqlite on 22.5.0. Without the flag the server
+          # must refuse to start with a clear message rather than hang or serve without storage.
+          if node jackfield.js --demo --no-open --port 14342 --data ./data-unflagged >unflagged.log 2>&1; then
+            echo "::error::jackfield started on Node 22.5.0 without --experimental-sqlite; log:"
+            cat unflagged.log
+            exit 1
+          fi
+          if ! grep -q 'node:sqlite' unflagged.log; then
+            echo "::error::unflagged start on Node 22.5.0 failed without naming node:sqlite; log:"
+            cat unflagged.log
+            exit 1
+          fi
+          echo "unflagged start on Node 22.5.0 refused with a node:sqlite message"
+
+          node --experimental-sqlite jackfield.js --demo --no-open --port 14342 --data ./data >server.log 2>&1 &
+          pid=$!
+          cleanup() {
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          base=http://127.0.0.1:14342
+
+          # Poll /api/healthz until it answers {"ok":true,"name":"jackfield",...}.
+          ready=0
+          for _ in $(seq 1 60); do
+            if curl -fsS "$base/api/healthz" -o health.json 2>/dev/null \
+              && jq -e '.ok == true and .name == "jackfield"' health.json >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "::error::jackfield exited before becoming ready on Node 22.5.0; server log:"
+              cat server.log
+              exit 1
+            fi
+            sleep 0.5
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "::error::jackfield did not become ready on Node 22.5.0; server log:"
+            cat server.log
+            exit 1
+          fi
+          cat health.json
+          echo
+
+          # /api/state reports demo mode.
+          curl -fsS "$base/api/state" -o state.json
+          grep -q '"demo"' state.json
+          jq -e '.meta.mode == "demo"' state.json >/dev/null
+
+          # POST /api/pipelines: a template-only pipeline, so no engine adapter is involved.
+          cat >pipeline.json <<'JSON'
+          {
+            "name": "CI minimum Node probe",
+            "description": "Template pipeline run on the minimum supported Node.js",
+            "inputs": [],
+            "steps": [
+              {
+                "id": "note",
+                "type": "template",
+                "title": "Note",
+                "template": "hello from node 22.5"
+              },
+              {
+                "id": "result",
+                "type": "output",
+                "title": "Result",
+                "value": "{{prev}}"
+              }
+            ]
+          }
+          JSON
+          code="$(curl -sS -o pipeline.out -w '%{http_code}' -X POST "$base/api/pipelines" \
+            -H 'Content-Type: application/json' --data-binary @pipeline.json)"
+          if [ "$code" != "201" ]; then
+            echo "::error::POST /api/pipelines on Node 22.5.0 returned $code"
+            cat pipeline.out
+            exit 1
+          fi
+          pipeline_id="$(jq -r '.pipeline.id // empty' pipeline.out)"
+          test -n "$pipeline_id"
+
+          # POST /api/runs: start the pipeline with no inputs.
+          jq -n --arg id "$pipeline_id" '{pipelineId: $id, inputs: {}}' >run-request.json
+          code="$(curl -sS -o run.out -w '%{http_code}' -X POST "$base/api/runs" \
+            -H 'Content-Type: application/json' --data-binary @run-request.json)"
+          if [ "$code" != "202" ]; then
+            echo "::error::POST /api/runs on Node 22.5.0 returned $code"
+            cat run.out
+            exit 1
+          fi
+          run_id="$(jq -r '.run.id // empty' run.out)"
+          test -n "$run_id"
+
+          # Poll GET /api/runs/:id until it succeeds (30 s timeout).
+          status=unknown
+          deadline=$((SECONDS + 30))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            curl -fsS "$base/api/runs/$run_id" -o run-state.json
+            status="$(jq -r '.run.status // "unknown"' run-state.json)"
+            case "$status" in
+              succeeded) break ;;
+              failed|cancelled)
+                echo "::error::run $run_id on Node 22.5.0 ended as $status"
+                cat run-state.json
+                exit 1
+                ;;
+            esac
+            sleep 0.5
+          done
+          if [ "$status" != "succeeded" ]; then
+            echo "::error::run $run_id on Node 22.5.0 did not succeed within 30s (last status: $status)"
+            cat run-state.json 2>/dev/null || true
+            exit 1
+          fi
+          if ! jq -e '.run.output.kind == "text" and .run.output.text == "hello from node 22.5"' run-state.json >/dev/null 2>&1; then
+            echo "::error::run $run_id on Node 22.5.0 produced an unexpected output"
+            cat run-state.json
+            exit 1
+          fi
+
+          # The run went through the SQLite store under --data ./data (falling back to the
+          # default location would leave the database in the home directory instead).
+          test -s data/jackfield.db
+          echo "minimum-node: OK (Node $(node --version), healthz, demo state, template pipeline $pipeline_id, run $run_id succeeded, sqlite store in ./data)"
+
   container:
     name: Container image
     runs-on: ubuntu-latest
