@@ -535,6 +535,18 @@ textarea.code, input.code, .code-input { font-family: var(--font-mono); font-siz
   #view-editor .input-row-grid > .field-wide { grid-column: 3 / span 2; }
 }
 
+/* Compact laptop editor (1121-1360px): trim the header, card padding and panel hints a little
+   more so the first step card still peeks above the fold at 1280x800 */
+@media (min-width: 1121px) and (max-width: 1360px) {
+  .main { padding-top: 18px; }
+  .editor-head { margin-bottom: 6px; }
+  .view-head-text { flex-basis: 340px; }
+  #view-editor .panel { padding: 10px 14px; margin-bottom: 8px; }
+  #view-editor .panel-head { margin-bottom: 4px; }
+  #view-editor .panel-head .hint { font-size: 0.76rem; line-height: 1.4; margin-top: 2px; }
+  #view-editor .input-row > .hint { line-height: 1.35; }
+}
+
 /* grid children must be allowed to shrink below their min-content (nowrap run previews) or single-column layouts overflow small screens */
 .desk-grid > *, .runs-layout > *, .engines-layout > *, .editor-layout > * { min-width: 0; }
 
