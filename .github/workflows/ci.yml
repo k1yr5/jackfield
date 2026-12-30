@@ -235,6 +235,17 @@ jobs:
           need(unitRaw, /^\[Unit\]$/m, 'unit: [Unit] section');
           need(unitRaw, /^\[Service\]$/m, 'unit: [Service] section');
           need(unitRaw, /^\[Install\]$/m, 'unit: [Install] section');
+          // The unit file is world-readable. A real secret left in Environment= or on ExecStart
+          // would be readable by every local user (and visible in `ps`), so the unit must only
+          // carry the empty placeholder and point at the root-only EnvironmentFile instead.
+          need(unit, /^Environment=JACKFIELD_TOKEN=$/m, 'unit: JACKFIELD_TOKEN stays an empty placeholder in the unit file');
+          need(unit, /^EnvironmentFile=-\/etc\/jackfield\/jackfield\.env$/m, 'unit: optional EnvironmentFile=-/etc/jackfield/jackfield.env');
+          if (/^Environment="?JACKFIELD_TOKEN=.+$/m.test(unit)) {
+            problems.push('unit: JACKFIELD_TOKEN must not carry a literal value in the unit file; put it in /etc/jackfield/jackfield.env');
+          }
+          if (/^ExecStart=.*(?:--token\b|JACKFIELD_TOKEN=)/m.test(unit)) {
+            problems.push('unit: the token must not appear on ExecStart (visible in the process list)');
+          }
 
           const installer = read('scripts/install.sh');
           need(installer, /^#!\/bin\/sh$/m, 'install.sh: POSIX sh shebang');
