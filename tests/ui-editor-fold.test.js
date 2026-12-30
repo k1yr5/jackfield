@@ -46,3 +46,42 @@ test("wide editor keeps the header and cards tight so steps peek above the fold"
   const bundle = require(bundlePath);
   assert.ok(bundle.css.includes("#view-editor .input-row-grid > :nth-child(5) { grid-column: 1 / span 2; }"), "bundle carries the wide-editor rules");
 });
+
+test("compact laptop editor (1121-1360px) keeps its header and card trims", () => {
+  const css = fs.readFileSync(path.join(ROOT, "src", "ui", "app.css"), "utf8");
+  const opener = "@media (min-width: 1121px) and (max-width: 1360px) {";
+  const start = css.indexOf(opener);
+  assert.ok(start !== -1, "compact-laptop media query exists");
+  const block = css.slice(start, css.indexOf("\n}\n", start) + 3);
+  const rules = [
+    ".main { padding-top: 18px; }",
+    ".editor-head { margin-bottom: 6px; }",
+    ".view-head-text { flex-basis: 340px; }",
+    "#view-editor .panel { padding: 10px 14px; margin-bottom: 8px; }",
+    "#view-editor .panel-head { margin-bottom: 4px; }",
+    "#view-editor .panel-head .hint { font-size: 0.76rem; line-height: 1.4; margin-top: 2px; }",
+    "#view-editor .input-row > .hint { line-height: 1.35; }",
+  ];
+  for (const rule of rules) {
+    assert.ok(block.includes(rule), "compact-laptop rule: " + rule);
+  }
+
+  // The compact block must come after the wide-editor block so it overrides it at 1121-1360px,
+  // and it must not leak into the base styles that 1440px and phones share.
+  const wideStart = css.indexOf("@media (min-width: 1121px) {");
+  assert.ok(wideStart !== -1 && wideStart < start, "compact-laptop block follows the wide-editor block");
+  const before = css.slice(0, wideStart);
+  const after = css.slice(css.indexOf("\n}\n", start) + 3);
+  for (const leaked of [".view-head-text { flex-basis: 340px; }", "#view-editor .panel-head { margin-bottom: 4px; }"]) {
+    assert.ok(!before.includes(leaked) && !after.includes(leaked), "compact-laptop rule stays inside its media query: " + leaked);
+  }
+
+  const bundlePath = path.join(ROOT, "src", "ui", "bundle.js");
+  if (!fs.existsSync(bundlePath)) return;
+  delete require.cache[require.resolve(bundlePath)];
+  const bundle = require(bundlePath);
+  assert.ok(bundle.css.includes(opener), "bundle carries the compact-laptop media query");
+  for (const rule of rules) {
+    assert.ok(bundle.css.includes(rule), "bundle carries compact-laptop rule: " + rule);
+  }
+});
