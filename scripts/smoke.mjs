@@ -827,6 +827,116 @@ async function main() {
     console.log("skip no builtin starter with an image step found");
   }
 
+  // SPEC §4/§8: with --token, API requests without a valid credential are refused with 401 JSON,
+  // header/bearer credentials work, and the ?token= exchange sets the HttpOnly SameSite=Strict
+  // jf_token cookie (never the raw secret) and redirects to the clean URL. The startup banner
+  // never echoes a token supplied through --token.
+  await stopServer();
+  if (dataDir) {
+    try {
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    } catch {
+      // Best effort on Windows.
+    }
+    dataDir = null;
+  }
+  await sleep(100);
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "jackfield-smoke-token-"));
+  const token = `smoke-token-${process.pid}-${Date.now().toString(36)}`;
+  serverLog = "";
+  child = spawn(process.execPath, [ENTRY, "--demo", "--no-open", "--port", String(port), "--data", dataDir, "--token", token], {
+    cwd: ROOT,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  child.stdout.on("data", (chunk) => { serverLog += chunk; });
+  child.stderr.on("data", (chunk) => { serverLog += chunk; });
+
+  let tokenUp = false;
+  const tokenDeadline = Date.now() + 15000;
+  while (Date.now() < tokenDeadline) {
+    if (child.exitCode !== null) {
+      fail(`token server exited early with code ${child.exitCode}`);
+      return 1;
+    }
+    try {
+      const res = await fetch(base + "/api/healthz");
+      await res.text();
+      if (res.status === 401) {
+        tokenUp = true;
+        break;
+      }
+    } catch {
+      // server not listening yet
+    }
+    await sleep(150);
+  }
+  if (!tokenUp) {
+    fail(`token server did not answer /api/healthz with 401 within 15s on ${base}`);
+    return 1;
+  }
+
+  const unauth = await fetch(base + "/api/healthz");
+  const unauthType = (unauth.headers.get("content-type") || "").toLowerCase();
+  const unauthText = await unauth.text();
+  let unauthJson = null;
+  try { unauthJson = JSON.parse(unauthText); } catch { /* reported below */ }
+  if (unauth.status !== 401 || !unauthType.includes("application/json") || !unauthJson || typeof unauthJson.error !== "string" || !unauthJson.error.length) {
+    fail(`GET /api/healthz without a token -> ${unauth.status} ${unauthType} ${unauthText.slice(0, 120)} (expected 401 JSON {error})`);
+    return 1;
+  }
+  const wrongTok = await fetch(base + "/api/healthz", { headers: { "X-Jackfield-Token": token + "-wrong" } });
+  const wrongType = (wrongTok.headers.get("content-type") || "").toLowerCase();
+  const wrongText = await wrongTok.text();
+  let wrongJson = null;
+  try { wrongJson = JSON.parse(wrongText); } catch { /* reported below */ }
+  if (wrongTok.status !== 401 || !wrongType.includes("application/json") || !wrongJson || typeof wrongJson.error !== "string") {
+    fail(`GET /api/healthz with a wrong X-Jackfield-Token -> ${wrongTok.status} ${wrongType} ${wrongText.slice(0, 120)} (expected 401 JSON {error})`);
+    return 1;
+  }
+  const tokHeader = await fetch(base + "/api/healthz", { headers: { "X-Jackfield-Token": token } });
+  const tokHeaderType = (tokHeader.headers.get("content-type") || "").toLowerCase();
+  const tokHeaderText = await tokHeader.text();
+  let tokHealth = null;
+  try { tokHealth = JSON.parse(tokHeaderText); } catch { /* reported below */ }
+  if (tokHeader.status !== 200 || !tokHeaderType.includes("application/json") || !tokHealth || tokHealth.ok !== true || tokHealth.name !== "jackfield") {
+    fail(`GET /api/healthz with X-Jackfield-Token -> ${tokHeader.status} ${tokHeaderType} ${tokHeaderText.slice(0, 120)} (expected 200 JSON {ok:true,name:"jackfield"})`);
+    return 1;
+  }
+  const tokBearer = await fetch(base + "/api/state", { headers: { Authorization: `Bearer ${token}` } });
+  const tokBearerText = await tokBearer.text();
+  let tokState = null;
+  try { tokState = JSON.parse(tokBearerText); } catch { /* reported below */ }
+  if (tokBearer.status !== 200 || !tokState || !tokState.meta || tokState.meta.mode !== "demo") {
+    fail(`GET /api/state with Authorization: Bearer -> ${tokBearer.status} ${tokBearerText.slice(0, 120)} (expected 200 JSON demo state)`);
+    return 1;
+  }
+  const login = await fetch(base + "/?token=" + encodeURIComponent(token), { redirect: "manual" });
+  await login.text();
+  const setCookie = login.headers.get("set-cookie") || "";
+  const cookiePair = setCookie.split(";")[0].trim();
+  if (login.status !== 303 || login.headers.get("location") !== "/" || !/^jf_token=[^;]+$/.test(cookiePair) || cookiePair === `jf_token=${token}` || !/;\s*HttpOnly/i.test(setCookie) || !/;\s*SameSite=Strict/i.test(setCookie) || !/;\s*Path=\//i.test(setCookie)) {
+    fail(`GET /?token=... -> ${login.status} Location ${login.headers.get("location")}, Set-Cookie ${setCookie.slice(0, 160)} (expected 303 to / with an HttpOnly SameSite=Strict Path=/ jf_token cookie that is not the raw secret)`);
+    return 1;
+  }
+  const cookieHome = await fetch(base + "/", { headers: { Cookie: cookiePair } });
+  const cookieHomeType = (cookieHome.headers.get("content-type") || "").toLowerCase();
+  const cookieHomeBody = await cookieHome.text();
+  const cookieHealth = await fetch(base + "/api/healthz", { headers: { Cookie: cookiePair } });
+  const cookieHealthText = await cookieHealth.text();
+  let cookieHealthJson = null;
+  try { cookieHealthJson = JSON.parse(cookieHealthText); } catch { /* reported below */ }
+  if (cookieHome.status !== 200 || !cookieHomeType.includes("text/html") || cookieHomeBody.length < 100 || cookieHealth.status !== 200 || !cookieHealthJson || cookieHealthJson.ok !== true) {
+    fail(`cookie-authenticated GET / -> ${cookieHome.status} ${cookieHomeType} (${cookieHomeBody.length} bytes), GET /api/healthz -> ${cookieHealth.status} ${cookieHealthText.slice(0, 120)} (expected 200 HTML and 200 {ok:true})`);
+    return 1;
+  }
+  await stopServer();
+  if (serverLog.includes(token)) {
+    fail("startup output echoed the token passed through --token");
+    return 1;
+  }
+  console.log("ok   token mode: 401 JSON without/with a wrong token, 200 with X-Jackfield-Token and Bearer, ?token= 303 + HttpOnly SameSite=Strict jf_token cookie (not the raw secret), banner hides --token");
+
   await cleanup();
   console.log("smoke: PASS");
   return 0;
