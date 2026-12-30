@@ -450,6 +450,67 @@ async function main() {
   }
   console.log(`ok   GET /api/stream event: hello version=${hello.version} mode=${hello.mode}`);
 
+  // SPEC §8: GET /api/stream caps live connections (24). With the hello stream above already
+  // open, 23 more are accepted and the 25th total is refused with 503 JSON {error} and a
+  // numeric Retry-After header, never a hang or a dropped socket; closing them frees the slot.
+  const extraStreams = [];
+  const extraAbort = new AbortController();
+  try {
+    for (let i = 0; i < 23; i++) {
+      const res = await fetch(base + "/api/stream", { signal: extraAbort.signal, headers: { Accept: "text/event-stream" } });
+      const type = (res.headers.get("content-type") || "").toLowerCase();
+      if (res.status !== 200 || !type.includes("text/event-stream")) {
+        await res.body?.cancel().catch(() => {});
+        fail(`GET /api/stream live connection ${i + 2} of 24 -> ${res.status} ${type || "(no content-type)"} (expected 200 text/event-stream before the cap)`);
+        return 1;
+      }
+      extraStreams.push(res);
+    }
+    const over = await fetch(base + "/api/stream", { headers: { Accept: "text/event-stream" } });
+    const overType = (over.headers.get("content-type") || "").toLowerCase();
+    const retryAfter = over.headers.get("retry-after");
+    const overBody = await over.text();
+    let overJson = null;
+    try { overJson = JSON.parse(overBody); } catch { /* reported below */ }
+    const retrySecs = Number(retryAfter);
+    const retryOk = typeof retryAfter === "string" && /^\d+$/.test(retryAfter.trim()) && retrySecs >= 1 && retrySecs <= 60;
+    if (over.status !== 503 || !overType.includes("application/json") || !overJson || typeof overJson.error !== "string" || !overJson.error.trim() || !retryOk) {
+      fail(`GET /api/stream beyond 24 live connections -> ${over.status} ${overType || "(no content-type)"}, Retry-After ${JSON.stringify(retryAfter)}, body ${overBody.slice(0, 160)} (expected 503 JSON {error} with a numeric Retry-After of 1..60 seconds)`);
+      return 1;
+    }
+    extraAbort.abort();
+    extraStreams.length = 0;
+    let recovered = false;
+    const until = Date.now() + 3000;
+    while (Date.now() < until) {
+      const probeAbort = new AbortController();
+      let probe;
+      try {
+        probe = await fetch(base + "/api/stream", { signal: probeAbort.signal, headers: { Accept: "text/event-stream" } });
+      } catch {
+        await sleep(50);
+        continue;
+      }
+      const probeType = (probe.headers.get("content-type") || "").toLowerCase();
+      const accepted = probe.status === 200 && probeType.includes("text/event-stream");
+      if (!accepted) await probe.text().catch(() => {});
+      probeAbort.abort();
+      if (accepted) {
+        recovered = true;
+        break;
+      }
+      await sleep(50);
+    }
+    if (!recovered) {
+      fail("GET /api/stream was still refused after the 23 extra streams were closed (expected the slot to free within 3s)");
+      return 1;
+    }
+    console.log(`ok   GET /api/stream cap: 24 live streams accepted, the 25th -> 503 JSON {error} Retry-After ${retrySecs}s, slot freed after close`);
+  } finally {
+    if (!extraAbort.signal.aborted) extraAbort.abort();
+    extraStreams.length = 0;
+  }
+
   const pipeline = pickTextPipeline(state.pipelines);
   if (!pipeline) {
     fail("no text-input starter pipeline found in /api/state");
