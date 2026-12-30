@@ -2139,3 +2139,70 @@ jobs:
           fi
           echo "compose: healthy on 127.0.0.1:4340, 401 without token, 200 with X-Jackfield-Token from .env, user node, cap_drop ALL, no-new-privileges, restart unless-stopped, init process, volume at /data, upload $upload_id stored and read back, run $run_id succeeded"
 
+          # Hardened Compose stack with a token that cannot travel in a request header: spaces,
+          # double quotes and a non-Latin-1 character. The header-only probe above is not enough
+          # here: under Compose's read-only root filesystem, dropped capabilities and
+          # no-new-privileges, the image HEALTHCHECK must fall back to the /?token= login-cookie
+          # exchange and still report healthy, while a wrong token or the header-safe prefix must
+          # not count as healthy. The token reaches the container only through the gitignored .env
+          # (single-quoted, so Compose keeps it literal), and a cookie login must work with it.
+          docker compose -p "$project" down --volumes --remove-orphans >/dev/null
+          nonlatin="$(printf '\xc7\xac')"
+          encoded_token="compose ci \"quoted\" token $nonlatin"
+          header_prefix='compose ci "quoted" token'
+          printf "JACKFIELD_TOKEN='%s'\n" "$encoded_token" >.env
+          docker compose -p "$project" up --detach --wait --wait-timeout 120
+          encoded_cid="$(docker compose -p "$project" ps --quiet jackfield)"
+          test -n "$encoded_cid"
+          envs="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$encoded_cid")"
+          if ! printf '%s\n' "$envs" | grep -qxF "JACKFIELD_TOKEN=$encoded_token"; then
+            echo "::error::the non-header token from .env did not reach the compose container verbatim"
+            docker compose -p "$project" logs || true
+            exit 1
+          fi
+          hc_js="$(docker inspect --format '{{json .Config.Healthcheck.Test}}' "$encoded_cid" | jq -r '.[3]')"
+          test -n "$hc_js"
+          # The baked probe passes with the container's own environment and fails for anything else.
+          docker exec "$encoded_cid" node -e "$hc_js"
+          if docker exec -e JACKFIELD_TOKEN="wrong-$encoded_token" "$encoded_cid" node -e "$hc_js"; then
+            echo "::error::HEALTHCHECK probe passed with a wrong token under Compose"
+            exit 1
+          fi
+          if docker exec -e JACKFIELD_TOKEN="$header_prefix" "$encoded_cid" node -e "$hc_js"; then
+            echo "::error::HEALTHCHECK probe passed without the non-Latin-1 character of the token; the header prefix must not authenticate"
+            exit 1
+          fi
+          status=unknown
+          for _ in $(seq 1 60); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' "$encoded_cid")"
+            [ "$status" = "healthy" ] && break
+            sleep 1
+          done
+          if [ "$status" != "healthy" ]; then
+            echo "::error::compose container health is '$status' with a token that cannot travel in a header; health log:"
+            docker inspect --format '{{json .State.Health}}' "$encoded_cid" || true
+            docker compose -p "$project" logs || true
+            exit 1
+          fi
+          base=http://127.0.0.1:4340
+          code="$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/healthz" 2>/dev/null || true)"
+          if [ "$code" != "401" ]; then
+            echo "::error::compose stack with the non-header token answered $code to /api/healthz without a token (expected 401)"
+            docker compose -p "$project" logs || true
+            exit 1
+          fi
+          rm -f compose-encoded-cookies.txt
+          code="$(curl -sS -o compose-encoded-login.out -c compose-encoded-cookies.txt -w '%{http_code}' --get --data-urlencode "token=$encoded_token" "$base/" 2>/dev/null || true)"
+          if [ "$code" != "303" ]; then
+            echo "::error::cookie login with the non-header token returned $code (expected 303)"
+            docker compose -p "$project" logs || true
+            exit 1
+          fi
+          code="$(curl -sS -b compose-encoded-cookies.txt -o compose-encoded-health.json -w '%{http_code}' "$base/api/healthz" 2>/dev/null || true)"
+          if [ "$code" != "200" ] || ! jq -e '.ok == true and .name == "jackfield"' compose-encoded-health.json >/dev/null 2>&1; then
+            echo "::error::compose /api/healthz with the login cookie from the non-header token returned $code"
+            cat compose-encoded-health.json 2>/dev/null || true
+            exit 1
+          fi
+          echo "compose: non-header token from .env reached the container verbatim, cookie login 303 then healthz 200, probe fails for wrong and header-prefix tokens, healthcheck healthy under read-only rootfs + cap_drop ALL"
+
