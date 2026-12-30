@@ -467,6 +467,23 @@ async function main() {
       return 1;
     }
   }
+  // SPEC §8: an unknown pipeline is a 404 JSON error and leaves no run row behind.
+  const beforeUnknown = await api("/api/runs?limit=100", undefined, 200);
+  const unknownPipeRes = await fetch(base + "/api/runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pipelineId: "pip_smoke_does_not_exist", inputs: {} }) });
+  const unknownPipeType = unknownPipeRes.headers.get("content-type") || "";
+  const unknownPipeBody = await unknownPipeRes.text();
+  let unknownPipeJson = null;
+  try { unknownPipeJson = JSON.parse(unknownPipeBody); } catch { /* not JSON */ }
+  if (unknownPipeRes.status !== 404 || !unknownPipeType.includes("application/json") || !unknownPipeJson || typeof unknownPipeJson.error !== "string" || !unknownPipeJson.error) {
+    fail(`POST /api/runs (unknown pipeline) -> ${unknownPipeRes.status} ${unknownPipeBody.slice(0, 160)} (expected 404 JSON {error})`);
+    return 1;
+  }
+  const afterUnknown = await api("/api/runs?limit=100", undefined, 200);
+  if (!Array.isArray(beforeUnknown.runs) || !Array.isArray(afterUnknown.runs) || afterUnknown.runs.length !== beforeUnknown.runs.length) {
+    fail(`POST /api/runs (unknown pipeline) changed the run list: ${(beforeUnknown.runs || []).length} -> ${(afterUnknown.runs || []).length}`);
+    return 1;
+  }
+  console.log("ok   POST /api/runs unknown pipeline 404 JSON {error}, run list unchanged");
   const inputs = {};
   for (const inp of pipeline.inputs) {
     if (inp.default !== undefined && inp.default !== null && String(inp.default).length) inputs[inp.key] = String(inp.default);
