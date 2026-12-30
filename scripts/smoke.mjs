@@ -450,6 +450,17 @@ async function main() {
   }
   console.log(`ok   GET /api/stream event: hello version=${hello.version} mode=${hello.mode}`);
 
+  // HEAD /api/stream is a cheap liveness probe: 200, event-stream type, empty body, and it
+  // must not take a client slot (the cap block below still fits 23 more streams beside hello).
+  const headStream = await fetch(base + "/api/stream", { method: "HEAD", headers: { Accept: "text/event-stream" } });
+  const headStreamType = (headStream.headers.get("content-type") || "").toLowerCase();
+  const headStreamBody = await headStream.text();
+  if (headStream.status !== 200 || !headStreamType.includes("text/event-stream") || headStreamBody.length !== 0) {
+    fail(`HEAD /api/stream -> ${headStream.status} ${headStreamType || "(no content-type)"}, ${headStreamBody.length} body bytes (expected 200 text/event-stream with an empty body)`);
+    return 1;
+  }
+  console.log("ok   HEAD /api/stream: 200 text/event-stream, empty body, no client slot taken");
+
   // SPEC §8: GET /api/stream caps live connections (24). With the hello stream above already
   // open, 23 more are accepted and the 25th total is refused with 503 JSON {error} and a
   // numeric Retry-After header, never a hang or a dropped socket; closing them frees the slot.
