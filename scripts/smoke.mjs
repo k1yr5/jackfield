@@ -484,6 +484,23 @@ async function main() {
     return 1;
   }
   console.log("ok   POST /api/runs unknown pipeline 404 JSON {error}, run list unchanged");
+  // SPEC §8: an unknown run id is a 404 JSON error on read, cancel and delete.
+  for (const [method, path, label] of [
+    ["GET", "/api/runs/run_smoke_does_not_exist", "GET unknown run"],
+    ["POST", "/api/runs/run_smoke_does_not_exist/cancel", "POST cancel unknown run"],
+    ["DELETE", "/api/runs/run_smoke_does_not_exist", "DELETE unknown run"],
+  ]) {
+    const res = await fetch(base + path, { method });
+    const type = res.headers.get("content-type") || "";
+    const body = await res.text();
+    let json = null;
+    try { json = JSON.parse(body); } catch { /* not JSON */ }
+    if (res.status !== 404 || !type.includes("application/json") || !json || typeof json.error !== "string" || !json.error) {
+      fail(`${label} -> ${res.status} ${body.slice(0, 160)} (expected 404 JSON {error})`);
+      return 1;
+    }
+  }
+  console.log("ok   GET/cancel/DELETE unknown run -> 404 JSON {error}");
   const inputs = {};
   for (const inp of pipeline.inputs) {
     if (inp.default !== undefined && inp.default !== null && String(inp.default).length) inputs[inp.key] = String(inp.default);
