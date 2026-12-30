@@ -346,6 +346,151 @@ jobs:
           console.log('packaging invariants: Dockerfile, compose, systemd unit, installer OK');
           NODE
 
+      # The container job proves the baked HEALTHCHECK against Docker, but only after a multi-minute
+      # image build. Run the exact probe script extracted from the Dockerfile against the real
+      # bundle here as well, so a logic slip in the probe fails in seconds: no token counts a 401
+      # as up, configured tokens must authenticate (including ones that can only travel through
+      # the login-cookie fallback), wrong or trimmed tokens must fail, and nothing listening means
+      # unhealthy. The probe hardcodes 127.0.0.1:4340, so the servers below listen on 4340.
+      - name: Exercise the image HEALTHCHECK probe against the bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require('fs');
+          const http = require('http');
+          const os = require('os');
+          const path = require('path');
+          const { spawn, spawnSync } = require('child_process');
+
+          const source = fs.readFileSync('Dockerfile', 'utf8');
+          const match = source.match(/^HEALTHCHECK\b[^\n]*\\\n\s*CMD (\[.*\])\s*$/m);
+          if (!match) {
+            console.error('healthcheck probe: no JSON CMD array found on the continued HEALTHCHECK line');
+            process.exit(1);
+          }
+          const args = JSON.parse(match[1]);
+          if (!(Array.isArray(args) && args[0] === 'node' && args[1] === '-e' && typeof args[2] === 'string' && args[2].length > 0)) {
+            console.error('healthcheck probe: HEALTHCHECK CMD must be ["node", "-e", <script>]');
+            process.exit(1);
+          }
+          const probe = args[2];
+          const work = fs.mkdtempSync(path.join(os.tmpdir(), 'jackfield-healthcheck-'));
+          let child = null;
+          let log = '';
+          let started = 0;
+
+          const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+          async function stopServer() {
+            const running = child;
+            child = null;
+            if (!running) return;
+            if (running.exitCode !== null || running.signalCode !== null) return;
+            await new Promise((resolve) => {
+              const timer = setTimeout(() => {
+                try { running.kill('SIGKILL'); } catch {}
+                resolve();
+              }, 5000);
+              running.once('exit', () => { clearTimeout(timer); resolve(); });
+              try { running.kill('SIGTERM'); } catch { clearTimeout(timer); resolve(); }
+            });
+          }
+
+          async function startServer(token) {
+            log = '';
+            started += 1;
+            const env = { ...process.env };
+            if (token === undefined) delete env.JACKFIELD_TOKEN;
+            else env.JACKFIELD_TOKEN = token;
+            const data = path.join(work, `data-${started}`);
+            child = spawn(process.execPath, [
+              'jackfield.js', '--demo', '--no-open', '--host', '0.0.0.0', '--port', '4340', '--data', data,
+            ], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+            child.stdout.on('data', (chunk) => { log += chunk; });
+            child.stderr.on('data', (chunk) => { log += chunk; });
+            const deadline = Date.now() + 20000;
+            for (;;) {
+              if (child.exitCode !== null || child.signalCode !== null) {
+                throw new Error(`server exited before answering on 4340:\n${log}`);
+              }
+              const ready = await new Promise((resolve) => {
+                const req = http.get({ host: '127.0.0.1', port: 4340, path: '/api/healthz' }, (res) => {
+                  res.resume();
+                  resolve(true);
+                });
+                req.setTimeout(1000, () => req.destroy());
+                req.on('error', () => resolve(false));
+              });
+              if (ready) return;
+              if (Date.now() > deadline) throw new Error(`server did not answer on 4340 within 20s:\n${log}`);
+              await delay(200);
+            }
+          }
+
+          function runProbe(token) {
+            const env = { ...process.env };
+            if (token === undefined) delete env.JACKFIELD_TOKEN;
+            else env.JACKFIELD_TOKEN = token;
+            const res = spawnSync(process.execPath, ['-e', probe], { env, encoding: 'utf8', timeout: 20000 });
+            return { ok: res.status === 0, status: res.status, signal: res.signal, stderr: String(res.stderr || '').trim() };
+          }
+
+          function expectPass(label, token) {
+            const res = runProbe(token);
+            if (!res.ok) throw new Error(`HEALTHCHECK probe should pass for ${label} (exit ${res.status}, signal ${res.signal}): ${res.stderr}`);
+          }
+
+          function expectFail(label, token) {
+            const res = runProbe(token);
+            if (res.ok) throw new Error(`HEALTHCHECK probe should fail for ${label}, but exited 0`);
+          }
+
+          async function main() {
+            // No JACKFIELD_TOKEN: the non-loopback bind makes the CLI create a token at startup, so
+            // /api/healthz answers 401. That proves the server is up and must count as healthy.
+            await startServer(undefined);
+            expectPass('no configured token (401 counts as up)', undefined);
+            // A token supplied to the probe that the server does not know must fail both the header
+            // probe and the cookie exchange; a 401 must never be accepted while a token is set.
+            expectFail('a token the server did not generate', 'probe-wrong-token');
+            expectPass('no configured token after failed probes', undefined);
+            await stopServer();
+
+            const cases = [
+              { name: 'simple token', token: 'probe-token-not-a-secret', rejected: ['wrong-probe-token-not-a-secret', 'probe-token-not-a-secret-extra'] },
+              // Quotes, spaces and a non-Latin-1 character cannot travel in a request header, so
+              // the probe must fall back to /?token=... and the jf_token session cookie.
+              { name: 'non-header token', token: 'probe token "quoted" \u01ec', rejected: ['wrong-probe token "quoted" \u01ec', 'probe token "quoted"'] },
+              // Leading/trailing whitespace is significant, but HTTP headers trim it: only the exact
+              // padded token may pass, never its trimmed form.
+              { name: 'padded token', token: ' padded probe token ', rejected: ['padded probe token', 'wrong- padded probe token '] },
+            ];
+            for (const c of cases) {
+              await startServer(c.token);
+              expectPass(c.name, c.token);
+              for (const bad of c.rejected) expectFail(`${c.name} rejected variant ${JSON.stringify(bad)}`, bad);
+              expectPass(`${c.name} after failed probes`, c.token);
+              await stopServer();
+            }
+
+            // Nothing listening on 127.0.0.1:4340 is unhealthy with and without a configured token.
+            expectFail('an unreachable server (no token)', undefined);
+            expectFail('an unreachable server (token set)', 'still-no-server');
+          }
+
+          main().then(async () => {
+            console.log('healthcheck probe: 401 counts as up without a token; simple, non-header (cookie fallback) and padded tokens pass; wrong, trimmed and prefix variants fail; unreachable server is unhealthy');
+          }).catch(async (err) => {
+            console.error(String(err && err.stack || err));
+            if (log) console.error(`server log:\n${log}`);
+            process.exitCode = 1;
+          }).finally(async () => {
+            await stopServer();
+            try { fs.rmSync(work, { recursive: true, force: true }); } catch {}
+          });
+          NODE
+
       - name: Exercise the installer with stubbed node and downloader
         shell: bash
         run: |
